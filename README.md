@@ -73,13 +73,13 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 
 `LollipopChainsaw.ini` next to the executable is written with comments on first run: disc image,
 `skip_intro`, fullscreen, window size, vsync, `resolution_scale` (1 = 720p, 1.5 = 1080p, 2 = 1440p,
-3 = 4K), `frame_rate_limit`, audio, mouse and key bindings. **Esc** (or **Back + Start**) opens the
+3 = 4K), `frame_rate_limit`, audio, mouse and key bindings. **F1 / Esc** (or **Back + Start**) opens the
 settings menu and pauses the game; **Alt+Enter** / **F11** toggles borderless fullscreen. Keyboard and
 mouse act as controller 1. Saves and the compiled game module live in `%APPDATA%\LollipopChainsawRecomp`.
 
 ### Trainer
 
-Open **Esc / Back + Start → Trainer** for unlimited health (continuous refill while alive),
+Open **F1 / Esc / Back + Start → Trainer** for unlimited health (continuous refill while alive),
 an always-full special meter, individual health/special refills, and **Disable all cheats**.
 Switches start off on every launch and are not saved to the INI. Refills apply when gameplay
 resumes. Scripted deaths are not bypassed; the special-meter option does not unlock abilities

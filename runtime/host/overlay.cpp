@@ -547,7 +547,7 @@ bool drawControls(Settings& st) {
     }
     changed |= ImGui::SliderFloat("Mouse sensitivity", &st.mouseSensitivity, 0.2f, 3.0f, "%.2f");
     changed |= ImGui::Checkbox("Invert mouse Y", &st.invertMouseY);
-    ImGui::TextDisabled("Esc: this menu   Alt+Enter / F11: fullscreen   Controller: Back + Start");
+    ImGui::TextDisabled("F1 / Esc: menu   Alt+Enter / F11: fullscreen   Controller: Back + Start");
     ImGui::TextDisabled("The menu itself always uses the controller's own buttons.");
     return changed;
 }
@@ -749,7 +749,7 @@ void drawMenu() {
     hint("A", ImVec4(0.3f, 0.85f, 0.4f, 1), "select");
     hint("B", kCrimson, "back");
     hint("LB / RB", kSteel, "section");
-    hint("Esc / Back+Start", kGold, "close");
+    hint("F1 / Esc / Back+Start", kGold, "close");
     const ImGuiStyle& style = ImGui::GetStyle();
     auto width = [&](const char* text) { return ImGui::CalcTextSize(text).x + style.FramePadding.x * 2; };
     ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - width("Resume") - width("Quit game") - style.ItemSpacing.x);
@@ -818,7 +818,13 @@ bool handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
         return true;
     }
     const bool keyDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-    const bool repeat = keyDown && (lParam & (1 << 30));    // Esc opens the menu (and frees a captured mouse cursor with it).
+    const bool repeat = keyDown && (lParam & (1 << 30));
+    // Reserve F1 for the native menu, including while rebinding a game control.
+    if (wParam == VK_F1 && (keyDown || message == WM_KEYUP || message == WM_SYSKEYUP)) {
+        if (keyDown && !repeat && !g_popupOpen) setOpen(!g_open.load());
+        return true;
+    }
+    // Esc also opens the menu and frees the captured mouse cursor.
     if (keyDown && wParam == VK_ESCAPE && !g_open) {
         if (!repeat) setOpen(true);
         return true;
