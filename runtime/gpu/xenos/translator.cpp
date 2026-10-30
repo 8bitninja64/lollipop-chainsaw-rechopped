@@ -38,6 +38,10 @@ uint SwapEndian(uint v, uint mode) {
     return v;
 }
 float4 ApplySwizzle(float4 v, uint swizzle) {
+    // Bits 16-19: components with gamma sign (fetch constant): converted to linear (approximating
+    // the Xenos piecewise-linear 2.2 curve) before the swizzle.
+    [unroll] for (uint c = 0; c < 4; ++c)
+        if ((swizzle >> (16 + c)) & 1) v[c] = pow(saturate(v[c]), 2.2);
     float4 result;
     [unroll] for (uint i = 0; i < 4; ++i) {
         uint select = (swizzle >> (i * 3)) & 7;

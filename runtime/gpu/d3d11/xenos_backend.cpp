@@ -1159,12 +1159,16 @@ struct XenosBackend::Impl {
             for (int i = 0; i < 6; ++i)
                 fetch.words[i] = reg(reg::SHADER_CONSTANT_FETCH_00_0 + info.textures[slot].fetchConstant * 6 + i);
             shared.textureSwizzle[slot] = fetch.swizzle();
+            // Components whose sign field is 3 (gamma) are fetched as linear (ApplySwizzle).
+            for (uint32_t c = 0; c < 4; ++c)
+                if (((fetch.words[0] >> (2 + c * 2)) & 3) == 3) shared.textureSwizzle[slot] |= 1u << (16 + c);
             // LOLLIPOP_TRACE=dxtswap: red/blue exchanged on DXT fetches (channel order experiment).
             static const bool dxtSwap = traceEnabled("dxtswap");
             if (dxtSwap && fetch.format() >= 18 && fetch.format() <= 20) {
                 const uint32_t sw = fetch.swizzle();
                 auto remap = [](uint32_t select) { return select == 0 ? 2u : select == 2 ? 0u : select; };
-                shared.textureSwizzle[slot] = remap(sw & 7) | remap((sw >> 3) & 7) << 3 | remap((sw >> 6) & 7) << 6 |
+                shared.textureSwizzle[slot] = (shared.textureSwizzle[slot] & ~0xFFFu) | remap(sw & 7) |
+                                              remap((sw >> 3) & 7) << 3 | remap((sw >> 6) & 7) << 6 |
                                               remap((sw >> 9) & 7) << 9;
             }
             shared.textureSize[slot][0] = float(fetch.width());
