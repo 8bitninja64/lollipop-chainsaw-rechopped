@@ -12,7 +12,7 @@ const char* kPrelude = R"(
 cbuffer FloatConstants : register(b0) { float4 c[256]; };
 cbuffer SharedConstants : register(b1) {
     uint4 g_bools[2];          // 256 boolean constants, one bit each
-    uint4 g_loops[8];          // 32 loop constants: count, start, step bytes
+    uint4 g_loops[16];         // 64 loop constants (vertex 0-31, pixel 32-63): count, start, step bytes
     uint4 g_vertexEndian[4];   // endian mode per vertex buffer binding; bit 2: read from guestMemory
     uint4 g_vertexBase[4];     // byte offset of each vertex buffer binding in guestData
     float4 g_textureSize[16];  // per texture binding: width, height, depth
@@ -542,7 +542,9 @@ struct Emitter {
         line("}");
     }
 
-    void emitTextureFetch(const FetchInstruction& fetch) {
+    // weights: getTextureWeights, the bilinear filter's fractional position between texels
+    // (frac(uv * size - 0.5)) instead of a sample; titles use it for manual (shadow) filtering.
+    void emitTextureFetch(const FetchInstruction& fetch, bool weights = false) {
         const uint32_t constant = fetch.textureConstant();
         const uint32_t dimension = fetch.dimension() == 3 ? 4 : fetch.dimension() + 1;
         // One binding per constant and filter override: a fetch may force point sampling.
@@ -587,6 +589,17 @@ struct Emitter {
                 line("uv *= g_textureScale[" + std::to_string(slot / 2) + "]." + (slot % 2 ? "z" : "x") + ";");
         }
         const std::string coordinate = dimension == 4 ? "direction" : "uv";
+        if (weights && dimension != 4) {
+            const std::string sizeComponents = std::string(".") + std::string("xyz").substr(0, count);
+            const std::string fraction = "frac(uv * " + size + sizeComponents + " - 0.5)";
+            line(std::string("float4 texel = ") + (count == 1 ? "float4(" + fraction + ", 0.0, 0.0, 0.0)"
+                                                  : count == 2 ? "float4(" + fraction + ", 0.0, 0.0)"
+                                                               : "float4(" + fraction + ", 0.0)") + ";");
+            line(fetchDestination(fetch, "texel"));
+            --indent;
+            line("}");
+            return;
+        }
         if (pixel && !fetch.useRegisterLod())
             line("float4 texel = " + texture + ".Sample(" + sampler + ", " + coordinate + ");");
         else
@@ -614,6 +627,7 @@ struct Emitter {
                 }
                 if (fetch.opcode() == FetchOpcode::VertexFetch) emitVertexFetch(fetch);
                 else if (fetch.opcode() == FetchOpcode::TextureFetch) emitTextureFetch(fetch);
+                else if (fetch.opcode() == FetchOpcode::GetWeights) emitTextureFetch(fetch, true);
                 else if (fetch.opcode() == FetchOpcode::SetTexLod || fetch.opcode() == FetchOpcode::SetGradientsH ||
                          fetch.opcode() == FetchOpcode::SetGradientsV)
                     line("// texture LOD/gradient state ignored");

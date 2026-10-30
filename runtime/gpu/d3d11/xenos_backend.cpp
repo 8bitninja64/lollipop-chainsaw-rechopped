@@ -46,7 +46,7 @@ uint32_t gpuSwap(uint32_t value, uint32_t endian) {
 // Layout of cbuffer SharedConstants in the translated shaders.
 struct SharedConstants {
     uint32_t bools[8];
-    uint32_t loops[32];
+    uint32_t loops[64];
     uint32_t vertexEndian[16];
     uint32_t vertexBase[16];
     float textureSize[16][4];
@@ -70,17 +70,18 @@ struct Interpolators { float4 position : SV_Position; float4 t[16] : TEXCOORD0; 
 float4 main(Interpolators input) : SV_Target { return float4(1, 0, 1, 1); }
 )";
 
-// Resolve copy: reads source texels with an optional red/blue swap.
+// Resolve copy: reads source texels with an optional red/blue swap, scaled by the copy's
+// exponent bias (RB_COPY_DEST_INFO bits 16-21: UE3 resolves its HDR scene with 2^-3).
 const char* kCopyShader = R"(
 Texture2D<float4> source : register(t0);
-cbuffer Copy : register(b0) { int2 sourceOrigin; int2 destOrigin; uint swap; uint3 unused; };
+cbuffer Copy : register(b0) { int2 sourceOrigin; int2 destOrigin; uint swap; float scale; uint2 unused; };
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 float4 ps(float4 position : SV_Position) : SV_Target {
     float4 color = source.Load(int3(int2(position.xy) - destOrigin + sourceOrigin, 0));
-    return swap ? color.bgra : color;
+    return (swap ? color.bgra : color) * scale;
 }
 )";
 
@@ -764,6 +765,16 @@ struct XenosBackend::Impl {
         uint32_t guestSize = 0;  // bytes covered in guest memory (tiled, 4 bytes per pixel)
         ID3D11RenderTargetView* target = nullptr;
         bool swapped = false;    // red and blue exchanged (RB_COPY_DEST_INFO bit 24)
+        // Volume textures (Lollipop Chainsaw's color grading LUT): the title resolves each
+        // slice to the same address within a frame. Copies of them build a Texture3D when a
+        // shader samples the address as one.
+        std::vector<ID3D11Texture2D*> slices;
+        uint32_t sliceCount = 0;
+        uint64_t sliceFrame = ~0ull;
+        ID3D11Texture3D* volume = nullptr;
+        ID3D11ShaderResourceView* volumeView = nullptr;
+        uint64_t volumeFrame = ~0ull;
+        uint32_t volumeSlices = 0;
     };
     std::map<uint32_t, ResolvedTexture> resolved;  // by physical base address
 
@@ -808,6 +819,85 @@ struct XenosBackend::Impl {
             entry.format = format;
         }
         return &entry;
+    }
+
+    void recordSlice(ResolvedTexture& entry) {
+        if (entry.sliceFrame != frames) {
+            entry.sliceFrame = frames;
+            entry.sliceCount = 0;
+        }
+        if (entry.sliceCount >= 64) return;
+        D3D11_TEXTURE2D_DESC desc{};
+        entry.texture->GetDesc(&desc);
+        if (entry.sliceCount < entry.slices.size()) {
+            D3D11_TEXTURE2D_DESC existing{};
+            entry.slices[entry.sliceCount]->GetDesc(&existing);
+            if (existing.Width != desc.Width || existing.Height != desc.Height || existing.Format != desc.Format)
+                release(entry.slices[entry.sliceCount]);
+        } else {
+            entry.slices.push_back(nullptr);
+        }
+        if (!entry.slices[entry.sliceCount]) {
+            desc.BindFlags = 0;
+            if (FAILED(device->CreateTexture2D(&desc, nullptr, &entry.slices[entry.sliceCount]))) return;
+        }
+        context->CopyResource(entry.slices[entry.sliceCount], entry.texture);
+        ++entry.sliceCount;
+    }
+
+    // LOLLIPOP_TRACE=identitylut: an identity 16x16x16 LUT instead of resolved volumes (debugging).
+    ID3D11ShaderResourceView* identityLut() {
+        static ID3D11ShaderResourceView* view = [this] {
+            std::vector<uint32_t> texels(16 * 16 * 16);
+            for (uint32_t b = 0; b < 16; ++b)
+                for (uint32_t g = 0; g < 16; ++g)
+                    for (uint32_t r = 0; r < 16; ++r)
+                        texels[(b * 16 + g) * 16 + r] = (r * 17) | (g * 17) << 8 | (b * 17) << 16 | 0xFF000000u;
+            D3D11_TEXTURE3D_DESC desc{16, 16, 16, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_IMMUTABLE,
+                                      D3D11_BIND_SHADER_RESOURCE, 0, 0};
+            const D3D11_SUBRESOURCE_DATA data{texels.data(), 16 * 4, 16 * 16 * 4};
+            ID3D11Texture3D* texture = nullptr;
+            ID3D11ShaderResourceView* result = nullptr;
+            if (SUCCEEDED(device->CreateTexture3D(&desc, &data, &texture))) device->CreateShaderResourceView(texture, nullptr, &result);
+            return result;
+        }();
+        return view;
+    }
+
+    // The resolved slices of an address as a width x height x slices Texture3D.
+    ID3D11ShaderResourceView* resolvedVolume(ResolvedTexture& entry, UINT width, UINT height) {
+        static const bool identity = traceEnabled("identitylut");
+        if (identity) return identityLut();
+        if (entry.sliceCount < 2) return nullptr;
+        const UINT depth = entry.sliceCount;
+        if (entry.volume && entry.volumeFrame == entry.sliceFrame && entry.volumeSlices == depth) return entry.volumeView;
+        D3D11_TEXTURE2D_DESC slice{};
+        entry.slices[0]->GetDesc(&slice);
+        const UINT w = (std::min)(scaled(width), slice.Width), h = (std::min)(scaled(height), slice.Height);
+        D3D11_TEXTURE3D_DESC existing{};
+        if (entry.volume) entry.volume->GetDesc(&existing);
+        if (!entry.volume || existing.Width != w || existing.Height != h || existing.Depth != depth ||
+            existing.Format != slice.Format) {
+            release(entry.volumeView);
+            release(entry.volume);
+            D3D11_TEXTURE3D_DESC desc{};
+            desc.Width = w;
+            desc.Height = h;
+            desc.Depth = depth;
+            desc.MipLevels = 1;
+            desc.Format = slice.Format;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(device->CreateTexture3D(&desc, nullptr, &entry.volume))) return nullptr;
+            device->CreateShaderResourceView(entry.volume, nullptr, &entry.volumeView);
+        }
+        for (UINT z = 0; z < depth; ++z) {
+            const D3D11_BOX box{0, 0, 0, w, h, 1};
+            context->CopySubresourceRegion(entry.volume, 0, 0, 0, z, entry.slices[z], 0, &box);
+        }
+        entry.volumeFrame = entry.sliceFrame;
+        entry.volumeSlices = depth;
+        return entry.volumeView;
     }
 
     // ---- State objects ---------------------------------------------------------------
@@ -1067,6 +1157,16 @@ struct XenosBackend::Impl {
             shared.textureSize[slot][1] = float(fetch.height());
             states[slot] = textures.sampler(fetch, info.textures[slot].filters);
             auto it = resolved.find(fetch.baseAddress() & 0x1FFFFFFF);
+            if (it != resolved.end() && it->second.view && info.textures[slot].dimension == 3) {
+                if (auto* volume = resolvedVolume(it->second, fetch.width(), fetch.height())) {
+                    if (traceFrame())
+                        logf("[draw]   texture %u uses resolved volume %08X (%u slices)", uint32_t(slot), it->first,
+                             it->second.sliceCount);
+                    views[slot] = volume;
+                    shared.textureScale[slot][0] = shared.textureScale[slot][1] = 1.0f;
+                    continue;
+                }
+            }
             if (it != resolved.end() && it->second.view) {
                 if (traceFrame())
                     logf("[draw]   texture %u uses resolved %08X (%ux%u; fetch %ux%u)", uint32_t(slot), it->first,
@@ -1381,7 +1481,7 @@ struct XenosBackend::Impl {
         // Uploads: vertex data per binding, then the index list.
         SharedConstants shared{};
         for (int i = 0; i < 8; ++i) shared.bools[i] = reg(reg::SHADER_CONSTANT_BOOL_000_031 + i);
-        for (int i = 0; i < 32; ++i) shared.loops[i] = reg(reg::SHADER_CONSTANT_LOOP_00 + i);
+        for (int i = 0; i < 64; ++i) shared.loops[i] = reg(reg::SHADER_CONSTANT_LOOP_00 + i);
         if (direct) {
             for (size_t slot = 0; slot < streamCount; ++slot) {
                 const uint32_t base = reg::SHADER_CONSTANT_FETCH_00_0 + bindings[slot] * 2;
@@ -1812,6 +1912,17 @@ struct XenosBackend::Impl {
                 queue->ClearStoredMessages();
                 queue->Release();
             }
+            // LOLLIPOP_TRACE_PS=<hash>: that pixel shader's nonzero float constants.
+            static const uint64_t tracePs = [] {
+                char value[32]{};
+                return GetEnvironmentVariableA("LOLLIPOP_TRACE_PS", value, sizeof(value)) ? strtoull(value, nullptr, 16) : 0ull;
+            }();
+            if (tracePs && psHash == tracePs)
+                for (int i = 0; i < 256; ++i) {
+                    float v[4];
+                    for (int k = 0; k < 4; ++k) v[k] = asFloat(reg(reg::SHADER_CONSTANT_000_X + (256 + i) * 4 + k));
+                    if (v[0] || v[1] || v[2] || v[3]) logf("[draw]   c%d = %g %g %g %g", i, v[0], v[1], v[2], v[3]);
+                }
             if (primitive == 8) {  // rectangle lists (clears, copies): the vertices of fetch constant 0
                 const uint32_t fetch0 = reg(reg::SHADER_CONSTANT_FETCH_00_0) & ~3u;
                 const uint32_t endian = reg(reg::SHADER_CONSTANT_FETCH_00_0 + 1) & 3;
@@ -1963,9 +2074,14 @@ struct XenosBackend::Impl {
                 if (!sourceView || !copyShader) return;
                 const bool swap = !depthSource && ((reg(reg::RB_COPY_DEST_INFO) >> 24) & 1);
                 const bool float24 = depthSource && ((reg(reg::RB_DEPTH_INFO) >> 16) & 1);
+                // Exponent bias: a signed 6-bit power of two applied to the copied color.
+                const int32_t bias = int32_t(reg(reg::RB_COPY_DEST_INFO) << 10) >> 26;
+                const float scale = depthSource ? 1.0f : std::ldexp(1.0f, bias);
+                int32_t scaleBits;
+                std::memcpy(&scaleBits, &scale, 4);
                 const int32_t constants[8] = {int32_t(scaled(rect.left)), int32_t(scaled(rect.top)),
                                               int32_t(scaled(UINT(destX))), int32_t(scaled(UINT(destY))),
-                                              swap || float24 ? 1 : 0, 0, 0, 0};
+                                              swap || float24 ? 1 : 0, scaleBits, 0, 0};
                 writeBuffer(copyConstants, constants, sizeof(constants));
                 context->OMSetRenderTargets(1, &target->target, nullptr);
                 const D3D11_VIEWPORT viewport{float(scaled(UINT(destX))), float(scaled(UINT(destY))),
@@ -1986,6 +2102,7 @@ struct XenosBackend::Impl {
                 ID3D11ShaderResourceView* none = nullptr;
                 context->PSSetShaderResources(0, 1, &none);
                 target->swapped = swap;
+                recordSlice(*target);
                 if (dumpFrame() && single) {
                     CreateDirectoryA("build/resolved", nullptr);
                     char path[96];
@@ -2027,7 +2144,8 @@ struct XenosBackend::Impl {
     void saveTexture(ID3D11Texture2D* texture, const char* path) {
         D3D11_TEXTURE2D_DESC desc{};
         texture->GetDesc(&desc);
-        if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.SampleDesc.Count != 1) return;
+        const bool half = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        if ((desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && !half) || desc.SampleDesc.Count != 1) return;
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -2051,9 +2169,39 @@ struct XenosBackend::Impl {
                 fwrite(&file, sizeof(file), 1, out);
                 fwrite(&info, sizeof(info), 1, out);
                 std::vector<uint8_t> row(desc.Width * 4);
+                // FP16 targets: clamped to 0..1, with their range and NaN/Inf count logged.
+                auto toFloat = [](uint16_t h) {
+                    const uint32_t sign = uint32_t(h >> 15) << 31, exponent = (h >> 10) & 0x1F, mantissa = h & 0x3FF;
+                    uint32_t bits;
+                    if (exponent == 0) {
+                        float f = std::ldexp(float(mantissa), -24);
+                        std::memcpy(&bits, &f, 4);
+                        bits |= sign;
+                    } else if (exponent == 31) {
+                        bits = sign | 0x7F800000 | (mantissa << 13);
+                    } else {
+                        bits = sign | ((exponent + 112) << 23) | (mantissa << 13);
+                    }
+                    float f;
+                    std::memcpy(&f, &bits, 4);
+                    return f;
+                };
+                float lowest = 1e30f, highest = -1e30f;
+                size_t special = 0;
                 for (UINT y = desc.Height; y-- > 0;) {
                     const uint8_t* source = static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch;
                     for (UINT x = 0; x < desc.Width; ++x) {
+                        if (half) {
+                            const auto* h = reinterpret_cast<const uint16_t*>(source) + x * 4;
+                            for (int c = 0; c < 4; ++c) {
+                                const float v = toFloat(h[c]);
+                                if (!std::isfinite(v)) { ++special; continue; }
+                                lowest = (std::min)(lowest, v);
+                                highest = (std::max)(highest, v);
+                                row[x * 4 + (c == 3 ? 3 : 2 - c)] = uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+                            }
+                            continue;
+                        }
                         row[x * 4 + 0] = source[x * 4 + 2];
                         row[x * 4 + 1] = source[x * 4 + 1];
                         row[x * 4 + 2] = source[x * 4 + 0];
@@ -2061,6 +2209,7 @@ struct XenosBackend::Impl {
                     }
                     fwrite(row.data(), 1, row.size(), out);
                 }
+                if (half) logf("[dump] %s: FP16 range %g..%g, %zu NaN/Inf", path, lowest, highest, special);
                 fclose(out);
             }
             context->Unmap(staging, 0);

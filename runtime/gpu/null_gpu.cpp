@@ -515,6 +515,18 @@ void executeType3(Reader& reader, uint32_t header, int depth) {
         cpStats.constantDwords += count - 1;
         break;
     }
+    case 0x2F: {  // LOAD_ALU_CONSTANT: constants (shader literals) copied from memory
+        const uint32_t address = reader.read() & 0x3FFFFFFF, offsetType = reader.read();
+        const uint32_t size = reader.read() & 0xFFF;
+        reader.skip(count - 3);
+        static constexpr uint32_t bases[] = {0x4000, 0x4800, 0x4900, 0x4908, 0x2000};
+        const uint32_t type = (offsetType >> 16) & 0xFF;
+        const uint32_t index = (offsetType & 0x7FF) + (type < 5 ? bases[type] : 0);
+        const uint32_t source = Memory::fromPhysical(address);
+        for (uint32_t i = 0; i < size; ++i) writeRegister(index + i, load32(source + i * 4));
+        cpStats.constantDwords += size;
+        break;
+    }
     case 0x27: {  // IM_LOAD: microcode at a physical address
         const uint32_t addressType = reader.read(), startSize = reader.read();
         reader.skip(count - 2);
@@ -613,10 +625,13 @@ void executeType3(Reader& reader, uint32_t header, int depth) {
         if (auto* active = activeBackend()) active->draw(request, shaders.current[0], shaders.current[1]);
         break;
     }
-    default:
-        LC_TRACE("cp", "[cp] type3 opcode %02X count %u", opcode, count);
+    default: {
+        static std::atomic<uint64_t> reported[4]{};  // one log line per unknown opcode
+        if (!(reported[opcode >> 6].fetch_or(1ull << (opcode & 63)) & (1ull << (opcode & 63))))
+            logf("[cp] type3 opcode %02X not handled (count %u)", opcode, count);
         reader.skip(count);
         break;
+    }
     }
 }
 
