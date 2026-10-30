@@ -8,7 +8,8 @@ param(
     [string]$Trace = 'file',
     [string]$ControlRoute = 'tests/control/street_blocker.txt',
     [string]$Continuation = '',
-    [switch]$KeepRunning
+    [switch]$KeepRunning,
+    [switch]$Hidden
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -47,6 +48,7 @@ try {
         control_route = $ControlRoute
         continuation = $Continuation
         keep_running = $KeepRunning.IsPresent
+        hidden = $Hidden.IsPresent
         note = 'Sequential dumps are not an atomic snapshot. Inspect screenshots before comparing runs.'
     }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath "$capture/manifest.json"
@@ -55,7 +57,8 @@ try {
     $env:LOLLIPOP_SCRIPT_FILTER = '.Activated,.Deactivated'
     $env:LOLLIPOP_SCRIPT_RESULTS = if ($Results) { '1' } else { $null }
     $env:LOLLIPOP_TRACE = $Trace
-    $process = Start-Process -FilePath $exePath -WorkingDirectory $root -WindowStyle Hidden `
+    $windowStyle = if ($Hidden) { 'Hidden' } else { 'Normal' }
+    $process = Start-Process -FilePath $exePath -WorkingDirectory $root -WindowStyle $windowStyle `
         -RedirectStandardOutput "$capture/stdout.log" -RedirectStandardError "$capture/trace.log" -PassThru
     Write-Output "Capturing PID $($process.Id) to $capture"
     $process.WaitForExit()

@@ -159,6 +159,43 @@ therefore remains provisional despite fixing the demonstrated cache-design error
 
 ## Independent findings
 
+### Engine-focused follow-up (trace14; user takes over campaign testing)
+
+The user requested visible local engine tests and will test the levels personally.
+Do not spend subsequent runs trying to play the entire campaign. Keep automated
+reproductions bounded to an engine hypothesis. The audit launcher now opens visibly
+by default; `-Hidden` is an explicit opt-in. A process launched with LOLLIPOP_CONTROL
+replaces controller-1 input even after its queue empties, so manual testing requires
+a normal launch with that variable cleared.
+
+Trace14 captured consecutive game frames and resolved D3D surfaces, exercised
+death/Continue and sustained combat (score 6500), and dispatched normal Touch and
+Matinee events in the parking-lot approach. No full-stage pass is claimed. Source
+inspection found that screenshots use a staging CopyResource, blocking read Map,
+and mapped RowPitch; no simple BMP row-stride defect was identified. Horizontal
+slicing from trace13 was not reproduced in the inspected trace14 gameplay frames.
+
+**Verified binary-data evidence:** the loaded UnrealScript for
+ASH_JulietPawn.SetDamagePostProcessEffect references `MaterialEffect_v01` and
+`Damage_Strength`; UpDateDamagePostProcessEffect references Health, HealthMax and
+SetScalarParameterValue. The active MaterialEffect resolves through
+FX_POS_Stage01.Materials.MI_FX_PP_Stage01_All_new to its matching parent material,
+whose reflected parameters include Damage_Strength, USE_Scanline,
+USE_Scanline_texture and a color-offset mask. These are original runtime objects,
+not reconstructed names. Local extraction scripts and captures are in trace14.
+
+**Tentative:** trace13's sliced low-health image could be an intended damage
+effect. The evidence above does not establish that its shader translation is
+correct. Compare a damaged frame's scene resolve against the final composite and
+the original shader before changing that effect. Skin-surface noise and occasional
+thin stretched effects also remain visually unresolved; do not label them fixed.
+
+Both standalone query/page-stamp regressions and all 68 original-instruction
+checks passed again. The automated process exited normally. The same executable
+was then launched visibly with LOLLIPOP_CONTROL cleared and local file tracing
+under `build/astra-audit/visible-session/`; the native window was observed on the
+desktop. No new rendering correction was claimed or introduced in this follow-up.
+
 ### Fresh-process checkpoint load (trace13)
 
 The normal menu opened `savedrive:\AshGame.sav`, offered "Start from last
