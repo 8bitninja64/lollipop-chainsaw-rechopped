@@ -1167,6 +1167,15 @@ struct XenosBackend::Impl {
             // Components whose sign field is 3 (gamma) are fetched as linear (ApplySwizzle).
             for (uint32_t c = 0; c < 4; ++c)
                 if (((fetch.words[0] >> (2 + c * 2)) & 3) == 3) shared.textureSwizzle[slot] |= 1u << (16 + c);
+            // Signed components (sign 1) of formats uploaded as unorm: 8 bits (8, 8_8_8_8, 8_8) or
+            // 16 bits (16, 16_16, 16_16_16_16) per channel; ApplySwizzle reinterprets them.
+            const uint32_t format = fetch.format();
+            const bool eightBit = format == 2 || format == 6 || format == 10;
+            const bool sixteenBit = format == 24 || format == 25 || format == 26;
+            if (eightBit || sixteenBit)
+                for (uint32_t c = 0; c < 4; ++c)
+                    if (((fetch.words[0] >> (2 + c * 2)) & 3) == 1)
+                        shared.textureSwizzle[slot] |= 1u << (20 + c) | (sixteenBit ? 1u << 24 : 0u);
             // LOLLIPOP_TRACE=dxtswap: red/blue exchanged on DXT fetches (channel order experiment).
             static const bool dxtSwap = traceEnabled("dxtswap");
             if (dxtSwap && fetch.format() >= 18 && fetch.format() <= 20) {

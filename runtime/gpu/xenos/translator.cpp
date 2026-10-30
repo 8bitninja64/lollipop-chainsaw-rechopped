@@ -42,6 +42,14 @@ float4 ApplySwizzle(float4 v, uint swizzle) {
     // the Xenos piecewise-linear 2.2 curve) before the swizzle.
     [unroll] for (uint c = 0; c < 4; ++c)
         if ((swizzle >> (16 + c)) & 1) v[c] = pow(saturate(v[c]), 2.2);
+    // Bits 20-23: signed components of textures uploaded as unorm (two's complement, 8-bit, or
+    // 16-bit with bit 24) reinterpreted as snorm.
+    [unroll] for (uint k = 0; k < 4; ++k)
+        if ((swizzle >> (20 + k)) & 1) {
+            float range = (swizzle >> 24) & 1 ? 65535.0 : 255.0, half = (range + 1.0) * 0.5;
+            float b = round(v[k] * range);
+            v[k] = max((b >= half ? b - range - 1.0 : b) / (half - 1.0), -1.0);
+        }
     float4 result;
     [unroll] for (uint i = 0; i < 4; ++i) {
         uint select = (swizzle >> (i * 3)) & 7;
