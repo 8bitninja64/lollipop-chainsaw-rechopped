@@ -541,26 +541,29 @@ void executeType3(Reader& reader, uint32_t header, int depth) {
         const uint32_t size = startSize & 0xFFFF;
         const uint32_t source = Memory::fromPhysical(addressType & ~3u);
         // Shaders are reloaded from the same addresses every draw: reuse the hash of
-        // microcode whose pages were not written since it was read (write watching),
-        // or that compares equal, instead of rehashing.
+        // microcode that compares equal instead of rehashing. A page watch is not
+        // an entry version: refreshing shader A can re-arm a shared page while
+        // shader B still contains bytes cached before a write to that page.
         static std::unordered_map<uint64_t, std::pair<std::vector<uint32_t>, uint64_t>> loaded;
         auto& known = loaded[(uint64_t(source) << 16) | size];
         const uint8_t* bytes = memory->host(source);
         const uint32_t firstPage = (addressType & 0x1FFFFFFCu) >> 12;
         const uint32_t lastPage = ((addressType & 0x1FFFFFFCu) + (std::max)(size, 1u) * 4 - 1) >> 12;
         ++cpStats.imLoads;
-        if (known.first.size() == size && size && memory->rangeWatched(Memory::kWatchShaders, firstPage, lastPage)) {
-            ++cpStats.imWatched;
-            std::lock_guard lock(shaders.mutex);
-            shaders.current[addressType & 1] = known.second;
-            break;
-        }
+        const bool wasWatched = size && memory->rangeWatched(Memory::kWatchShaders, firstPage, lastPage);
         if (size) memory->watchPages(Memory::kWatchShaders, firstPage, lastPage - firstPage + 1);
         if (known.first.size() == size && std::memcmp(known.first.data(), bytes, size_t(size) * 4) == 0) {
             ++cpStats.imCompared;
             std::lock_guard lock(shaders.mutex);
             shaders.current[addressType & 1] = known.second;
             break;
+        }
+        if (wasWatched && known.first.size() == size) {
+            static uint64_t stale = 0;
+            ++stale;
+            if (stale <= 16 || (stale & (stale - 1)) == 0)
+                logf("[gpu] stale shared-page shader at %08X size %u old %016llX occurrences %llu",
+                     source, size, (unsigned long long)known.second, (unsigned long long)stale);
         }
         std::vector<uint32_t> words(size);
         for (size_t i = 0; i < words.size(); ++i) words[i] = load32(source + uint32_t(i) * 4);

@@ -3,8 +3,10 @@
 Updated 2026-10-30. Baseline: `dc9aac8246e50172cd5817836d294a2f954333d3`.
 Working branch: `codex/astra-transition-audit`. The GPU query byte-order defect is
 fixed and Juliet's visibility is restored. Normal gate-to-street progression passed
-in a fresh run using ordinary controller input. Full Stage 00 completion is not yet
-verified; death/retry exposed a separate renderer failure under investigation.
+in repeated runs using ordinary controller input. A second fix rejects stale
+shader-cache entries after shared-page writes; the latest run renders correctly
+before/after the gate, during combat, and after death/Continue. Full Stage 00 and
+campaign completion remain unverified.
 
 ## Confirmed primitive visibility defect (2026-10-30 follow-up)
 
@@ -96,6 +98,44 @@ comparison are the next controlled tests. No cache or shader correctness fix is
 established yet. Native draw
 tracing now prints the actual vertexCount; previously direct draws printed a stale
 CPU index-vector length, which was misleading during this investigation.
+
+Trace10 (`nomirror,wholevb`, VS probe `5018D0507AEEB859`) also passed the street
+state checks (submit/render 163.47780/163.44516). The pre-gate bright stretching
+persisted; the post-gate capture was clear. A death/Continue retry then produced
+black stretched geometry without texture-allocation errors. Thus neither full
+uploads nor the first six finite probed vertex outputs establish a rendering fix.
+The large 25224/27156-vertex draws use both `5018D0507AEEB859` (24-byte packed
+positions) and `A61EE8B47F51E808` (32-byte float positions) across captures.
+
+### Confirmed shader-cache invalidation defect
+
+`runtime/gpu/null_gpu.cpp::executeType3`, IM_LOAD (0x27), reused a cached shader
+when its pages were watched. `Memory::watchPages` marks whole pages valid per
+client, not per cached entry. Loading shader A after a write can re-arm a shared
+page while shader B still holds pre-write bytes. Reusing B's old hash is invalid.
+The correction compares the entry's complete bytes before reusing its hash;
+unchanged shaders still avoid hashing and compilation. Rate-limited diagnostics
+record cases where the old watched-page shortcut would have accepted stale bytes.
+
+Trace11 has already confirmed this condition at `B1004040` (219 dwords),
+`A0718880` (468), `A0726C40` and `A0727440` (144 each). More than 32 stale loads
+were detected by the death/Continue reload. With normal GPU settings (no `nomirror`,
+`wholevb`, or VS probe), pre-gate j11/j20 and the post-gate screenshot show intact
+geometry; street verification passes with submit/render 163.93086/163.90907.
+Sustained ordinary combat registered five enemy death events and score 2500, then
+the player died. Continue returned to the gate with correct geometry in `retry.png`,
+unlike trace10's black stretched retry. This supports the cache correction, but
+does not certify every scene or full Stage 00 completion.
+TextureCache has a similar per-page/per-entry validity risk;
+investigate it separately rather than assuming the shader correction fixes textures.
+
+The requested local reference `D:/Game_Projects/Recomps/TenchuZ_Recomp`, HEAD
+`617eeda`, contains the same IM_LOAD watched-page shortcut in
+`runtime/gpu/null_gpu.cpp` and the same shared validity-bit implementation in
+`runtime/kernel/memory.cpp`. It therefore corroborates the inherited mechanism,
+not its correctness. Its command processor has no EVENT_WRITE_ZPD (0x5B) handler,
+so it is not a reference implementation for the Lollipop query sentinel fix.
+No Tenchu files or game assets were copied or modified.
 
 ## Independent findings
 
