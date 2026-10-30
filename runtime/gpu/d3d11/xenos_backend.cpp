@@ -1,3 +1,5 @@
+#include "shader_compile.h"
+#include "polygon_offset.h"
 #include "xenos_backend.h"
 #include "gpu/registers.h"
 #include "gpu/d3d11/texture_cache.h"
@@ -445,9 +447,9 @@ struct XenosBackend::Impl {
     // command processor thread.
     std::unordered_map<uint64_t, std::unique_ptr<CompiledShader>> shaderCache;
 
-    // Shaders compile on worker threads; a draw whose shader is not ready yet is
-    // skipped: a short pop-in the first time a scene appears instead of a freeze
-    // (the largest shaders take seconds in FXC). LOLLIPOP_SYNC_SHADERS=1 compiles inline.
+    // Queue both stages before waiting so first-use vertex/pixel compilation can
+    // overlap. Required draws wait for completion; no geometry or fullscreen pass
+    // is dropped. LOLLIPOP_SYNC_SHADERS=1 compiles inline for diagnostics.
     struct ShaderJob {
         uint64_t hash = 0;
         xenos::ShaderType type{};
@@ -520,7 +522,12 @@ struct XenosBackend::Impl {
                 shaderJobReady.notify_one();
             }
         }
-        CompiledShader& entry = *slot;
+        return slot.get();
+    }
+
+    CompiledShader* readyShader(CompiledShader* pending, uint64_t hash) {
+        if (!pending) return nullptr;
+        CompiledShader& entry = *pending;
         // A draw is not optional while its shader compiles: skipping fullscreen
         // passes can present a black frame, and skipping geometry corrupts depth.
         // Wait only on first use; ready cache entries retain the cheap fast path.
@@ -612,9 +619,10 @@ struct XenosBackend::Impl {
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
             }
         } compileTimer{compileStart, hash};
+        bool recovered = false;
         if (!code &&
-            SUCCEEDED(D3DCompile(translated.hlsl.data(), translated.hlsl.size(), nullptr, nullptr, nullptr, "main",
-                                 profile, flags, 0, &code, &errors))) {
+            SUCCEEDED(compileShader(translated.hlsl.data(), translated.hlsl.size(), profile, flags, &code, &errors, recovered))) {
+            if (recovered) logf("[d3d11] shader %016llX recovered from FXC internal error without optimization", (unsigned long long)hash);
             if (std::FILE* file = _wfopen(cachePath.c_str(), L"wb")) {
                 std::fwrite(code->GetBufferPointer(), 1, code->GetBufferSize(), file);
                 std::fclose(file);
@@ -625,9 +633,13 @@ struct XenosBackend::Impl {
                  errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
             entry.failed = true;
         } else if (pixel) {
-            device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.pixel);
+            const HRESULT result = device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.pixel);
+            entry.failed = FAILED(result);
+            if (entry.failed) logf("[d3d11] pixel shader %016llX rejected by device: %08X", (unsigned long long)hash, unsigned(result));
         } else {
-            device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.vertex);
+            const HRESULT result = device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.vertex);
+            entry.failed = FAILED(result);
+            if (entry.failed) logf("[d3d11] vertex shader %016llX rejected by device: %08X", (unsigned long long)hash, unsigned(result));
             char probe[32]{};
             if (GetEnvironmentVariableA("LOLLIPOP_PROBE_VS", probe, sizeof(probe)) && strtoull(probe, nullptr, 16) == hash) {
                 const D3D11_SO_DECLARATION_ENTRY declaration[] = {{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", 0, 0, 4, 0}};
@@ -927,7 +939,7 @@ struct XenosBackend::Impl {
     std::map<std::pair<uint32_t, uint32_t>, ID3D11DepthStencilState*> depthStates;
     static constexpr uint64_t kXdkClearVs = 0x3AB766E338A19A76ull;  // D3D's clear rectangle
     static constexpr uint64_t kMemCopyVs = 0x45DE25B687582BDCull;   // UE3 GPU memcpy (memexport)
-    std::map<uint32_t, ID3D11RasterizerState*> rasterStates;
+    std::map<std::array<uint32_t, 3>, ID3D11RasterizerState*> rasterStates;
     std::map<uint32_t, ID3D11SamplerState*> samplers;
     TextureCache textures;
     PostEffects postEffects;
@@ -983,13 +995,18 @@ struct XenosBackend::Impl {
         return state;
     }
 
-    ID3D11RasterizerState* rasterState(uint32_t modeControl, bool clipDisabled) {
-        // Culling, winding and clipping.
+    ID3D11RasterizerState* rasterState(uint32_t modeControl, bool clipDisabled, bool polygonal, float pixelScale) {
+        const auto bias = polygonOffset(modeControl, polygonal, (reg(reg::RB_DEPTH_INFO) >> 16) & 1,
+            asFloat(reg(0x2380)), asFloat(reg(0x2381)), asFloat(reg(0x2382)), asFloat(reg(0x2383)), pixelScale);
         const uint32_t key = (modeControl & 7) | (clipDisabled ? 8 : 0);
-        auto& state = rasterStates[key];
+        uint32_t slopeBits;
+        std::memcpy(&slopeBits, &bias.slope, sizeof(slopeBits));
+        auto& state = rasterStates[{key, uint32_t(bias.constant), slopeBits}];
         if (state) return state;
         D3D11_RASTERIZER_DESC desc{};
         desc.FillMode = D3D11_FILL_SOLID;
+        desc.DepthBias = bias.constant;
+        desc.SlopeScaledDepthBias = bias.slope;
         static const bool noCull = traceEnabled("nocull");
         const bool cullFront = !noCull && (key & 1), cullBack = !noCull && (key & 2);
         desc.CullMode = cullFront && !cullBack ? D3D11_CULL_FRONT : cullBack && !cullFront ? D3D11_CULL_BACK
@@ -1444,6 +1461,8 @@ struct XenosBackend::Impl {
         }();
         auto* vs = shader(vsHash, xenos::ShaderType::Vertex);
         auto* ps = edramMode == 4 ? shader(psHash, xenos::ShaderType::Pixel) : nullptr;
+        vs = readyShader(vs, vsHash);
+        ps = readyShader(ps, psHash);
         if (!vs || (edramMode == 4 && !ps)) { ++dropped[2]; return; }  // shader
 
         // Direct draws: list primitives whose vertex buffers and indices are all current
@@ -1833,7 +1852,8 @@ struct XenosBackend::Impl {
             context->RSSetScissorRects(1, &hostScissor);
             bound.scissor = hostScissor;
         }
-        auto* raster = rasterState(reg(reg::PA_SU_SC_MODE_CNTL), (reg(reg::PA_CL_CLIP_CNTL) >> 16) & 1);
+        auto* raster = rasterState(reg(reg::PA_SU_SC_MODE_CNTL), (reg(reg::PA_CL_CLIP_CNTL) >> 16) & 1,
+            primitive >= 4 && !rectangles, renderScale * (aliased4x ? 2.0f : 1.0f));
         if (!bound.valid || raster != bound.raster) {
             context->RSSetState(raster);
             bound.raster = raster;
@@ -1921,6 +1941,7 @@ struct XenosBackend::Impl {
                  reg(reg::RB_SURFACE_INFO), reg(reg::RB_COLOR_INFO), reg(reg::RB_DEPTH_INFO), depthControl, colorMask,
                  reg(reg::PA_SU_SC_MODE_CNTL), reg(reg::PA_CL_CLIP_CNTL), vte, scale[0], scale[1], scale[2], offset[0], offset[1], offset[2], scissor.left, scissor.top,
                  scissor.right, scissor.bottom, firstTarget->width, firstTarget->height);
+            logf("[draw]   polygon offset front=%08X/%08X back=%08X/%08X", reg(0x2380), reg(0x2381), reg(0x2382), reg(0x2383));
             logf("[draw]   window offset %08X scissor tl %08X br %08X blend %08X colorcontrol %08X alpharef %08X",
                  reg(reg::PA_SC_WINDOW_OFFSET), scissorTl, scissorBr, reg(reg::RB_BLENDCONTROL0),
                  reg(reg::RB_COLORCONTROL), reg(reg::RB_ALPHA_REF));

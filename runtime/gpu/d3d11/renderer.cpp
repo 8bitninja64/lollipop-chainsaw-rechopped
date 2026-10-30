@@ -701,10 +701,13 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
         last = now;
     }
     // Benchmark completed game frames, excluding menu/idle re-presents.
-    if (!repeat && traceEnabled("frametime")) {
+    if (traceEnabled("frametime")) {
         static auto lastGameFrame = std::chrono::steady_clock::now();
+        static bool consecutive = false;
         const auto now = std::chrono::steady_clock::now();
-        logf("[frametime] %.3f ms", std::chrono::duration<double, std::milli>(now - lastGameFrame).count());
+        if (!repeat && consecutive)
+            logf("[frametime] %.3f ms", std::chrono::duration<double, std::milli>(now - lastGameFrame).count());
+        consecutive = !repeat; // Don't report the entire menu pause as a game-frame hitch.
         lastGameFrame = now;
     }
 }

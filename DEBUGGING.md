@@ -428,3 +428,80 @@ compiles inline as a diagnostic. Use `traceframe` to check for unsupported cube
 bindings, and `burst` around an event to separate actual black frames from a
 compilation pause. Local `events01` is the pre-fix gate trace; `events02` is the
 post-fix visible gameplay run. Neither by itself certifies the bus/rescue scene.
+
+
+### Expanded F1 cheats / isolated profiles
+
+`LOLLIPOP_USER_DIR=<absolute directory>` redirects content saves, profile data,
+and shader cache for a test launch. Copy `content/` into that directory to test
+from the player's checkpoint without modifying the primary profile. Never copy
+the modified test save back over the player's save automatically.
+
+New control commands: `trainer money 1`, `tickets 1`, `onehit 1`, `stages 1`,
+`funds`, `upgrades`, `techniques`, `shop`, `cosmetics`, `select`; `off` disables
+all switches. One-shot requests still require an active local pawn and are scoped
+to its identity. `select` retires the current stage through the normal game menu;
+it may be refused while the game locks its pause menu. UI uses an explicit popup.
+
+Gold is capped at 9,999,999, platinum at 999, matching the game's setters.
+There is no fabricated upgrade-point balance. Max upgrades sets the four purchased
+stat levels to 10/3/3/3 and calls Juliet.UpdateBaseParameter. Health refill now uses
+Pawn.HealthMax (+2F0), not the base iJuliet_HealthMax (+1184): purchased vitality
+raises the actual maximum to 200. Techniques use FullUnlockTechnique; shop
+availability uses AllItemShopOpen. Cosmetic ownership changes only the costume,
+music and artwork tables' release/owned flags; DLC availability remains game-owned.
+Unlocks and money may persist at the next ordinary autosave. Disable all does not
+undo those changes; switches themselves remain session-only.
+
+The new ProcessInternal hook (8227DA48) requires regenerating module support and
+rebuilding **both** LollipopChainsaw and lollipop_game; an EXE-only update is not
+sufficient for script-only damage interception.
+
+### FXC internal-error fallback
+
+`tests/shader_compile.cpp` checks normal compilation and syntax-error rejection.
+Pass a local failing HLSL capture to also reproduce X8000 and validate recovered
+bytecode with D3D11 WARP. For example, the locally captured
+`manual-reflections/shaders/FE51D02B4F505B7C.ps.hlsl` fails every optimized FXC level
+but succeeds with SKIP_OPTIMIZATION. The runtime retries only X8000 internal
+compiler failures; translation/syntax failures remain errors. No game shader data
+is checked into the repository. Recovered bytecode uses the existing source/flags
+cache key, so subsequent runs load it without repeating the failed compile.
+
+Frame-time traces now omit the interval spanning an F1 pause, as well as repeated
+menu presents; a 54-second pause is not a gameplay hitch.
+
+### Decal depth offset and first-use stalls
+
+The rasterizer now translates PA_SU_SC_MODE_CNTL offset-enable bits and
+PA_SU_POLY_OFFSET_FRONT/BACK_SCALE/OFFSET. `traceframe` includes all four raw
+values. The local `cheats09` capture contains mode 19802, front/back offset
+387BA882, float depth, GREATER_EQUAL and no depth writes. These draws previously
+received zero host bias. Cache identity now includes effective constant and slope
+bias, preventing an unbiased cached state from leaking into a decal draw.
+
+`tests/polygon_offset.cpp` runs synthetic coplanar geometry through D3D11 WARP.
+It verifies depth rejection without bias and separation with bias for D24 and
+D32 (both comparison directions for D32), plus face selection, enable masks and
+resolution-scaled slope conversion. Build and run:
+
+```powershell
+. ./tools/vsenv.ps1
+clang-cl /nologo /std:c++20 /EHsc tests/polygon_offset.cpp /Febuild/astra-audit/polygon_offset.exe /Fobuild/astra-audit/polygon_offset.obj /link d3d11.lib d3dcompiler.lib
+& build/astra-audit/polygon_offset.exe
+```
+
+First-use vertex and pixel shaders are queued together before either is awaited.
+Required draws still wait; shader compilation cannot silently discard an event
+or fullscreen pass. Device shader-creation failures are explicitly logged.
+
+For measurements, exclude `traceframe`, `dumpframe`, screenshot/burst capture,
+loading/menu transitions and F1 pauses. They deliberately stall or alter pacing.
+A warm 813-frame combat window in `cheats09` averaged 60.00 FPS (p99 21.806 ms,
+max 27.799 ms, zero frames over 33.34 ms); this was audio-disabled and is not a
+bus-transition or full-campaign performance guarantee.
+
+One-hit validation: `cheats09` recorded three player hits amplified through the
+normal TakeDamage path, and the visible objective advanced from 0/8 to 3/8.
+The FName reader must bound the actual terminated name by its arena extent,
+not require 72 bytes for every short entry; ASH_EnemyPawn was near an arena end.

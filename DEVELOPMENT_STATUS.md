@@ -619,3 +619,57 @@ submission rather than altering camera distance. If a sound becomes a proven seq
 dependency, trace its component to the guest voice and XMA context and add drain/refill
 regression tests before a protocol fix. No forced streaming, scripted-event bypass,
 arbitrary visibility override or master-branch push is authorized by these findings.
+
+
+## 2026-10-30: cheats, decal bias, shader failure and hitch investigation
+
+User confirmed gold coins are fixed. Blood decal edge flicker, pre-event black
+flashes and bus/random hitches are separate open observations; do not mark all
+three resolved based on a short combat run.
+
+Confirmed renderer defect: rasterState ignored every polygon offset register.
+Live decals10/cheats09 draws use mode 19802 and float depth with a positive
+387BA882 constant offset, zero slope, GREATER_EQUAL, no depth writes. The host
+now selects the enabled face offset, translates slope subpixels and constant
+units, and keys the raster cache on effective bias. Synthetic D3D11 depth tests
+pass for D24 and D32; actual gameplay with the new state renders successfully.
+Temporal blood-edge stability still needs the user's reported scene reproduced.
+Xenia's BSD-licensed register/offset research was consulted as a behavioral
+reference; the local helper/test is independently implemented. D3D's float bias
+is relative to primitive depth, so absolute float24 bias is approximated by
+conservative 20e4-sized steps, as in Xenia's host rasterizer approach.
+
+Confirmed compiler defect: captured PS FE51D02B4F505B7C fails FXC optimization
+levels 0-3 with X8000. SKIP_OPTIMIZATION succeeds, including D3D11 shader creation.
+The runtime retries only internal compiler errors, caches the recovered DXBC,
+and now reports device shader-creation failures explicitly. This removes an
+actual missing-draw cause, but is not proof of the pre-event flash root cause.
+Both shader stages are queued before waiting so first-use compilation can
+overlap. Required draws remain intact. Cold combat hitches in cheats04 correlated
+with shader compilation (individual compiles up to roughly 946 ms). A warm
+normal-audio combat window in decals10 covered 857 frames: 59.02 FPS average,
+p99 22.744 ms, max 27.003 ms, no frames above 33.34 ms. This short window excludes
+capture/traceframe overhead and does not certify locked 60 or bus performance.
+
+F1 Cheats now provides currency, Nick tickets, one-hit player damage, purchased
+stat upgrades, techniques, shop availability, existing outfit/music/art unlocks,
+and normal-menu level selection with session-only all-stage availability.
+Live checks verified funds 9999999/999, tickets 9, upgraded health 200/200,
+invocation of game unlock helpers, and the full stage map. One-hit interception
+required ProcessInternal (8227DA48) evaluated locals as well as ProcessEvent.
+The first implementation rejected ASH_EnemyPawn because its short FName entry
+sat near an arena boundary; requiring 72 readable bytes was wrong. Bounded
+terminated-name reads fix the guard. cheats09 logs three player hits amplified
+and its screenshot shows normal objective advancement from 0/8 to 3/8.
+No forced death counters or Kismet/level-loading bypasses were added.
+
+Tests use LOLLIPOP_USER_DIR and an isolated copy of the content save. The primary
+save SHA256 remained CB33B70795BA5461CB118D05011DB844FA29484D6D3C8E4D36FB0CB873C44ACE.
+Do not copy test saves back. All game memory/shader captures remain under ignored
+build directories. A malformed manual pointer-chain diagnostic crashed cheats07;
+this was a diagnostic read failure, not evidence of a gameplay crash.
+
+Next investigation: capture the actual pre-event black frame and surrounding
+resolve/present draws, and profile the bus entry/exit with a warm shader cache.
+Do not disguise missing passes by repeating the preceding frame. Preserve the
+user-verified skin, FX vertex-fetch and cubemap fixes while comparing decal edges.
