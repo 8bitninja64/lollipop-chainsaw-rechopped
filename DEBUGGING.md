@@ -128,6 +128,20 @@ nonzero on an unmet predicate. Inspect the final screenshot as well; this certif
 the gate milestone, not a full-stage clear. A changed save/menu state may require
 adjusting the timed boot route; never change guest state to satisfy the assertions.
 
+Portable cache/query regressions (from a VS developer environment):
+
+```powershell
+clang-cl /nologo /std:c++20 /EHsc tests/gpu_query_counts.cpp /Febuild/gpu_query_counts.exe /Fobuild/gpu_query_counts.obj
+clang-cl /nologo /std:c++20 /EHsc tests/page_stamp.cpp /Febuild/page_stamp.exe /Fobuild/page_stamp.obj
+./build/gpu_query_counts.exe
+./build/page_stamp.exe
+```
+
+Both return zero on success and a failing source line otherwise. The page-stamp
+test covers two cache entries sharing a written page: refreshing one must leave
+the other stale. Runtime `stale shared-page shader/texture` messages report changed
+contents that the old page-valid shortcut would incorrectly have reused.
+
 - `traceframe` prints each draw: shaders, render targets, EDRAM bases, viewport, fetch constants,
   textures (format, size, swizzle, sign), and resolves.
 - `dumpframe` writes resolved surfaces (FP16/R32 as extra images) to `build/resolved`.

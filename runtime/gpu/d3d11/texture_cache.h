@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <tuple>
+#include "../page_stamp.h"
 
 namespace lc::gpu {
 
@@ -59,6 +60,7 @@ private:
         uint64_t lastWriteFrame = 0;
         uint32_t writes = 0;
         bool volatileData = false;
+        PageStamp pages;
     };
     ID3D11Device* device_ = nullptr;
     ID3D11DeviceContext* context_ = nullptr;

@@ -137,6 +137,25 @@ not its correctness. Its command processor has no EVENT_WRITE_ZPD (0x5B) handler
 so it is not a reference implementation for the Lollipop query sentinel fix.
 No Tenchu files or game assets were copied or modified.
 
+### Per-entry texture invalidation (follow-up)
+
+Trace11's second combat/reload sequence exposed garbled pause-menu text while
+geometry remained intact. `TextureCache::view` had the same shared-page validity
+error and also skipped a changed watched texture if already checked that frame.
+`Memory::unwatchForWrite` now advances a page write version; each texture captures
+its own `PageStamp` before reading. Re-arming a page for another texture cannot
+validate old contents, and changed watched textures can refresh within a frame.
+The existing sampled-checksum policy for volatile textures remains an approximation.
+
+`tests/page_stamp.cpp` passes the overlapping-entry, unrelated-page, range-change
+and write-after-capture cases. Removing the version comparison makes it fail at
+line 16. Runtime builds and both standalone regressions pass. Trace12 with normal
+settings passes street verification (submit/render 163.37683/163.34404), shows intact
+geometry, and has readable pause-menu text both before and after an ordinary
+checkpoint Restart. No `stale shared-page texture` diagnostic was observed in that
+run through Restart; the exact causal attribution of trace11's text corruption
+therefore remains provisional despite fixing the demonstrated cache-design error.
+
 ## Independent findings
 
 The project should be continued, not restarted. The existing module/runtime boundary,

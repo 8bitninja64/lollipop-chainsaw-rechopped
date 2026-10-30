@@ -36,11 +36,14 @@ try {
     $manifest = [ordered]@{
         commit = (git rev-parse HEAD)
         branch = (git branch --show-current)
+        worktree_status = @(git status --short)
         executable_sha256 = (Get-FileHash -LiteralPath $exePath).Hash
         module_sha256 = (Get-FileHash -LiteralPath (Join-Path (Split-Path $exePath) 'lollipop_game.dll')).Hash
         results = $Results.IsPresent
         trace = $Trace
         primitive_trace = $env:LOLLIPOP_PRIMITIVE_TRACE
+        probe_shader = $env:LOLLIPOP_PROBE_VS
+        probe_vertices = $env:LOLLIPOP_PROBE_VERTICES
         control_route = $ControlRoute
         continuation = $Continuation
         keep_running = $KeepRunning.IsPresent

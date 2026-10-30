@@ -8,6 +8,24 @@ sentinel byte order; Juliet and surrounding geometry render again. See the statu
 for reproduction evidence and current progression validation. The earlier camera/audio
 explanations below remain historical hypotheses, not established causes.
 
+**Implementation handoff for Claude Code:** Continue from branch
+`codex/astra-transition-audit` and PR #1. Keep the EVENT_WRITE_ZPD CPU sentinel
+`0xFFFFFEED` fix in `runtime/gpu/query_counts.h`; GPU count bytes remain little-endian.
+Keep IM_LOAD's byte comparison in `runtime/gpu/null_gpu.cpp`: a shared page watch
+does not validate each cached shader. Keep per-texture `PageStamp` write versions
+and same-frame invalidation in `runtime/gpu/d3d11/texture_cache.cpp` and
+`runtime/kernel/memory.{h,cpp}`. Build with `tools/vsenv.ps1` and CMake, run the two
+standalone tests documented in DEBUGGING.md, then run `tools/run_street_audit.ps1`
+with `-Continuation tests/control/street_gate.txt` and verify its dump using
+`tools/verify_street_progress.py`. Inspect screenshots as well as reflected state.
+The gate milestone, combat kills, and death/Continue/checkpoint Restart have local
+evidence; full Stage 00, save/exit/reload, and the remaining campaign are not certified.
+Next complete the street encounter with normal controls and record each subsequent
+Kismet/streaming milestone. Do not reinstate camera hiding/audio-wait assumptions,
+force streaming or skip events. See DEVELOPMENT_STATUS.md for exact evidence and
+the provisional attribution of the later text corruption. The local Tenchu Z
+reference contains the same unsafe cache shortcut; do not copy it back.
+
 Prepared 2026-10-30 for independent technical review. Read with [ARCHITECTURE.md](ARCHITECTURE.md),
 [DEBUGGING.md](DEBUGGING.md) and the detailed working notes in [CLAUDE.md](CLAUDE.md).
 

@@ -241,7 +241,7 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     const size_t guestSize = fetch.tiled() ? size_t(paddedWide) * paddedHigh * info.bytesPerBlock
                                            : size_t(pitchBlocks) * blocksHigh * info.bytesPerBlock;
     const uint32_t address = fetch.baseAddress() & 0x1FFFFFFF;
-    if (!address || guestSize > (64u << 20)) return nullptr;
+    if (!address || guestSize > (64u << 20) || guestSize > Memory::kPhysicalSize - address) return nullptr;
 
     const auto key = std::make_tuple(address, fetch.format(), width, height, fetch.words[0] & 0xFFC00000u);
     auto& recent = recent_[(address >> 12 ^ fetch.format() * 31 ^ width * 7 ^ height * 13 ^ (fetch.words[0] >> 22)) & 255];
@@ -249,17 +249,25 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     auto& entry = *recent.entry;
     const uint32_t firstPage = address >> 12, lastPage = uint32_t((address + guestSize - 1) >> 12);
     static const bool watch = !traceEnabled("nowatchtex");
+    const auto version = [](uint32_t page) { return memory->pageWriteVersion(page); };
+    bool rearmedPage = false;
     if (entry.view && watch && !entry.volatileData) {
-        // Unwritten since the upload: nothing to check.
-        if (memory->rangeWatched(Memory::kWatchTextures, firstPage, lastPage)) return entry.view;
+        // Page validity alone may refer to another entry's newer upload.
+        rearmedPage = memory->rangeWatched(Memory::kWatchTextures, firstPage, lastPage);
+        if (rearmedPage &&
+            entry.pages.matches(firstPage, lastPage, version)) return entry.view;
         entry.writes = frame_ - entry.lastWriteFrame <= 2 ? entry.writes + 1 : 0;
         entry.lastWriteFrame = frame_;
         if (entry.writes >= 8) entry.volatileData = true;
     }
-    if (entry.view && entry.lastCheckFrame == frame_) return entry.view;
+    if (entry.view && (!watch || entry.volatileData) && entry.lastCheckFrame == frame_) return entry.view;
     entry.lastCheckFrame = frame_;
     // Protect before reading, so a write during the upload is caught next time.
-    if (watch && !entry.volatileData) memory->watchPages(Memory::kWatchTextures, firstPage, lastPage - firstPage + 1);
+    if (watch && !entry.volatileData) {
+        memory->watchPages(Memory::kWatchTextures, firstPage, lastPage - firstPage + 1);
+        // Stamp before reading: a concurrent later write must invalidate this copy.
+        entry.pages.capture(firstPage, lastPage, version);
+    }
     const uint8_t* guest = memory->host(Memory::fromPhysical(address));
     if (!watch || entry.volatileData) {
         // A sampled checksum every frame catches whole-texture updates (movie frames);
@@ -271,6 +279,13 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     }
     const uint64_t hash = hashBytes(guest, guestSize);
     if (entry.view && entry.hash == hash) return entry.view;
+    if (rearmedPage) {
+        static uint64_t stale = 0;
+        ++stale;
+        if (stale <= 8 || (stale & (stale - 1)) == 0)
+            logf("[texture] stale shared-page texture at %08X %ux%u format %u occurrences %llu",
+                 address, width, height, fetch.format(), (unsigned long long)stale);
+    }
 
     std::vector<uint8_t> raw(guest, guest + guestSize);
     swapEndian(raw.data(), raw.size(), fetch.endian());
