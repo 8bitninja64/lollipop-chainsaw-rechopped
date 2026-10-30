@@ -37,6 +37,23 @@ uint32_t nextHandle = 0xF8000004;
 
 // ---- Dispatcher ------------------------------------------------------------
 
+#ifdef _WIN32
+// watchw: the watched host address, armed on threads created afterwards as well.
+std::atomic<uint64_t> g_watchHost{0};
+void setWatchRegisters(HANDLE thread, uint64_t host) {
+    CONTEXT context{};
+    context.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    if (!GetThreadContext(thread, &context)) return;
+    context.Dr0 = host;
+    context.Dr7 = (context.Dr7 & ~0xF0003ull) | 1 | (1ull << 16) | (3ull << 18);  // L0, write, 4 bytes
+    SetThreadContext(thread, &context);
+}
+void armWatchOnNewThread(HANDLE suspended) {
+    if (const uint64_t host = g_watchHost.load()) setWatchRegisters(suspended, host);
+}
+#else
+inline void armWatchOnNewThread(...) {}
+#endif
 std::mutex dispatcherMutex;
 std::condition_variable dispatcherCondition;
 struct MutantState { uint32_t owner = 0; uint32_t recursion = 0; };
@@ -453,6 +470,7 @@ uint32_t createThread(uint32_t stackSize, uint32_t entry, uint32_t argument, uin
                                CREATE_SUSPENDED | STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     if (!host) fatal("CreateThread failed");
     object->thread->host = host;
+    armWatchOnNewThread(host);
 #else
     object->thread->suspendCount = 1;
     pthread_attr_t attributes;
@@ -739,13 +757,25 @@ void startWatchdog() {
                 const uint32_t count = (std::min)(ctx.traceIndex, 64u);
                 for (uint32_t i = count > 12 ? count - 12 : 0; i < count; ++i) {
                     const uint32_t entry = ctx.trace[(ctx.traceIndex - count + i) & 63];
-                    if (entry >= 0x82653F00 && entry < 0x82654C00) continue;
+                    if (entry >= 0x82BD5A00 && entry < 0x82BD6800) continue;
                     snprintf(cell, sizeof(cell), " %08X", entry);
                     recent += cell;
                 }
                 logf("[watch] %-24s fn %08X lr %08X |%s", thread->name.c_str(), ctx.lastFunction, uint32_t(ctx.lr),
                      recent.c_str());
                 logf("[watch]   backtrace:%s", guestBacktrace(ctx, 24).c_str());
+                if (traceEnabled("watchregs")) {  // registers as last stored (racy, for hangs)
+                    std::string regs;
+                    const PPCRegister* gpr[32] = {&ctx.r0, &ctx.r1, &ctx.r2, &ctx.r3, &ctx.r4, &ctx.r5, &ctx.r6,
+                        &ctx.r7, &ctx.r8, &ctx.r9, &ctx.r10, &ctx.r11, &ctx.r12, &ctx.r13, &ctx.r14, &ctx.r15,
+                        &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21, &ctx.r22, &ctx.r23, &ctx.r24,
+                        &ctx.r25, &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31};
+                    for (int r = 0; r < 32; ++r) {
+                        snprintf(cell, sizeof(cell), " %08X", gpr[r]->u32);
+                        regs += (r % 8 == 0 ? " |" : "") + std::string(cell);
+                    }
+                    logf("[watch]   registers:%s", regs.c_str());
+                }
             }
         }
     }).detach();
@@ -756,11 +786,61 @@ namespace {
 std::atomic<int> watchedWrites{0};
 
 #ifdef _WIN32
+// LOLLIPOP_PROTECT_ON_FREE=1 with watchw: once the watched word is written with the pool's free
+// marker (0xDEADBEEF) its page turns read-only, and every later write to the 32 bytes there is
+// logged from any thread (the page is reopened for one instruction, then protected again).
+std::atomic<uint64_t> protectedPage{0};
+thread_local bool reprotectAfterStep = false;
+thread_local uint64_t loggedTarget = 0;
+LONG CALLBACK onProtectedWrite(EXCEPTION_POINTERS* info) {
+    const auto code = info->ExceptionRecord->ExceptionCode;
+    const uint64_t page = protectedPage.load();
+    if (code == EXCEPTION_SINGLE_STEP && reprotectAfterStep) {
+        reprotectAfterStep = false;
+        if (loggedTarget) {
+            logf("[protect]   -> %08X %08X", _byteswap_ulong(*reinterpret_cast<const uint32_t*>(loggedTarget & ~3ull)),
+                 _byteswap_ulong(*reinterpret_cast<const uint32_t*>((loggedTarget & ~3ull) + 4)));
+            loggedTarget = 0;
+        }
+        DWORD old;
+        VirtualProtect(reinterpret_cast<void*>(page), 0x1000, PAGE_READONLY, &old);
+        return (info->ContextRecord->Dr6 & 1) ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (code != EXCEPTION_ACCESS_VIOLATION || !page || info->ExceptionRecord->ExceptionInformation[0] != 1)
+        return EXCEPTION_CONTINUE_SEARCH;
+    const uint64_t target = info->ExceptionRecord->ExceptionInformation[1];
+    if ((target & ~0xFFFull) != page) return EXCEPTION_CONTINUE_SEARCH;
+    const uint64_t watched = g_watchHost.load();
+    if (target + 16 > watched && target < watched + 32) loggedTarget = target;
+    if (target + 16 > watched && target < watched + 32)
+        if (auto* thread = currentThread())
+            logf("[protect] %s writes %08X (was %08X): fn %08X lr %08X |%s", thread->name.c_str(),
+                 uint32_t(target - uint64_t(memory->base())), _byteswap_ulong(*reinterpret_cast<const uint32_t*>(target & ~3ull)),
+                 thread->context.lastFunction, uint32_t(thread->context.lr), guestBacktrace(thread->context, 12).c_str());
+        else
+            logf("[protect] host thread writes %08X", uint32_t(target - uint64_t(memory->base())));
+    DWORD old;
+    VirtualProtect(reinterpret_cast<void*>(page), 0x1000, PAGE_READWRITE, &old);
+    reprotectAfterStep = true;
+    info->ContextRecord->EFlags |= 0x100;  // trap after the store
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
 LONG CALLBACK onWatchedWrite(EXCEPTION_POINTERS* info) {
     if (info->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !(info->ContextRecord->Dr6 & 1))
         return EXCEPTION_CONTINUE_SEARCH;
     info->ContextRecord->Dr6 = 0;
-    if (watchedWrites++ < 40)
+    static const bool protectOnFree = GetEnvironmentVariableA("LOLLIPOP_PROTECT_ON_FREE", nullptr, 0) != 0;
+    if (protectOnFree && *reinterpret_cast<const uint32_t*>(info->ContextRecord->Dr0) == 0xEFBEADDE) {
+        static bool installed = (AddVectoredExceptionHandler(1, onProtectedWrite), true);
+        (void)installed;
+        const uint64_t page = info->ContextRecord->Dr0 & ~0xFFFull;
+        protectedPage = page;
+        DWORD old;
+        VirtualProtect(reinterpret_cast<void*>(page), 0x1000, PAGE_READONLY, &old);
+        logf("[protect] page %08X read-only after the free", uint32_t(page - uint64_t(memory->base())));
+    }
+    if (watchedWrites++ < 400)
         if (auto* thread = currentThread())
             logf("[watchw] %s fn %08X lr %08X value %08X |%s", thread->name.c_str(), thread->context.lastFunction,
                  uint32_t(thread->context.lr),
@@ -772,7 +852,7 @@ LONG CALLBACK onWatchedWrite(EXCEPTION_POINTERS* info) {
 }  // namespace
 
 namespace {
-constexpr uint32_t kCountedCode = 0x00A00000;  // 0x82000000-0x82A00000
+constexpr uint32_t kCountedCode = 0x00F00000;  // 0x82000000-0x82F00000
 uint32_t* entryCounts = nullptr;
 }  // namespace
 
@@ -809,7 +889,25 @@ void stopEntryCounts(const std::string& path) {
     logf("[count] %zu functions written to %s", functions, path.c_str());
 }
 
+void protectGuestWrites(uint32_t address) {
+#ifdef _WIN32
+    static bool installed = (AddVectoredExceptionHandler(1, onProtectedWrite), true);
+    (void)installed;
+    const uint64_t host = uint64_t(memory->base() + (address & ~3u));
+    g_watchHost = host;
+    protectedPage = host & ~0xFFFull;
+    DWORD old;
+    const bool ok = VirtualProtect(reinterpret_cast<void*>(host & ~0xFFFull), 0x1000, PAGE_READONLY, &old);
+    logf("[protect] %08X: page %s", address, ok ? "read-only" : "not committed");
+#else
+    (void)address;
+#endif
+}
+
 void watchGuestWrites(uint32_t address) {
+#ifdef _WIN32
+    g_watchHost = uint64_t(memory->base() + (address & ~3u));  // threads created later get it too
+#endif
 #ifndef _WIN32
     logf("[watchw] hardware watchpoints are Windows-only");
     (void)address;
@@ -865,7 +963,7 @@ void startProfiler() {
                         uint32_t function = 0;
                         for (uint32_t back = 1; back <= 16 && back <= ctx.traceIndex; ++back) {
                             const uint32_t entry = ctx.trace[(ctx.traceIndex - back) & 63];
-                            if (entry < 0x82653F00 || entry >= 0x82654C00) { function = entry; break; }
+                            if (entry < 0x82BD5A00 || entry >= 0x82BD6800) { function = entry; break; }
                         }
                         ++samples[thread->name + "#" + std::to_string(thread->id)][function];
                     }
@@ -910,7 +1008,28 @@ void runTitle() {
 }  // namespace lc
 
 [[noreturn]] void PPCRecompFailure(const PPCContext& ctx, uint32_t address, const char* reason) {
-    (void)ctx;
+    // The guest registers at the failure (the volatile ones may be function locals).
+    const PPCRegister* gpr[32] = {&ctx.r0, &ctx.r1, &ctx.r2, &ctx.r3, &ctx.r4, &ctx.r5, &ctx.r6, &ctx.r7,
+        &ctx.r8, &ctx.r9, &ctx.r10, &ctx.r11, &ctx.r12, &ctx.r13, &ctx.r14, &ctx.r15, &ctx.r16, &ctx.r17,
+        &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21, &ctx.r22, &ctx.r23, &ctx.r24, &ctx.r25, &ctx.r26, &ctx.r27,
+        &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31};
+    std::string regs;
+    char cell[16];
+    for (int r = 0; r < 32; ++r) {
+        snprintf(cell, sizeof(cell), "%s%08X", r % 8 ? " " : " | ", gpr[r]->u32);
+        regs += cell;
+    }
+    lc::logf("[failure] registers r0-r31:%s", regs.c_str());
+    lc::logf("[failure] backtrace:%s", lc::guestBacktrace(ctx, 16).c_str());
+    for (uint32_t address : {ctx.r3.u32, ctx.r11.u32, ctx.r30.u32}) {  // often the object, its vtable, a container
+        if (address < 0x10000 || address >= 0xA0000000) continue;
+        std::string words;
+        for (uint32_t i = 0; i < 16; ++i) {
+            snprintf(cell, sizeof(cell), " %08X", lc::load32(address + i * 4));
+            words += cell;
+        }
+        lc::logf("[failure] %08X:%s", address, words.c_str());
+    }
     lc::fatal("guest=0x%08X: %s", address, reason);
 }
 

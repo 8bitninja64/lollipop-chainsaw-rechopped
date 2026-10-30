@@ -14,20 +14,30 @@ project is GPLv3 too and may reuse its code with credit).
 - Files written from Python on Windows: use `newline="\n"` or `write_bytes`;
   CRLF breaks the patches.
 
-## Executable facts (disc default.xex)
-- XDK 2.0.4552, encrypted + basic compression, load 0x82000000, entry 0x82410E68.
-- `.text` 0x82270000-0x82809DDC, seven `.embsec_` code sections 0x82809E00-0x82829DB8,
-  `.data` 0x82830000 (12 MB), `.pdata` 0x8224DE00.
-- Stock XDK D3D9 static library and D3DX9 effects (`DATA/*.FXO`; a D3DX effect
-  compiler is linked in). Engine prefix "K2X". XACT banks `DATA/*.xsb`, `xten.xgs`.
-  Movies are `.wmv`. XNet/sockets imports exist for online play.
-- Inline switch 0x825EFD30 (r19, 21 cases) is bounded by hand.
-
-- setjmp 0x82657B00 / longjmp 0x826578C0 (libjpeg/libpng error handling) are
-  translated to host setjmp/longjmp by the generator.
+## Executable facts (disc default.xex, Unreal Engine 3)
+- SHA-256 a687f47d...; encrypted + basic compression, load 0x82000000, entry 0x82BF5F28,
+  image 0x1470000. `.text` 0x82200000-0x82EA4BBC (12.6 MB), Bink `BINK`/`RADCODE` code
+  sections after it, `.data` 0x82EC5E00, `.pdata` 0x821A7E00. 51,612 functions.
+- Register helpers 0x82BD5A80-0x82BD6800 (tools/find_abi_helpers.py); setjmp 0x82BD89D0,
+  longjmp 0x82BD8590. CRT memcpy 0x82BD5B30 (assembly, no .pdata).
+- XenonAnalyse finds no switch tables (its patterns expect lis/addi/rlwinm order; this compiler
+  emits lis/slwi/addi): tools/find_switch_tables.py writes config/lollipop_switch_tables.toml
+  (107 tables, bounded by cmplwi, or inline tables read up to the first case). An indirect
+  call failing with a target inside a function means a missed table: extend the finder.
+- The newer compiler emits instructions the Tenchu generator lacked: bdzf/bdnzt (bdzf chains
+  are a switch idiom), update-form loads/stores (lhzu, stfsu, lfsux, ...), addme, subfze, addc,
+  lvehx: tools/patches/xenonrecomp-lollipop.patch. Generator build: ../_Tools/XenonRecomp/
+  build-lollipop (Tenchu Z keeps build-tenchu).
+- Disc: XGD3, AshGame/ (CookedXbox360 packages *.xxx, Textures.tfc, Movies/*.bik with
+  subtitle text per language, Xbox360TOC*.txt file tables), Binaries/, nxeart.
+- UE3 facts: GObjObjects TArray at 0x83367248; ~UObject 0x822AA330 clears its slot only while
+  *0x83340FA0 == 0 (set by the allocator's out-of-memory path 0x82977C40: after any failed
+  allocation the GC crashes on stale objects). Allocator: FMallocXenon-like, pool pages and
+  tracked large blocks in the 64 KiB-page range (pointer & 0xC0000000 == 0x40000000),
+  untracked large blocks with 4 KiB pages (must be below 0x40000000).
 
 ## Runtime layout (runtime/)
-Original code following Darkness's architecture (not copied files).
+Copied from Tenchu Z (original code following Darkness's architecture).
 - `kernel/memory.*`: 4 GiB placeholder reservation; 0xA0/0xC0/0xE0000000 are views
   of one 512 MiB backing (E biased by 4 KiB). Virtual 0x40-0x70M, stacks
   0x70-0x7F0M, PCR pages 0x7FF00000+, kernel bump heap 0x80000000-0x81000000.
@@ -110,9 +120,8 @@ input.t[5]); `LOLLIPOP_TRACE_FRAME`/traceframe logs every draw; dumpframe writes
 textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 `LOLLIPOP_AUDIO_DUMP=x.wav` + tools/wav_levels.py.
 
-## Status (2026-10-23)
-- Title, menus, save/load, hideout and Mission 1 render on D3D11 at 30 fps; movies play
-  through the title's own WMV player in real time; music and sound effects play.
+## Runtime lessons carried over from Tenchu Z
+(Addresses in these notes are Tenchu Z's unless stated; the mechanisms apply here.)
 - Fixed along the way (see git log): XAPI heap needs MEM_LARGE_PAGES 64 KiB commit
   rounding; eieio stores are ordinary memory unless in MMIO ranges; scratch
   registers are 0x1DC/0x1DD; INTERRUPT dispatches per CPU in its mask with the PCR
@@ -162,8 +171,6 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   file when constantsWritten is set; the backend's BoundState skips unchanged D3D calls
   (anything else that binds state must call forgetBoundState, e.g. resolve, swap, the
   texture cache's mip generation via pipelineChanges). LOLLIPOP_TRACE=cpstats counts packets.
-- Native replacements of hot guest functions live in runtime/kernel/native_overrides.cpp
-  (LOLLIPOP_TRACE=verifynative runs the original too and logs differences).
 - Never block the title's threads on host devices: gamepad.cpp publishes snapshots; SDL
   calls (enumeration, rumble) ran under the title's lock and caused 30-250 ms hitches.
 - The upload ring must not wrap inside a draw: wrapping maps with DISCARD (renames the
@@ -185,87 +192,21 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 - Hybrid laptop (Intel iGPU + RTX 3070, 240 Hz): verify rendering on NVIDIA. GPU
   differences found so far: interpolated alpha just below 1.0 (alpha test now
   quantized), 0*inf in normalizations (XMul helpers).
-- Save (content/00000001/LOLLIPOP_Z/tenchu.bin, 5216 bytes, no checksum): chapters of mission
-  records at +0x500, per-difficulty status bits 0|1 = cleared; tools/save_unlock.py marks
-  missions cleared so Mission Select offers all 50. Unset XAM title settings must read as
-  source 1 (default), or the game copies zeros (dead buttons, volume 0).
 - XMA (runtime/audio/xma.cpp): streams start at the title's input read offset (not packet
   0), a failed packet moves on (retrying it reset the position: endless failures, lag, a
   freeze through the context mutex), packet header byte 3 skips other streams' packets
   (Xenia's rule), passes are bounded and silent loops end. FFmpeg's log is quiet unless
   LOLLIPOP_TRACE=ffmpeg. The rustling bushes in Mission 1 exercise all of this.
-- Frame time: 0x82B57824 is milliseconds per frame (sub_822929D0). Effect code (water
-  ripples, type 85) converts it to 30 Hz ticks with int(ms * 0.03 + 0.5), 0 above ~60 fps,
-  so effect lives never counted down. midasm_hook entries in config/lollipop.toml replace
-  those values with carried whole ticks/ms (native_overrides.cpp). New frame-rate bugs:
-  look for fctiwz of values derived from 0x82B57824. Debug aids: LOLLIPOP_SKIP_VS,
-  LOLLIPOP_FIND_WRITER=<vs hash> / LOLLIPOP_PROBE_RANGE=<pages> (guest writers of memory),
-  LOLLIPOP_PROF_LINES=<function> (hot source lines; the generated code has /Z7 symbols), control
-  commands findf (search guest memory for floats) and watchw (hardware write watchpoint;
-  its fn is the last function entered, often a save helper: read the backtrace/lr).
-- Frame delta: sub_8228E5C8 stores the QPC delta in seconds at 0x82B577BC (read through
-  sub_8228E5B8 by everything that moves). Measured on the title's thread it swung 7-10 ms at
-  120 fps (player shook against the camera: "motion blur" while running); the override
-  smooths it (display period while the limit holds, else an average; the rest carried).
-  LOLLIPOP_TRACE=rawdelta disables it; LOLLIPOP_TRACE=playerpos logs ms and position per frame.
-- Game camera (vtable 0x821DB970, update sub_823E1F30) steps in fixed 16 ms steps (carry
-  +348, steps +432), so above 62.5 fps it moved every other frame: the real cause of the
-  "motion blur" on the character. The camera copy sub_823E0C40 (eye +16, target +32 to the
-  renderer via globals 0x8340BD80/BD50) now gets the camera interpolated between its last
-  two steps (written into the camera for the copy, true state restored before the next
-  update; native_overrides.cpp). LOLLIPOP_TRACE=judder logs the first static mesh's
-  view-projection rows per frame (project the player with them to see on-screen motion);
-  nocamlerp disables the interpolation. Lighting features cost ~1%: the hideout runs ~190
-  fps unlimited either way (CPU-bound emulation).
 - User clip planes: PA_CL_CLIP_CNTL bits 0-5 + PA_CL_UCP_n (0x2388) become SV_ClipDistance
   in translated vertex shaders (cbuffer b2). The water reflection pass clips at the water
   plane with plane 0; without it submerged legs showed upside down. LOLLIPOP_TRACE=noucp.
 - Shader debugging: LOLLIPOP_DUMP_SHADERS=<dir> writes every translated shader's HLSL;
   traceframe also logs resolves in order ([draw] resolve ... -> dest).
-- Wave water (sub_823C30E8, type 1 Gerstner waves, table 0x833AF5E0): the phase advanced
-  a constant per frame; WavePhaseStepMidAsmHook scales it by the frame time.
 - Shader exports: with export_data set, the scalar op also writes the vector destination;
   a component in both write masks is 1.0, in neither (scalar_dest_rel set) 0.0 (Xenia's
   rule). Writing the scalar to scalar_dest left water's projected w unset: no reflection.
-- Front end: the game mode task (scheduler list head 0x82B5A65C, next +40, callbacks
-  +24/+28) runs title 822A5CB8/822A2370, load prompt 822A2CC0, main menu 822A55B8/
-  822A24B8, hideout 822A3920. Their animations count frames: overrides note front-end
-  frames and host::activeFrameRateLimit() holds presents to 30 meanwhile
-  (LOLLIPOP_FRONTEND_UNCAPPED=1 disables). Control command 'list' walks such lists.
-- Grapple (works; LT is the Aid/guard button, not the hook): RS click aims, LB fires. The
-  verdict sub_82363860 needs the look direction >14.5 deg up, a 1400-unit ray hit
-  (823DC650) without attribute bits 0x44, and the hit within 1100 of bone 24; it stores the
-  hook point at player+4416/+5200 (player = *0x82B58A58). Lit reticle tint 0xFFFFFFFF, dim
-  0xFFA0A0A0. States: 34 throw, 35 zip, 15 fall (hook points mid-wall end in a fall).
-- Cheats (runtime/kernel/cheats.cpp, F1 > Cheats; control-file "cheat <id> on|off"): characters
-  keep life at +0x118C (max +0x1188, guard gauge +0x1190, poison +0x11CC.. +0x11D8, type +0xA0
-  with bit 0x1000 = player); every hit goes through the damage routine sub_822D8C20 (r3 target,
-  f1 damage, r5 attacker; items carry the owner id at +0xCC). AI list u32[64] 0x82B57930, count
-  0x82B58E6C; AI state +0x1420 (3 patrol, 6 noise, 7 spotted, 10 combat), sight check
-  sub_82309910, think sub_822F2988 (contact timer +0x1458), noise sub_8228F3C0. MGR =
-  *0x82B57814 (game data): profile MGR+0xA0 (money +0x1E8 from MGR, skill masks MGR+0x440/0x444,
-  costume masks MGR+0x1F0/0x230, mission stats MGR+0x400), inventory MGR+0x470 (entries
-  {id 0x10000+i, stock, flags} at +8, carried ids +536 / counts +708). Jump table 0x829D4998
-  (32-byte rows, height at +0x1C), gravity 0x8200E600, grapple zip 0x820242D4 and hit distance
-  0x820242BC. Player states: 0 idle, 11/12 jump, 15 fall, 34/35 grapple, 36 swimming. Jumping is
-  disabled in the hideout. Verified in game: health (combat at 140/140 vs 140 -> 0 without),
-  invisible (+ silent: a guard 80 units away stays on patrol; without: combat), actions, jump
-  (rise 232 -> 402), run (top speed x1.75, also when on before spawning), data patches; the
-  damage hook sees player attacks (LOLLIPOP_TRACE=cheats logs every damage call). Guards block
-  most swings, so a boosted normal hit (one-hit kills) was not observed yet.
-  Costumes: equipped menu choice u8 PROFILE+528+c (c 0 hair, 1 hood, 2 torso, 3 waist cloth,
-  4 arms, 5 legs, 6 scabbard, 7/8 swords); the model is built from a 192-byte descriptor at
-  PROFILE+672 (+0 face, +4 hood, +8 arms, +0xC torso, +0x10 waist, +0x14 legs, variants
-  +0x18.., +0x30 hair, +0x8C gender) copied by sub_8234BDD0 into the costume object
-  (player+0x1250) and loaded by the PlayerModelLoad task (sub_8234B558; -1 skips a slot). Parts
-  are complete meshes (no body underneath); index 0 of arms/torso/legs is bare skin.
-  Testing aids: control "poke <addr> <hex>..." writes guest words; the player moves by
-  writing both +0x70 and +0xD80 (x, y, z floats). A closed-loop test bot (peek positions,
-  steer the stick from the observed motion, teleport next to a guard) drove these checks.
 - Resolved textures are allocated padded (resolve widths round up): fetches scale UVs by
   fetch size / host size (g_textureScale), or blur chains drift (lantern bloom offset).
-- Saved profile settings once had all volumes at 0 from button-mashing tests: if the
-  game is silent, check Options > Sound Settings before debugging audio.
 - Graphics extras ([graphics], F1 > Graphics, gpu/d3d11/post_effects.*): the scene composite
   ps 7582CB38B8D839B4 (DOF + bloom before the HUD; scene on fetch 2, depth resolve on fetch 3
   as 20e4-as-unorm, reversed Z) reads a processed copy: GTAO, CAS, experimental indirect
@@ -314,18 +255,19 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   module_build.sh, run_title.sh with a control file; nav_hideout.txt). Copy saves into
   ~/.local/share/LollipopChainsawRecomp/content or the game starts at character creation.
 
-## D3D facts (device at *VdGlobalDevice = 0x40001600)
-- Present = sub_8241BDE0 (park GPU on SCRATCH1 + vsync callback 8241BD50) then
-  sub_8241BF50. Interrupt handler 82425D88. Kick-off thread 82431D28 runs recorded
-  command lists (interpreter 824318A8) handed over through interrupts.
-- Kick (ring IB submission) sub_824262B8; resolve-like sub_8241CC58.
-- Fence/status block *(dev+10768) = physical 0xB000 (+0 fence, +4 consumed CB ptr).
-- FXO files are a custom effect format (magic A3D70141), no XDK shader containers.
-
-## Next steps
-1. Gameplay check of missions (combat, stealth kills, cutscenes in DATA/CUTSCENE).
-2. Modern features as in Darkness: keyboard/mouse, settings file, fullscreen/borderless
-   with Alt+Enter, resolution scaling (render targets are host textures already) and
-   widescreen/ultrawide, frame pacing.
-3. XMA loop fields (loop_start/end/count) are not implemented; check that looping
-   sounds and music keep playing.
+## Status (2026-10-30)
+- Boots from the ISO, reads the file tables, Coalesced_INT.bin and the global shader cache,
+  loads the startup packages and renders ~600 frames (title logo stage); not yet verified
+  visually (screenshots) at the time of writing.
+- Fixed so far: kernel/XAM imports the title needs (97 beyond Tenchu Z); XAudio callback
+  argument is a pointer to the context word (Xenia semantics); 4 KiB-page allocations live at
+  0x10000000-0x40000000 (UE3 decides by address whether a pointer is its pool block: the TMap
+  of the TOC lost its elements otherwise); EVENT_WRITE_ZPD reports a fixed passed-sample
+  count (occlusion queries spun forever); XMsgInProcessCall fails with an HRESULT (E_FAIL),
+  not a Win32 error (taken as success, garbage allocation size, out-of-memory, GC crash);
+  file sector information (class 26).
+- Debug aids added: LOLLIPOP_TRACE=watch,watchregs (thread states + registers every 2 s);
+  failures print registers and dump r3/r11/r30 memory; control commands run during boot;
+  `protect <addr>` (page-protection write log from every thread, with old/new values) and
+  LOLLIPOP_PROTECT_ON_FREE=1 with watchw (protect a block once the pool frees it, 0xDEADBEEF);
+  watchw also arms threads created later; membt traces allocation backtraces.

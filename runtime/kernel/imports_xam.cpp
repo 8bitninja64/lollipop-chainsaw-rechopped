@@ -684,8 +684,11 @@ LC_IMPORT(XMsgStartIORequestEx) {
 }
 
 LC_IMPORT(XMsgInProcessCall) {
+    // (app, message, parameters, size). No system app answers offline. The result is an
+    // HRESULT: titles test it for a negative value (Lollipop Chainsaw took the old
+    // ERROR_FUNCTION_FAILED for success and allocated an unset size).
     LC_TRACE("xam", "[xam] XMsgInProcessCall app %08X message %08X", ctx.r3.u32, ctx.r4.u32);
-    ctx.r3.u64 = kErrorFunctionFailed;
+    ctx.r3.u64 = 0x80004005;  // E_FAIL
 }
 
 LC_IMPORT(XMsgCancelIORequest) { ctx.r3.u64 = kStatusSuccess; }

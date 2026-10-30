@@ -9,7 +9,8 @@
 namespace lc {
 
 // Guest address space layout (Xbox 360 conventions):
-//   0x40000000-0x70000000  virtual allocations (NtAllocateVirtualMemory)
+//   0x10000000-0x40000000  virtual allocations with 4 KiB pages (NtAllocateVirtualMemory)
+//   0x40000000-0x70000000  virtual allocations with 64 KiB pages (MEM_LARGE_PAGES)
 //   0x70000000-0x7F000000  guest thread stacks
 //   0x7FF00000-0x80000000  per-thread PCR/TLS/KTHREAD pages
 //   0x80000000-0x90000000  kernel data, XEX header, image, function table
@@ -17,7 +18,10 @@ namespace lc {
 class Memory {
 public:
     static constexpr uint32_t kPhysicalSize = 0x20000000;
-    static constexpr uint32_t kVirtualBegin = 0x40000000;
+    static constexpr uint32_t kVirtualBegin = 0x10000000;
+    // Titles tell the two page sizes apart by address (UE3's allocator treats every pointer
+    // at 0x40000000+ as one of its own 64 KiB pool or large blocks), as on the console.
+    static constexpr uint32_t kLargePageBegin = 0x40000000;
     static constexpr uint32_t kVirtualEnd = 0x70000000;
     static constexpr uint32_t kStackBegin = 0x70000000;
     static constexpr uint32_t kStackEnd = 0x7F000000;
@@ -44,7 +48,7 @@ public:
 
     // NtAllocateVirtualMemory semantics with per-page commit state.
     // reserveVirtual places the reservation at `requested` when nonzero.
-    uint32_t reserveVirtual(uint32_t size, uint32_t requested = 0);
+    uint32_t reserveVirtual(uint32_t size, uint32_t requested = 0, bool largePages = true);
     // Commits pages inside a reservation; newly committed pages read as zero.
     bool commitVirtual(uint32_t address, uint32_t size);
     bool decommitVirtual(uint32_t address, uint32_t size);

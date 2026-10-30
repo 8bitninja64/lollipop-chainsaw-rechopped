@@ -14,6 +14,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 #include "kernel.h"
@@ -39,6 +40,8 @@ struct Controller {
     std::set<std::string> flags;
 };
 
+void poll();
+
 Controller& controller() {
     static Controller* instance = [] {
         auto* result = new Controller;
@@ -46,6 +49,18 @@ Controller& controller() {
         if (GetEnvironmentVariableA("LOLLIPOP_CONTROL", value, sizeof(value))) result->path = value;
         return result;
     }();
+    // Commands also run while the title does not read the pad yet (boot, loading hangs).
+    static const bool ticking = [] {
+        if (!instance->path.empty())
+            std::thread([] {
+                for (;;) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                    poll();
+                }
+            }).detach();
+        return true;
+    }();
+    (void)ticking;
     return *instance;
 }
 
@@ -131,7 +146,7 @@ bool readableRegion(const uint8_t* base, uint64_t address, uint64_t end, uint64_
 void findFloats(const std::vector<float>& values) {
     const uint8_t* base = lc::memory->base();
     int found = 0;
-    for (const auto [begin, end] : {std::pair{0x40000000u, 0x7F000000u}, std::pair{0x80000000u, 0xA0000000u},
+    for (const auto [begin, end] : {std::pair{0x10000000u, 0x7F000000u}, std::pair{0x80000000u, 0xA0000000u},
                                     std::pair{0xA0000000u, 0xC0000000u}}) {
         for (uint64_t address = begin; address < end && found < 32;) {
             uint64_t regionEnd;
@@ -194,7 +209,8 @@ void execute(Controller& c, Clock::time_point now) {
             stream >> ms;
             c.resumeAt = now + std::chrono::milliseconds(ms);
         } else if (command == "shot") {
-            stream >> c.screenshot;
+            // The rest of the line: paths may contain spaces.
+            std::getline(stream >> std::ws, c.screenshot);
         } else if (command == "burst") {
             stream >> c.burstRemaining >> c.burstDirectory;
             c.burstIndex = 0;
@@ -254,6 +270,12 @@ void execute(Controller& c, Clock::time_point now) {
             std::string where;
             stream >> where;
             lc::watchGuestWrites(guestAddress(where));
+        } else if (command == "protect") {
+            // protect <hex address>: page protection instead of debug registers; logs every write
+            // to those 32 bytes from any thread, including host code (Windows only).
+            std::string where;
+            stream >> where;
+            lc::protectGuestWrites(guestAddress(where));
         } else if (command == "clock") {
             // clock: logs host milliseconds since the first command (timing measurements).
             static const Clock::time_point start = now;

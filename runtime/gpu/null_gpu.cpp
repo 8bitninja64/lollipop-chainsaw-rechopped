@@ -464,6 +464,26 @@ void executeType3(Reader& reader, uint32_t header, int depth) {
         for (int i = 0; i < 6; ++i) store16(target + i * 2, extents[i]);
         break;
     }
+    case 0x5B: {  // EVENT_WRITE_ZPD: occlusion query sample counts
+        const uint32_t initiator = reader.read();
+        reader.skip(count - 1);
+        // RB_SAMPLE_COUNT_ADDR points at {Total, ZFail, ZPass, StencilFail} x {A, B}, little-endian
+        // u32s. D3D writes 0xFFFFFEED into ZPass (older versions ZFail) at query end and waits
+        // until the GPU replaces it. Without rasterizer counts report a fixed number of passed
+        // samples so every query completes and objects count as visible (Xenia's approach).
+        const uint32_t counts = Memory::fromPhysical(gs.registers[0x2325] & ~3u);
+        constexpr uint32_t kFinished = 0xEDFEFFFF;  // 0xFFFFFEED as the guest stored it (LE)
+        const bool end = (load32(counts + 16) == kFinished && load32(counts + 20) == kFinished) ||
+                         (load32(counts + 8) == kFinished && load32(counts + 12) == kFinished);
+        for (int i = 0; i < 8; ++i) store32(counts + i * 4, 0);
+        if (end) {
+            constexpr uint32_t kPassed = 0xE8030000;  // 1000, little-endian
+            store32(counts + 0, kPassed);
+            store32(counts + 16, kPassed);
+        }
+        LC_TRACE("zpd", "[cp] EVENT_WRITE_ZPD %08X counts %08X (2324 %08X 2325 %08X)%s", initiator, counts, uint32_t(gs.registers[0x2324]), uint32_t(gs.registers[0x2325]), end ? " (end)" : "");
+        break;
+    }
     case 0x3D: {  // MEM_WRITE
         const uint32_t address = reader.read() ;
         for (uint32_t i = 1; i < count; ++i) writePhysical(address + (i - 1) * 4, reader.read());

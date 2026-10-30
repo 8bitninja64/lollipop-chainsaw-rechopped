@@ -252,7 +252,7 @@ uint32_t Memory::allocateVirtual(uint32_t size, uint32_t alignment) {
     return address;
 }
 
-uint32_t Memory::reserveVirtual(uint32_t size, uint32_t requested) {
+uint32_t Memory::reserveVirtual(uint32_t size, uint32_t requested, bool largePages) {
     std::lock_guard lock(mutex_);
     if (committed_.empty()) committed_.assign((kVirtualEnd - kVirtualBegin) / kPage, false);
     size = uint32_t(alignUp(size, 0x10000));
@@ -265,7 +265,8 @@ uint32_t Memory::reserveVirtual(uint32_t size, uint32_t requested) {
         if (next != virtual_.end() && next->first < address + size) return 0;
         if (next != virtual_.begin() && std::prev(next)->first + std::prev(next)->second > address) return 0;
         virtual_.emplace(address, size);
-    } else if (!firstFit(virtual_, kVirtualBegin, kVirtualEnd, size, 0x10000, address)) {
+    } else if (!firstFit(virtual_, largePages ? kLargePageBegin : kVirtualBegin, largePages ? kVirtualEnd : kLargePageBegin,
+                         size, 0x10000, address)) {
         return 0;
     }
     // The host keeps the whole reservation accessible; guest commit state is tracked separately.

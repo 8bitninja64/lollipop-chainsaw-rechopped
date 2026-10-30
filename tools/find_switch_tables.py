@@ -160,6 +160,7 @@ def analyse(dis: Disassembler, funcs, bctr: int):
     _, mnemonic, ops = window[k_def]
     labels_of = None
     index_reg = None
+    inline = False
     count_hint = None
     if mnemonic == "lwzx":
         a, b = reg(ops[1]), reg(ops[2])
@@ -233,7 +234,20 @@ def analyse(dis: Disassembler, funcs, bctr: int):
                 break
     func = containing(funcs, bctr)
     if bound is None:
-        return None
+        # No range check: an absolute table placed right after the bctr ends at its first
+        # case body (the generator's rule for inline tables).
+        if not (mnemonic == "lwzx" and inline):
+            return None
+        first, count = None, 0
+        while count < 4096:
+            target = dis.word(bctr + 4 + 4 * count)
+            if target & 3 or not (bctr < target < bctr + 0x10000) or (first is not None and bctr + 4 + 4 * count >= first):
+                break
+            first = target if first is None else min(first, target)
+            count += 1
+        if not count or bctr + 4 + 4 * count != first:
+            return None
+        bound, compared = count, index_reg
     if compared != index_reg:
         # The compare must bound the register the table reads with, or a copy of it
         # (mr index, compared) made before the dispatch.

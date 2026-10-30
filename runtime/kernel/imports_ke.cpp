@@ -352,10 +352,12 @@ LC_IMPORT(NtAllocateVirtualMemory) {
     LC_TRACE("mem", "[mem] NtAllocateVirtualMemory base=%08X size=%X type=%X protect=%X", requested, size, type,
              ctx.r6.u32);
     if (!size || !(type & 0x3000)) { ctx.r3.u64 = kStatusInvalidParameter; return; }
+    if (size >= 0x20000000)  // more than the console has: a title bug or a translation bug upstream
+        logf("[mem] NtAllocateVirtualMemory of 0x%X bytes refused, from%s", size, guestBacktrace(ctx, 16).c_str());
     uint32_t address = requested;
     const auto existing = requested ? memory->queryVirtual(requested) : Memory::RegionInfo{};
     if (!requested || (type & 0x2000) || existing.state == 0x10000) {
-        address = memory->reserveVirtual(size, requested);
+        address = memory->reserveVirtual(size, requested, (type & 0x20000000) != 0);
         if (!address) { ctx.r3.u64 = kStatusNoMemory; return; }
     }
     uint32_t span = size;
@@ -373,6 +375,7 @@ LC_IMPORT(NtAllocateVirtualMemory) {
     store32(basePtr, address);
     store32(sizePtr, span);
     LC_TRACE("mem", "[mem]   -> %08X size %X", address, span);
+    if (traceEnabled("membt")) logf("[membt] %08X from%s", address, guestBacktrace(ctx, 10).c_str());
     ctx.r3.u64 = kStatusSuccess;
 }
 

@@ -413,10 +413,17 @@ LC_IMPORT(NtQueryInformationFile) {
         store32(info + 32, file->directory ? 0x10 : 0x80);
         written = 40;
         break;
+    case 26:  // file sector information: where the file starts on the disc
+        store32(info, file->disc ? uint32_t(file->entry.offset / 2048) : 0);
+        written = 4;
+        break;
     default:
-        fatal("NtQueryInformationFile class %u", infoClass);
+        logf("[file] NtQueryInformationFile %s: class %u (length %u) not supported, lr %08X", file->guestPath.c_str(),
+             infoClass, length, uint32_t(ctx.lr));
+        completeIo(ioStatus, 0xC0000003, 0);  // STATUS_INVALID_INFO_CLASS
+        ctx.r3.u64 = 0xC0000003;
+        return;
     }
-    (void)length;
     completeIo(ioStatus, kStatusSuccess, written);
     ctx.r3.u64 = kStatusSuccess;
 }

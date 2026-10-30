@@ -1,6 +1,7 @@
 // Lollipop Chainsaw Recomp entry point.
 #include "kernel/kernel.h"
 #include "kernel/filesystem.h"
+#include "kernel/control.h"
 #include "kernel/module_loader.h"
 #include "boot.h"
 #include "gpu/d3d11/renderer.h"
@@ -324,6 +325,7 @@ int run(int argc, wchar_t** argv) {
         if (!lc::prepareGame(argc, argv, game)) return 1;
         if (!GetEnvironmentVariableW(L"LOLLIPOP_HEADLESS", nullptr, 0)) startWindowThread();
         lc::initializeKernel(game.xex);
+        lc::control::active();  // the control file's commands also run during boot
         for (const char* device : {"game", "d"}) {
             if (game.disc) lc::mountDevice(device, game.disc);
             else lc::mountDevice(device, game.folder);
