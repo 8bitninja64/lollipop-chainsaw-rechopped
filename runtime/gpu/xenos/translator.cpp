@@ -252,7 +252,15 @@ struct Emitter {
         const auto op = alu.scalarOpcode();
         const uint32_t swizzle = alu.swizzle(3);
         const char componentA = kComponents[((swizzle >> 6) + 3) & 3];
-        const char componentB = kComponents[swizzle & 3];
+        // Operand b is src3's Z slot when the vector op reads three operands (it shares src3),
+        // otherwise its X slot (Xenia's rule); the constant/temp forms always use X.
+        const auto vop = alu.vectorOpcode();
+        const bool threeOperandVector = vop == VectorOpcode::MulAdd || vop == VectorOpcode::CndEq ||
+                                        vop == VectorOpcode::CndGe || vop == VectorOpcode::CndGt ||
+                                        vop == VectorOpcode::Dot2Add;
+        const char componentB = alu.isScalarConstantOp() || !threeOperandVector
+                                    ? kComponents[swizzle & 3]
+                                    : kComponents[((swizzle >> 4) + 2) & 3];
         std::string a, b;
         if (alu.isScalarConstantOp()) {
             // src3 is a constant; the second operand is a temporary.
