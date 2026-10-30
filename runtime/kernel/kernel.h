@@ -185,6 +185,8 @@ std::shared_ptr<GuestThread> createSystemThread(const char* name);
 // Samples the calling thread's host instruction pointer (LOLLIPOP_TRACE=hostprof).
 void startHostProfiler(const char* name);
 std::shared_ptr<GuestThread> threadByKthread(uint32_t kthread);
+// Logs every guest thread with its recent functions and backtrace (control command threads).
+void dumpThreads();
 // SuspendThread/ResumeThread: return the previous suspend count.
 uint32_t suspendThread(GuestThread& thread);
 uint32_t resumeThread(GuestThread& thread);

@@ -356,6 +356,26 @@ uint32_t callGuest(uint32_t function, std::initializer_list<uint64_t> arguments)
     return result;
 }
 
+void dumpThreads() {
+    std::vector<std::shared_ptr<GuestThread>> threads;
+    {
+        std::lock_guard lock(threadMutex);
+        for (auto& [kthread, weak] : threadsByKthread)
+            if (auto thread = weak.lock()) threads.push_back(thread);
+    }
+    for (auto& thread : threads) {
+        const PPCContext& ctx = thread->context;
+        std::string recent;
+        for (uint32_t i = 8; i > 0; --i) {
+            char text[12];
+            snprintf(text, sizeof(text), " %08X", ctx.trace[(ctx.traceIndex - i) & 63]);
+            recent += text;
+        }
+        logf("[threads] %s id %u fn %08X lr %08X recent%s |%s", thread->name.c_str(), thread->id, ctx.lastFunction,
+             uint32_t(ctx.lr), recent.c_str(), guestBacktrace(ctx, 12).c_str());
+    }
+}
+
 std::shared_ptr<GuestThread> threadByKthread(uint32_t kthread) {
     std::lock_guard lock(threadMutex);
     auto it = threadsByKthread.find(kthread);

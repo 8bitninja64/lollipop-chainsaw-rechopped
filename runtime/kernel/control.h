@@ -20,6 +20,7 @@
 //                          configured with -DLOLLIPOP_ENTRY_COUNTS=ON)
 //   watchw <addr>          hardware watchpoint: log the guest code writing those 4 bytes
 //   clock                  log host milliseconds (timing measurements)
+//   threads                log every guest thread: recent functions and backtrace
 //   quit                   exit the process
 #include <cstdint>
 #include <string>

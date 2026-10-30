@@ -276,6 +276,8 @@ void execute(Controller& c, Clock::time_point now) {
             std::string where;
             stream >> where;
             lc::protectGuestWrites(guestAddress(where));
+        } else if (command == "threads") {
+            dumpThreads();
         } else if (command == "clock") {
             // clock: logs host milliseconds since the first command (timing measurements).
             static const Clock::time_point start = now;

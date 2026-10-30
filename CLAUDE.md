@@ -281,6 +281,23 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   three operands; MULsc/ADDsc/SUBsc negate (and abs) their temp too; maxas returns max(a, b);
   constant relative flags by earlier operands' select bits. These fixed the tree foliage and
   the height fog (fog starts at 1500 units; distant geometry was black, now hazes teal).
+- Memexport: UE3 defragments its texture pool with a GPU memcpy (vs 45DE25B687582BDC, points,
+  64 bytes per vertex from vertex fetch 95 to the memexport stream in c6). Memexport is not
+  translated, so xenos_backend memCopy() runs that copy on the host (kMemCopyVs); without it moved
+  textures showed their previous occupant's bytes (garbage trees). Shaders that use memexport are
+  logged ("uses memexport"); any new one needs the same treatment or real memexport support.
+- Generator: vpkd3d128/vupkd3d128 FLOAT16_2 (tools/patches/xenonrecomp-lollipop-float16.patch);
+  grep build/generated for __builtin_debugtrap after regenerating (unimplemented forms).
+- BLOCKER (2026-10-30): after the prologue courtyard fight, Juliet's character card and the street
+  cutscene (grey comic panel "The mus..."), gameplay continues with the camera at Juliet's head
+  height, Juliet not drawn (1 skinned draw instead of ~48), no zombies, and the area past the road
+  empty (only St00_Heli_Kis streams in; St00_Sec01_Area_0_1_KIS and others never load). Input moves
+  the view and attacks spark, so the game thread runs; it looks like UE3's first-person fallback
+  camera (behind view off, owner mesh hidden). Happens with no input (build/runs/ctl12.txt: ctl3
+  inputs until the courtyard fight ends, then idle). Not file I/O (all opens succeed), not the XMA
+  decoder, no WAIT_REG_MEM stall. Next: find the camera mode / bBehindView logic or the Kismet
+  wait (compare with the courtyard, where the camera works).
+  Thread states: control command `threads` (recent functions + backtraces per guest thread).
 - Known visual problems: some distant objects still render black in places; the exposure
   and fog strength were not compared with real hardware.
 - Frame rate: ~58-60 fps in stage 00 with frame_rate_limit 60 or 0 (the title seems to cap
