@@ -7,6 +7,7 @@ param(
     [switch]$Results,
     [string]$Trace = 'file',
     [string]$ControlRoute = 'tests/control/street_blocker.txt',
+    [string]$Continuation = '',
     [switch]$KeepRunning
 )
 $ErrorActionPreference = 'Stop'
@@ -23,6 +24,9 @@ try {
     $capture = (Resolve-Path -LiteralPath $OutputDir).Path.Replace('\', '/')
     $route = (Get-Content -LiteralPath $ControlRoute -Raw) -replace '(?m)^quit\s*$', ''
     $route = $route.Replace('shots/', "$capture/shots/")
+    if ($Continuation) {
+        $route += "`n" + (Get-Content -LiteralPath $Continuation -Raw).Replace('shots/', "$capture/shots/")
+    }
     $route += "`nthreads`nscriptlog 3000`nwait 1000`n"
     $route += "dump 82EC0000 5B0000 $capture/street/data.bin`n"
     $route += "dump 10000000 10000000 $capture/street/heap1.bin`n"
@@ -38,6 +42,7 @@ try {
         trace = $Trace
         primitive_trace = $env:LOLLIPOP_PRIMITIVE_TRACE
         control_route = $ControlRoute
+        continuation = $Continuation
         keep_running = $KeepRunning.IsPresent
         note = 'Sequential dumps are not an atomic snapshot. Inspect screenshots before comparing runs.'
     }

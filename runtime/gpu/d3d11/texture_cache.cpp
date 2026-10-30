@@ -344,8 +344,14 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     desc.Usage = D3D11_USAGE_IMMUTABLE;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     const D3D11_SUBRESOURCE_DATA data{upload, rowPitch, 0};
-    if (FAILED(device_->CreateTexture2D(&desc, &data, &entry.texture))) {
-        logf("[texture] cannot create %ux%u texture (format %u)", width, height, fetch.format());
+    const HRESULT created = device_->CreateTexture2D(&desc, &data, &entry.texture);
+    if (FAILED(created)) {
+        static uint64_t failures = 0;
+        ++failures;
+        if (failures <= 8 || (failures & (failures - 1)) == 0)
+            logf("[texture] cannot create %ux%u texture (format %u) HRESULT %08X device reason %08X failures %llu",
+                 width, height, fetch.format(), unsigned(created), unsigned(device_->GetDeviceRemovedReason()),
+                 (unsigned long long)failures);
         return nullptr;
     }
     device_->CreateShaderResourceView(entry.texture, nullptr, &entry.view);

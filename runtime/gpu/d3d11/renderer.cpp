@@ -679,6 +679,14 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
         host::overlay::render(backBufferView_, fps_);
     }
     const HRESULT presented = swapChain_->Present(syncInterval(), 0);
+    if (FAILED(presented)) {
+        static HRESULT lastFailure = S_OK;
+        if (presented != lastFailure) {
+            lastFailure = presented;
+            logf("[present] failed %08X device reason %08X", unsigned(presented),
+                 unsigned(device_->GetDeviceRemovedReason()));
+        }
+    }
 #ifdef _WIN32
     if (frame_ % 300 == 0)
         LC_TRACE("window", "[window] foreground %d iconic %d present %08X", GetForegroundWindow() == window_,
@@ -722,7 +730,12 @@ void D3D11Renderer::captureIfRequested() {
         backBuffer = sdr_;
         backBuffer->AddRef();
     } else {
-        swapChain_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuffer));
+        const HRESULT result = swapChain_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuffer));
+        if (FAILED(result) || !backBuffer) {
+            logf("[capture] GetBuffer failed %08X device reason %08X", unsigned(result),
+                 unsigned(device_->GetDeviceRemovedReason()));
+            return;
+        }
     }
     D3D11_TEXTURE2D_DESC desc{};
     backBuffer->GetDesc(&desc);
@@ -731,7 +744,13 @@ void D3D11Renderer::captureIfRequested() {
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     desc.MiscFlags = 0;
     ID3D11Texture2D* staging = nullptr;
-    device_->CreateTexture2D(&desc, nullptr, &staging);
+    const HRESULT created = device_->CreateTexture2D(&desc, nullptr, &staging);
+    if (FAILED(created) || !staging) {
+        logf("[capture] staging texture failed %08X device reason %08X", unsigned(created),
+             unsigned(device_->GetDeviceRemovedReason()));
+        release(backBuffer);
+        return;
+    }
     context_->CopyResource(staging, backBuffer);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (SUCCEEDED(context_->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {

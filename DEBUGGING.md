@@ -114,6 +114,20 @@ The audit runner accepts `-Trace 'file,zpd'`, an alternate `-ControlRoute`, and
 `-KeepRunning`. The last option omits quit so `tools/drive.py` can append normal
 inputs after the route and end snapshot. Explicitly append `quit` when done.
 
+Stage 00 progression regression:
+
+```powershell
+./tools/run_street_audit.ps1 -OutputDir build/street-regression -Continuation tests/control/street_gate.txt
+python tools/verify_street_progress.py build/street-regression/street
+```
+
+The continuation uses only movement and the Y/stick/X gate prompts. The verifier
+requires both Used events to have triggered, the expected street package to be
+loaded and visible, and Juliet's mesh to have a recent render timestamp. It exits
+nonzero on an unmet predicate. Inspect the final screenshot as well; this certifies
+the gate milestone, not a full-stage clear. A changed save/menu state may require
+adjusting the timed boot route; never change guest state to satisfy the assertions.
+
 - `traceframe` prints each draw: shaders, render targets, EDRAM bases, viewport, fetch constants,
   textures (format, size, swizzle, sign), and resolves.
 - `dumpframe` writes resolved surfaces (FP16/R32 as extra images) to `build/resolved`.

@@ -2,8 +2,9 @@
 
 Updated 2026-10-30. Baseline: `dc9aac8246e50172cd5817836d294a2f954333d3`.
 Working branch: `codex/astra-transition-audit`. The GPU query byte-order defect is
-fixed and Juliet's visibility is restored in a fresh run. Normal street progression
-and full Stage 00 completion are still under validation.
+fixed and Juliet's visibility is restored. Normal gate-to-street progression passed
+in a fresh run using ordinary controller input. Full Stage 00 completion is not yet
+verified; death/retry exposed a separate renderer failure under investigation.
 
 ## Confirmed primitive visibility defect (2026-10-30 follow-up)
 
@@ -44,6 +45,57 @@ loads, unlike this runtime's big-endian `load32`. No third-party code was copied
 
 The older investigation below records the evidence that led to this fix; its
 "next investigation" recommendations are historical, not unresolved camera diagnoses.
+
+### Normal progression validation
+
+In `build/astra-audit/trace7`, primitive and ZPD diagnostics were disabled. Normal
+movement reached the gate prompt. Y activated `ASH_SeqEvent_Used_4` and the cutting
+action; holding the left stick down completed the cut; X activated `Used_5`.
+Matinees 31, 20 and 21 completed, the bus sequence played, and the game opened
+`St00_Sec01_Area_0_1_KIS.xxx` itself. The `progress/` capture confirms:
+
+- Both gate events have TriggerCount=1 (ActivateCount is not the persistent counter).
+- Street bShouldBeLoaded, bShouldBeVisible and bIsVisible are true; LoadedLevel
+  names the street PersistentLevel and no load request remains pending.
+- Juliet is visible alongside street enemies. Mesh submit/render times are
+  202.76891/202.73599, respectively.
+
+`tools/verify_street_progress.py` checks these predicates and passes this capture;
+it fails the pre-fix `trace5/street` capture. The normal input continuation is
+`tests/control/street_gate.txt`; append it with the audit runner's `-Continuation`.
+Enemy attacks, damage, grabs and death were observed. The unattended combat input
+did not clear this encounter, so this is not a combat-completion or campaign pass.
+
+The recorded continuation then passed again in `trace8/street`, a third fresh
+process with the visibility fix: Used trigger counts [1,1], street loaded/visible,
+and mesh submit/render times 163.43631/163.40486. This run exposed severe stretched
+geometry, so passing the state verifier alone does not certify visual correctness.
+
+### Observed next blocker: death/retry rendering
+
+Trace7's Continue action reloaded Stage 00 and entered its intro, then texture
+creation began failing across multiple sizes/formats. The next screenshot crashed
+at `D3D11Renderer::captureIfRequested` because CreateTexture2D's failure was ignored
+and CopyResource received a null staging texture. That secondary error path now
+checks both GetBuffer and CreateTexture2D results. Texture allocation and Present
+failures now report HRESULT and GetDeviceRemovedReason instead of losing the cause
+in repeated generic errors. These guards do not claim to recover a lost device.
+
+The cause of the preceding rendering failure is not yet established. Trace7's final
+process exit was an access violation despite its earlier successful street milestone.
+Keep its evidence. Also retain the intermittent oversized bright effect seen near
+the gate in that run; do not conflate it with the fixed CPU visibility rejection.
+
+Trace8's death/Continue reload returned to gameplay without reproducing the allocation
+failure, but the stretched geometry remained. A differential run using the existing
+`nomirror` diagnostic was tested in trace9: street-state checks passed again, but
+severe stretching persisted with per-draw vertex uploads. Disabling the mirror is
+therefore not a demonstrated repair. The failing frame includes large skinned-mesh
+draws using VS `5018D0507AEEB859`; shader input/output probing and a `wholevb`
+comparison are the next controlled tests. No cache or shader correctness fix is
+established yet. Native draw
+tracing now prints the actual vertexCount; previously direct draws printed a stale
+CPU index-vector length, which was misleading during this investigation.
 
 ## Independent findings
 

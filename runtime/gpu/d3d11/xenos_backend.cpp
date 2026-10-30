@@ -1902,9 +1902,9 @@ struct XenosBackend::Impl {
         bound.texturesValid = true;  // the vertex data views (t0, t1) are bound
         bound.valid = true;
         if (traceFrame()) {
-            logf("[draw] prim %u count %u -> %zu vs %016llX ps %016llX rt %08X/%08X depth %08X ctl %08X mask %X "
+            logf("[draw] prim %u count %u -> %u vs %016llX ps %016llX rt %08X/%08X depth %08X ctl %08X mask %X "
                  "mode %X clip %X vte %X scale %.3f %.3f %.3f off %.3f %.3f %.3f scissor %ld,%ld-%ld,%ld target %ux%u",
-                 primitive, count, indices.size(), (unsigned long long)vsHash, (unsigned long long)psHash,
+                 primitive, count, vertexCount, (unsigned long long)vsHash, (unsigned long long)psHash,
                  reg(reg::RB_SURFACE_INFO), reg(reg::RB_COLOR_INFO), reg(reg::RB_DEPTH_INFO), depthControl, colorMask,
                  reg(reg::PA_SU_SC_MODE_CNTL), reg(reg::PA_CL_CLIP_CNTL), vte, scale[0], scale[1], scale[2], offset[0], offset[1], offset[2], scissor.left, scissor.top,
                  scissor.right, scissor.bottom, firstTarget->width, firstTarget->height);
