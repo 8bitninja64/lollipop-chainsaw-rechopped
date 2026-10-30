@@ -1,5 +1,10 @@
 # Astra handoff: Lollipop Chainsaw Recomp XD
 
+**Follow-up investigation:** [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) records new
+local runs and reflected state. In those reproductions the camera distance is nonzero,
+Juliet's mesh is not script-hidden, and the missing street level has no pending load request.
+The earlier camera/audio explanations below remain historical hypotheses, not established causes.
+
 Prepared 2026-10-30 for independent technical review. Read with [ARCHITECTURE.md](ARCHITECTURE.md),
 [DEBUGGING.md](DEBUGGING.md) and the detailed working notes in [CLAUDE.md](CLAUDE.md).
 

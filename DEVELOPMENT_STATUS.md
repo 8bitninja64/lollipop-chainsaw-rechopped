@@ -1,0 +1,197 @@
+# Stage 00 investigation and development status
+
+Updated 2026-10-30. Baseline: `dc9aac8246e50172cd5817836d294a2f954333d3`.
+Working branch: `codex/astra-transition-audit`. Milestone 1 remains open: the street
+progression failure is reproduced, but no gameplay fix is verified yet.
+
+## Independent findings
+
+The project should be continued, not restarted. The existing module/runtime boundary,
+reproducible generator patches, disc verification, control-file driver and script tracer
+provide a useful development foundation. GitHub integration read access and repository
+push permission were verified. The original checkout was clean and matched the baseline.
+All six handoff/architecture/build/debugging documents were read, together with runtime,
+generator and generated-code paths and the development history.
+
+Local Windows runs reached the visible missing-player/missing-street state. These runs
+do **not** establish full courtyard combat completion or 60 FPS: the local executable's
+INI was configured for 30 FPS, and the timed route has no milestone assertions. A screenshot
+that looks like a close camera is insufficient to establish a short CPU camera distance.
+
+### The inherited camera and audio diagnoses are not established
+
+In `build/astra-audit/trace3` (instrumented runtime, original input route, end-only dumps):
+
+- `CalcCameraDist` returned float 200 in all 5,538 captured calls.
+- `UpdateAndGetParams` returned float 1 in all 5,533 captured calls.
+- The active over-shoulder camera instance had `FollowCameraDistanceNow` approximately
+  459.99976, target 200, zoom rate 1 and zoom disabled.
+- At capture, camera cache location was approximately (-19410.33, 52.79, 224.61),
+  while Juliet's actor location was (-18827.46, 52.79, 88.15). These are not coincident.
+- Juliet had `bHidden=false`, `mIsCameraFade=false`, cinematic-mode flags false;
+  her mesh had `HiddenGame=false`, `bOwnerNoSee=false`, `bOnlyOwnerSee=false`,
+  `ScreenDoorFadeOpacityOverride=1`, unit scale, finite bounds and `bAttached=true`.
+  The controller's `HiddenActors` array was empty.
+- Mesh `LastSubmitTime` matched world time (132.42987), but `LastRenderTime=-1000`.
+  Other skeletal components did have current render timestamps. This is a concrete
+  reason to investigate native primitive visibility and view construction next.
+- `AudioComponent.IsPlaying` returned false 45,960 times and true 1,412 times.
+  Earlier caller traces identify zombie `AllSoundComponentCheck` and `ASH_BGMChange.Tick`.
+  Aggregate call frequency is not evidence of a permanently playing blocking sound.
+
+These observations supersede treating `TestCameraFade` as a proven cause for this
+reproduction. Calling `PrimitiveComponent.SetHidden` does not reveal its argument.
+Earlier captures may represent a different state; retain them rather than assuming equivalence.
+
+### Street streaming and Kismet
+
+The captured `LevelStreamingKismet` for `St00_Sec01_Area_0_1_KIS` has all of
+`bShouldBeLoaded`, `bShouldBeVisible`, `bHasLoadRequestPending`, `bIsVisible` false,
+and `LoadedLevel` null. `St00_Heli_Kis` is requested, loaded and visible.
+Thus the captured missing street level is **not an outstanding loader request**.
+This does not exclude a request having existed earlier and subsequently being cleared.
+
+Recovered graph (object paths below omit `.TheWorld.PersistentLevel.Main_Sequence`):
+
+1. `St00_Sec01_Area_0_KIS.ASH_SeqEvent_Used_4`, enabled but activation count zero,
+   originates on `ASH_Trigger_4` near (-17392.21, -2.62, 40.10).
+2. Its Used output starts `ASH_SeqAct_CuttingScene_0`. Finished reaches
+   `SeqAct_Toggle_16`, whose EventLinks reference `ASH_SeqEvent_Used_5`.
+3. Used_5 (disabled and unactivated in the snapshot) leads through
+   `ASH_SeqAct_ToggleCinematicMode_10`, `SeqAct_Interp_31` (Blaow! output),
+   `ASH_SeqAct_ToggleCinematicMode_6`, `SeqAct_ActivateRemoteEvent_13`,
+   `SeqAct_Interp_20`, `SeqAct_Interp_21`, `SeqAct_Delay_3`, `SeqAct_Interp_3`,
+   `SeqAct_Teleport_17`, `ASH_SeqAct_ToggleCinematicMode_1`, then
+   `ASH_SeqAct_ToggleCinematicMode_34`.
+4. CinematicMode_34 Finished activates `SeqAct_ActivateRemoteEvent_0`, which sends
+   `St00_Sec01_Area_0_0_Ready`.
+5. `STAGE00_PL.SeqEvent_RemoteEvent_58` receives that event and activates
+   `SeqAct_MultiLevelStreaming_86` on input 0, requesting `St00_Sec01_Area_0_1_KIS`.
+
+This is a concrete loading path, not proof that it is the only path or that the game
+should already have reached it. These nodes were unactivated in the captured state.
+`SeqAct_MultiLevelStreaming_37` also names the street and helicopter packages, but
+its upstream event is console event `Suv1`; do not mistake that debug route for normal progression.
+
+The active `SeqAct_WaitForLevelsVisible_0` in the courtyard package waits for
+`St00_Crowd_Kis`, not the missing street package. Its relevance remains unproved.
+Active background zombie Matinees in the inspected snapshot have `bLooping=true`.
+`SeqAct_Interp_58` repeatedly deactivates and restarts through `SeqAct_Delay_21`;
+it is not simply stuck forever without completion.
+
+## Current hypotheses and next experiment
+
+| Priority | Hypothesis | Evidence and confidence |
+| --- | --- | --- |
+| 1 | Native view/primitive visibility rejects the playable mesh, or the rendered view differs from the script camera | Medium. Script camera and mesh visibility flags are healthy while mesh render time never advances. Not yet a localized defect. |
+| 2 | Normal progression prerequisites have not been satisfied, potentially downstream of unusable gameplay | Medium. Street request flags and relevant activation counts are zero; a concrete Used-event path precedes loading. Do not force that event. |
+| 3 | A different latent action or visibility wait prevents a prerequisite | Low to medium. Need instance-specific activation/completion evidence and its outgoing link, not aggregate Matinee activity. |
+| 4 | XMA completion protocol defect blocks a particular required sound | Low for this blocker; credible independent runtime correctness risk described below. No required sound has been tied to a stuck Kismet node. |
+| 5 | Kernel synchronization or PPC numerical defect | Unlocalized. Raise priority only after a concrete failing predicate, callback or numerical value is identified. |
+
+The camera/visibility problem and missing street request must remain separate tracks
+until evidence connects them. The earliest missing prerequisite recovered so far is an
+unactivated Used event; this is not yet a demonstrated divergence from a console run.
+
+Next: capture the actual native scene-view origin/matrices and primitive visibility
+decisions for Juliet's mesh. Generated `sub_827E0B08` contains a component render-time
+write at guest instruction `0x827E1B14` (verified by disassembling `build/image.bin`),
+using the component at `*(r25+8)`. Inspect the surrounding
+visibility/relevance/occlusion branches and compare a visible skeletal component with
+Juliet. This address/function is a code-search lead, not a recovered engine symbol.
+Use a diagnostic mid-assembly hook, preserving all guest state, and gate logs by the
+live component identity. Do not replace culling results or make every actor visible.
+
+In parallel, drive toward the enabled normal interaction and record the player's actual
+position, input-ignore counters and trigger conditions. Confirm whether a normal input
+can activate it before diagnosing missing streaming as a loader failure.
+
+## Architecture correctness review
+
+- **CPU/memory:** BE scalar accesses are explicit byte swaps; VMX uses reversed lanes.
+  The switch audit passed: 107 switches, zero mismatches, zero manual checks. Generated
+  C++ contains no `__builtin_debugtrap`. These checks do not prove semantic equivalence.
+  CR/CTR/XER/reservation locals and split-function transfers remain a correctness boundary.
+  The emitter uses CAS for reservations without modeling the reservation granule; `lwsync`
+  is a no-op. Volatile guest loads are not a general C++ concurrency model. No causal
+  connection to this blocker was established, so no broad threading rewrite was made.
+- **Floating point:** ordinary ordered NaN compares and `fsel` are explicitly implemented;
+  some vector/scalar fused arithmetic and reciprocal estimates are approximated. Preserve
+  strict FP compilation. Test any suspect instruction at its observed failing operands.
+- **UE3:** game VM, Kismet, UObject/FName and asset logic remain translated game code,
+  not a replacement engine. Reflection metadata provides target-specific offsets.
+  The tracer hooks CallFunction/ProcessEvent, not every native SequenceOp update, so
+  missing log entries alone cannot prove a native action failed to tick.
+- **I/O and events:** `NtReadFile` completes an IOSB and signals/queues completion through
+  `signalCompletion`; successful file opens alone do not rule out short reads, incorrect
+  completion delivery or later package/visibility failures. No failed street read is shown
+  because that street request is absent in the captured state.
+- **Timers:** `NtSetTimerEx` treats nonnegative absolute due times as immediately due;
+  this is a semantic gap visible in source, not a verified cause of this transition.
+- **Audio:** `audio_driver.cpp` exposes one mixed six-channel output stream. Empty host
+  XAudio2 OnStreamEnd/OnBufferEnd callbacks are not missing per-dialogue callbacks.
+  `xma.cpp::work` leaves output-valid set when both inputs are exhausted and the ring
+  is not full; Xenia clears it on no available input. The local decoder also tracks seeks
+  and loops at packet granularity, unlike Xenia's frame/bit/subframe handling. Instrument
+  context drain state and the guest consumer before changing this protocol; account for
+  locally buffered PCM, temporary starvation, refill and finite/infinite loops.
+- **GPU:** sample-count and screen-extent feedback are approximations; memexport handles
+  one identified copy shader. Lack of a WAIT_REG_MEM stall does not prove visibility,
+  query values or rendered camera correctness. Current mesh evidence warrants revisiting
+  the native visibility path before assuming the GPU has been ruled out.
+
+## Implemented and validated progress
+
+- `runtime/kernel/script_trace.cpp`: opt-in scalar return logging, timestamps and
+  object/function addresses; game return values and state are not modified.
+- `tools/ue3_snapshot.py`: bounded reads and reflection-based property decoding, including
+  inherited fields, component references, structs, Kismet output/event/variable links,
+  streaming names and camera state. Tested on historical and newly captured dumps.
+- `tools/run_street_audit.ps1`: preserves the original timed input route, captures only
+  after it, refuses to overwrite an evidence directory, records binary hashes, restores
+  environment variables and keeps all game-derived output under ignored `build/`.
+- Runtime compiled and linked with the existing clang-cl/Ninja configuration. An initial
+  link attempt correctly failed while the baseline executable was running; retry after
+  its exit succeeded. Python compilation and `git diff --check` passed.
+
+Local evidence: `build/astra-audit/baseline.err`, `trace2/`, `trace3/`, and `trace4/`.
+Baseline and trace3 screenshots reproduce missing player/street; trace2's mid-route dumps
+changed timing and its screenshots must not be treated as an equivalent gameplay state.
+The reusable runner completed successfully in trace4. Its final screenshot reproduces the
+missing player/street; 5,528 camera-distance returns were again all 200, with smoothed
+distance 460 and camera-fade false. IsPlaying returned false 46,101 times and true 1,422
+times. The full script trace confirms calls to SetHidden from TestCameraFade, illustrating
+why call names alone had produced a misleading diagnosis.
+No game data, dumps, generated C++, DLLs or screenshots belong in the commit.
+
+## Research applicability
+
+[Xenia XMA context implementation](https://github.com/xenia-project/xenia/blob/master/src/xenia/apu/xma_context.cc)
+provides a concrete protocol comparison (BSD notice in source). It is not a drop-in codec:
+the local runtime uses a modified FFmpeg raw-frame XMA2 path. No third-party code was copied.
+[XenonRecomp](https://github.com/hedge-dev/XenonRecomp) is the MIT upstream generator;
+the local patch chain includes GPLv3-derived Darkness patches and must remain reproducible.
+[Tenchu Z](https://github.com/8bitninja64/TenchuZ-PC) and
+[The Darkness Recomp](https://github.com/portingpete/The-Darkness-Recomp) establish runtime
+lineage and useful service implementations, not proof that Lollipop's UE3 sequencing is
+correct. No independently verified title-specific street fix was found in this review.
+Keep the current architecture and validate borrowed behavior against this game's guest callers.
+
+## Milestones and acceptance
+
+1. Restore visible, controllable Juliet and identify the actual progression predicate.
+   Verify camera/mesh state, enemy interaction, normal Used events and normal street
+   loading across at least three fresh runs, with diagnostic tracing disabled for one.
+2. Complete Stage 00 with uninterrupted normal Kismet progression; save, restart, load,
+   and replay the transition. Preserve a checkpoint/route matrix without distributing saves.
+3. Test the campaign stage by stage, tracking each transition, boss, death/retry and checkpoint.
+4. Verify combat, AI, collision, animation, audio completion, movies and save reliability.
+5. Validate Windows GPU/controller variants and frame pacing at 30/60 FPS.
+6. Only then prioritize higher resolutions, ultrawide and optional effects.
+7. Validate the inherited Linux path and SteamOS separately; it is not currently certified.
+
+If the visibility hypothesis fails, move to the actual rendered POV and captured draw
+submission rather than altering camera distance. If a sound becomes a proven sequence
+dependency, trace its component to the guest voice and XMA context and add drain/refill
+regression tests before a protocol fix. No forced streaming, scripted-event bypass,
+arbitrary visibility override or master-branch push is authorized by these findings.

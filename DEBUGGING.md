@@ -63,6 +63,29 @@ diff the two lists; `scriptlog 3000` for an ordered call log with callers (`... 
 Offline analysis: `dump` the data section (0x82EC0000, 0x5B0000) and heaps (0x10000000, 0x40000000)
 in one run, then walk GNames/GObjObjects with Python (pointers change between runs).
 
+### Transition audit captures
+
+`tools/run_street_audit.ps1 -OutputDir build/my-street-run -Results` runs the existing
+route, then captures calls, threads and memory before quitting. Use a new output directory
+for each run. It uses the normal save directory. Memory dumps occur at the end because
+mid-route dumps change the timing of the automated input. Logs are in `trace.log` (stderr).
+The runner records executable/module hashes; inspect screenshots to confirm the actual
+scene reached. The timed route does not assert that combat or any Kismet milestone completed.
+
+`LOLLIPOP_SCRIPT_RESULTS=1` logs post-call four-byte results for
+`AudioComponent.IsPlaying`, `ASH_CameraModeOverShoulder.CalcCameraDist`, and
+`ASH_CameraModeOverShoulder.UpdateAndGetParams`. Each entry includes monotonic milliseconds,
+object/function/caller addresses, result address, raw bits and a float interpretation.
+Interpret IsPlaying as UBOOL, not float. Normal script logs also include object/function
+addresses and monotonic milliseconds. Logging can alter timing; compare a low-trace run.
+
+`python tools/ue3_snapshot.py build/my-street-run/street > build/my-street-run/state.json`
+reads `data.bin`, `heap1.bin`, and `heap4.bin`, resolves properties from the game's
+reflection metadata, and reports camera, Kismet and streaming state and output links.
+The layout is specific to this supported executable. Reads outside captured regions fail
+explicitly. These are sequential live dumps, not atomic snapshots; confirm volatile state
+with repeated captures. Keep dumps and JSON local: they contain game data.
+
 ## Disassembly
 
 `build/image.bin` is the decrypted image (base 0x82000000); disassemble with capstone

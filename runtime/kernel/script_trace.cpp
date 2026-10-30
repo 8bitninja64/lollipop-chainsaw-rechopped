@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,7 +36,17 @@ int g_logRemaining = 0;
 std::unordered_map<std::string, uint64_t> g_counts;
 std::vector<std::string> g_filters;
 std::string g_lineCheckFunction;
+// Opt-in scalar results only; these functions return a four-byte float or UBOOL.
+const bool g_results = [] {
+    const char* value = getenv("LOLLIPOP_SCRIPT_RESULTS");
+    return value && strcmp(value, "1") == 0;
+}();
 thread_local int t_inWatchedFunction = 0;
+
+uint64_t traceTime() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 
 std::string nameText(uint32_t index, uint32_t number) {
     const uint32_t names = load32(kNames), count = load32(kNames + 4);
@@ -77,8 +88,8 @@ void record(const char* kind, uint32_t object, uint32_t function, uint32_t calle
     for (const auto& filter : g_filters)
         if (text.find(filter) != std::string::npos) log = true;
     if (log)
-        logf("[script] %s %s on %s%s%s", kind, text.c_str(), objectName(object).c_str(), caller ? " from " : "",
-             caller ? functionName(caller).c_str() : "");
+        logf("[script] %s %s on %s%s%s [ms=%llu object=%08X function=%08X]", kind, text.c_str(), objectName(object).c_str(), caller ? " from " : "",
+             caller ? functionName(caller).c_str() : "", (unsigned long long)traceTime(), object, function);
     if (!g_counting && g_logRemaining <= 0 && g_filters.empty()) g_active = false;
 }
 
@@ -159,14 +170,21 @@ using namespace lc;
 
 // UObject::CallFunction(FFrame& stack, void* result, UFunction* function)
 LC_OVERRIDE(8227D538) {
+    const uint32_t object = ctx.r3.u32, function = ctx.r6.u32, result = ctx.r5.u32;
+    const std::string resultName = script::g_results && function && result ? script::functionName(function) : "";
+    const bool scalarResult = resultName == "AudioComponent.IsPlaying" ||
+        resultName == "ASH_CameraModeOverShoulder.CalcCameraDist" ||
+        resultName == "ASH_CameraModeOverShoulder.UpdateAndGetParams";
+    const uint32_t caller = scalarResult && ctx.r4.u32 ? load32(ctx.r4.u32 + 0x10) : 0;
     if (script::g_active.load(std::memory_order_relaxed)) script::record("call", ctx.r3.u32, ctx.r6.u32, ctx.r4.u32 ? load32(ctx.r4.u32 + 0x10) : 0);
-    if (script::watchesLineChecks() && script::isWatchedFunction(ctx.r6.u32)) {
-        ++script::watchDepth();
-        __imp__sub_8227D538(ctx, base);
-        --script::watchDepth();
-        return;
-    }
+    const bool watched = script::watchesLineChecks() && script::isWatchedFunction(ctx.r6.u32);
+    if (watched) ++script::watchDepth();
     __imp__sub_8227D538(ctx, base);
+    if (watched) --script::watchDepth();
+    if (scalarResult)
+        logf("[script-result] ms=%llu object=%08X function=%08X %s caller=%08X result=%08X bits=%08X float=%.9g",
+             (unsigned long long)script::traceTime(), object, function, resultName.c_str(), caller, result,
+             load32(result), script::loadFloat(result));
 }
 
 // UWorld::SingleLineCheck(FCheckResult& hit, AActor* source, const FVector& end, const FVector& start,
