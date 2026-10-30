@@ -1,197 +1,87 @@
-# Lollipop Chainsaw Recomp
+# Lollipop Chainsaw Recomp XD
 
-A native Windows and Linux x64 port of **Lollipop Chainsaw (Xbox 360)** by static recompilation,
-modeled on [The Darkness Recomp](https://github.com/portingpete/The-Darkness-Recomp).
-The 360 executable is translated ahead of time to C++ with XenonRecomp and
-linked against a native runtime: no emulation at runtime.
+Experimental native PC recompilation of **Lollipop Chainsaw** (Xbox 360), featuring PowerPC
+recompilation, Unreal Engine runtime development, and modern PC enhancements.
 
-> **Bring your own game.** This repository contains no game code, assets, or
-> binaries. Extract your own disc into `game/` (see below).
+The game's PowerPC executable is translated ahead of time to C++ with
+[XenonRecomp](https://github.com/hedge-dev/XenonRecomp) and linked against a native runtime that
+reimplements the Xbox 360 kernel, XAM, the Xenos GPU (on Direct3D 11) and the audio hardware. Nothing
+is emulated instruction by instruction at run time. The runtime started as a copy of the
+[Tenchu Z port](https://github.com/8bitninja64/TenchuZ-PC), which follows the architecture of
+[The Darkness Recomp](https://github.com/portingpete/The-Darkness-Recomp).
 
-## Status
+> **Bring your own game.** This repository contains no game code, assets, executables or code
+> generated from them. Everything game-specific is produced locally from your own disc image.
 
-The game boots, plays its movies, music and sound, and runs the menus, the
-hideout and missions with D3D11 rendering at the original 30 fps.
+## Status: experimental
 
-| Stage | State |
+| Area | State |
 | --- | --- |
-| Disc images (XDVDFS / XGD2) | read in place; `tools/extract_iso.py` extracts |
-| XEX decode (AES + basic compression) | done: `tools/xex_image.py` |
-| AOT translation | complete: 15,666 functions, 62 units |
-| Kernel / XAM runtime | threads, sync, files, saves (XAM content), profile settings |
-| Graphics | Xenos command processor + microcode-to-HLSL translator on D3D11 (Linux: DXVK-native on Vulkan, vkd3d-shader) |
-| Audio | XAudio2 output (Linux: SDL3); XMA decoder hardware emulated with FFmpeg |
-| Movies | the game's own WMV player, real time |
-| Input | any controller via SDL3 (Xbox, PlayStation, Switch, 8BitDo...), keyboard and mouse (rebindable) |
-| Modern features | 60 fps and higher, resolution scaling up to 4x (4K = scale 3), borderless fullscreen, HDR10, ambient occlusion, sharpening, MSAA up to 8x |
+| Boot | Disc image read in place, XEX decrypted and decompressed, module compiled from the disc |
+| Startup | Logo movies skipped by default (`skip_intro`); title screen ~10 s after launch |
+| Menus | Title, Xbox LIVE prompts (answered offline), new save, main menu |
+| Gameplay | Prologue: opening cutscene and stage 00 courtyard fight, ~58-60 fps |
+| **Blocker** | After the courtyard and the street cutscene, the camera collapses onto Juliet (she is hidden), no enemies come and the next sub-levels never stream in. See [ASTRA_HANDOFF.md](ASTRA_HANDOFF.md) |
+| Graphics | Xenos command processor, microcode-to-HLSL translator, EDRAM/resolve emulation on D3D11 |
+| Audio | XAudio render driver to XAudio2, XMA decoding with FFmpeg |
+| Movies | Bink, decoded by the game itself |
+| Input | SDL3 controllers, keyboard and mouse |
+| PC features | Resolution scaling, frame rate limit, borderless fullscreen, F1/Esc settings menu, SSAO/sharpening/MSAA options (inherited from Tenchu Z, not all verified here) |
+| Linux | Build scripts inherited from Tenchu Z; **untested** for this game |
 
-Not done yet: widescreen beyond 16:9, achievements.
+Known rendering gaps: some distant objects render black at times; fog and exposure have not been
+compared with real hardware; memexport is emulated only for the one copy shader the game uses.
 
 ## Supported game
 
-Lollipop Chainsaw (USA, Europe) (En,Fr,De,Es,It), disc `default.xex`
-SHA-256 `a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26`.
-The executable is built with XDK 2.0.4552 and imports `xboxkrnl.exe` and `xam.xex`.
-
-## Playing on Windows
-
-1. Download `LollipopChainsaw-windows-x64.zip` from the [Releases](../../releases) page and unzip it
-   anywhere you can write to (not Program Files).
-2. Install [Python 3.11 or newer](https://www.python.org/downloads/) (tick *Add python.exe
-   to PATH*) and [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-   with *Desktop development with C++* and *C++ Clang tools for Windows*. They are needed
-   once: on its first start the game compiles itself from your disc.
-3. Run `LollipopChainsaw.exe` and pick your `Lollipop Chainsaw (USA, Europe)` disc image (`.iso`) when asked.
-   Confirm the compile: a console window shows the progress (about 2 minutes on an
-   8-core PC, longer with fewer cores), then the game starts. Later starts are instant.
-
-The disc image is read in place (nothing is extracted) and remembered in `LollipopChainsaw.ini`.
-The compiled game code (`lollipop_game.dll`), saves and profile settings live in
-`%APPDATA%\LollipopChainsawRecomp`. The game looks for a newer release when it starts (one request
-to GitHub; turn it off in F1 > Update): **F1 > Update** downloads it, checks its SHA-256
-against GitHub's, installs it in place and restarts. Your settings, saves and the compiled
-game code stay; the game code is recompiled automatically when the new release needs it.
-Unzipping a newer release over the old one works too. The release contains no game code or
-data; never share the `lollipop_game.dll` built from your disc.
-
-Windows 10/11 64-bit with a Direct3D 11 graphics card. The Visual C++ runtime is included.
-
-## Playing on Linux and Steam Deck
-
-1. Download `LollipopChainsaw-linux-x64.tar.xz` from the [Releases](../../releases) page and unpack it
-   anywhere you can write to (`tar xf LollipopChainsaw-linux-x64.tar.xz`).
-2. Run `LollipopChainsaw/LollipopChainsaw` and pick your disc image when asked (a file chooser through
-   `zenity` or `kdialog`; or pass the image's path: `./LollipopChainsaw "path/to/Lollipop Chainsaw.iso"`).
-3. On the first start a window asks to compile the game code from your disc and shows the
-   progress. Everything it needs comes with the game (including a compiler, so SteamOS works
-   as it is) apart from `python3`, which SteamOS and desktop distributions include.
-
-Needs x86-64 Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Mint 21, Fedora,
-Arch, SteamOS) and a Vulkan 1.3 driver. On a Steam Deck in Game Mode, add `LollipopChainsaw` as a
-non-Steam game (no Proton). The compiled game code (`lollipop_game.so`), saves and profile
-settings live in `~/.local/share/LollipopChainsawRecomp` (`$XDG_DATA_HOME`). Updates work as on
-Windows (F1 > Update, with the system's `curl`). HDR output is Windows-only for now.
-
-## Building from source
-
-Requirements: Git, Python 3.11+ and Visual Studio 2022 (Build Tools are enough) with C++
-and its Clang compiler. One command does everything: the generator (XenonRecomp, fetched
-into `../_Tools` and patched), `default.xex` read from your disc and translated, FFmpeg
-(prebuilt and hash-pinned, from this repository's `deps-ffmpeg` release), SDL3, Dear ImGui,
-the game module and the runtime.
-
-```bash
-git clone https://github.com/8bitninja64/LollipopChainsaw-PC.git
-```
-
-```bash
-powershell -ExecutionPolicy Bypass -File tools/build.ps1 -Iso "path/to/Lollipop Chainsaw (USA, Europe) (En,Fr,De,Es,It).iso"
-```
-
-`-BuildFfmpeg` builds FFmpeg from its pinned source instead (`tools/build_xma_codec.py`,
-which needs [MSYS2](https://www.msys2.org) with `pacman -S mingw-w64-x86_64-gcc make`, found
-through `LOLLIPOP_MSYS2`, `../_Tools/msys64` or `C:\msys64`).
-
-Run `build/windows-clang/LollipopChainsaw.exe` (pick the disc on the first start, or pass the
-`.iso` or an extracted folder as the first argument). Later builds are incremental; pass
-`-Configure` to reconfigure. `-SkipRecomp` builds the runtime alone (no disc needed).
-
-```bash
-powershell -ExecutionPolicy Bypass -File tools/package.ps1 -Zip
-```
-
-makes the release (`dist/LollipopChainsaw-windows-x64.zip`, about 4 MB): the runtime, its DLLs and
-the kit the first start compiles the game module with. It refuses to package anything
-derived from the game. `tools/make_module.ps1 -Xex <default.xex>` builds only the module,
-as a release's first start does.
-
-### Linux
-
-On Ubuntu/Debian, `sudo tools/install_linux_deps.sh` installs the compilers and headers
-(other distributions: clang, CMake, Ninja, Meson, glslang, bison, flex, nasm and SDL3's
-X11/Wayland/audio development packages). Then
-
-```bash
-tools/build_linux.sh "path/to/Lollipop Chainsaw (USA, Europe) (En,Fr,De,Es,It).iso"
-```
-
-builds the generator (`../_Tools/XenonRecomp/build-linux`), the libraries (vkd3d-shader,
-SDL3, DXVK-native and FFmpeg from pinned sources, `tools/setup_linux_deps.sh`), the game
-module and the runtime into `build/linux-clang`. `LOLLIPOP_SKIP_RECOMP=1` builds the runtime
-alone. Releases are built like CI does, in an Ubuntu 22.04 container
-(`tools/build_linux_release.sh`), then packaged with `tools/package_linux.sh`, which adds a
-trimmed [Zig](https://ziglang.org) as the first start's compiler. `tools/make_module.sh
-<default.xex>` builds only the module.
-
-The game code is a separate module, `lollipop_game.dll`, translated from your
-`default.xex`; `LollipopChainsaw.exe` contains none of it (`runtime/guest/module_abi.h`, modeled
-on the NFL Blitz 2003 port).
-
-## Playing
-
-Settings live in `LollipopChainsaw.ini` next to the executable, written with comments
-on first run: the disc image, fullscreen, window size, vsync, `resolution_scale` (1 = 720p,
-1.5 = 1080p, 2 = 1440p, 3 = 4K), `frame_rate_limit`, mouse sensitivity and every keyboard
-binding.
-
-`frame_rate_limit` defaults to 60; 30 restores the console's pacing, and higher
-values (120, 144, 240) or 0 (unlimited) go further. Game speed does not change
-with the frame rate: the game measures real time. With vsync on and a refresh
-rate that is a multiple of the limit (60 on a 60/120/240 Hz display), frames are
-locked to the display. Missions currently reach about 75-80 fps unlimited on an
-RTX 3070 laptop; menus and the hideout run far higher.
-
-- **Esc** (or **Back + Start** on a controller): settings menu ("F1 menu"), which pauses the game and its sound:
-  display (frame rate limit, resolution, FPS counter, HDR), graphics (ambient occlusion,
-  sharpening, anti-aliasing), audio volume, controls (controller and keyboard remapping,
-  mouse), unlocking all missions in your save, cheats, and updates. A controller works it
-  too: LB/RB switch sections, A selects, B goes back.
-- **Cheats** (F1 > Cheats; all off at every start): infinite health, one-hit kills, invisible
-  to enemies, silent ninja, infinite items, cure poison, unbreakable guard, super jump, fast
-  run, low gravity, fast and long grapple, soft landing, free shopping, Grand Master rank,
-  perfect stealth record; and actions: max money, unlock all skills, fill item stock, unlock
-  all costumes.
-- **Alt+Enter** or **F11**: toggle borderless fullscreen.
-- Controller: any pad SDL3 recognizes, buttons by position as on an Xbox pad; the first
-  connected pad is player 1. Layouts come from `gamecontrollerdb.txt` next to the
-  executable; add your own lines to `gamecontrollerdb_user.txt`. Keyboard and mouse act as controller 1:
-  WASD moves (Alt walks), click the window to capture the mouse for the camera,
-  Esc releases it (and opens the menu). Default buttons: Space = A, C = B, left mouse = X,
-  right mouse = Y, Q/E = LB/RB, F/R = LT/RT, Enter or P = Start, Tab = Back,
-  arrows or 1-4 = d-pad.
-- Saves and profile settings are stored in `%APPDATA%\LollipopChainsawRecomp` (Linux:
-  `~/.local/share/LollipopChainsawRecomp`).
-
-## Layout
-
-| Path | Contents |
+| | |
 | --- | --- |
-| `config/lollipop.toml` | generator settings, ABI helper addresses, future mid-asm hooks |
-| `config/lollipop_switch_tables.toml` | XenonAnalyse output (regenerable) |
-| `config/lollipop_switch_tables_manual.toml` | jump tables bounded by hand |
-| `runtime/guest/` | `ppc_context` template shared with the generated code |
-| `runtime/kernel/` | xboxkrnl/XAM imports, memory, threads, files, live test control |
-| `runtime/gpu/` | Xenos command processor, shader translator, D3D11 backend |
-| `runtime/audio/` | XAudio render driver, XMA decoder contexts |
-| `runtime/host/` | settings, keyboard and mouse |
-| `runtime/platform/` | Linux: Win32 compatibility, SDL3 window messages, D3DCompile on vkd3d-shader; portable crypto |
-| `app/` | window, entry point, disc choice and first start |
-| `tools/patches/` | generator patch series (Darkness fixes + Lollipop Chainsaw additions) |
-| `game/` | optional extracted disc for development (ignored by Git) |
-| `tools/build.ps1`, `make_module.ps1`, `package.ps1` | one-command build, module build, release |
-| `tools/build_linux.sh`, `make_module.sh`, `package_linux.sh` | the same on Linux |
+| Title | Lollipop Chainsaw (USA, Europe) (En,Fr,De,Es,It,Pt,Ru), Xbox 360 disc (XGD3) |
+| Title ID / media ID | 565707D0 / 31BE13D9, disc 1 of 1 |
+| `default.xex` SHA-256 | `a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26` |
+| Imports | `xboxkrnl.exe`, `xam.xex` |
+| Toolchain | XDK 2.0.20871 libraries, MSVC 16.0.11886 (C1/C2), LINK 10.0.11886 |
+| Engine | Unreal Engine 3 (package file version 813, licensee version 8), Scaleform GFx UI, Bink video |
+| Code | 0x82200000-0x82EA4BBC `.text` (12.6 MB), 51,612 functions |
+
+Other regions and releases are not supported: the build refuses a `default.xex` with a different hash.
+
+## Quick start (development build, Windows)
+
+Requirements: Windows 10/11 x64, Git, Python 3.11+, Visual Studio 2022 (Build Tools are enough) with
+*Desktop development with C++* and *C++ Clang tools for Windows*, a Direct3D 11 GPU, and your own disc
+image.
+
+```bash
+powershell -ExecutionPolicy Bypass -File tools/build.ps1 -Iso "path/to/Lollipop Chainsaw (USA, Europe) (En,Fr,De,Es,It,Pt,Ru).iso"
+```
+
+Then run `build/windows-clang/LollipopChainsaw.exe` and pick the disc image (or pass it as the first
+argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md).
+
+## Documentation
+
+| File | Contents |
+| --- | --- |
+| [BUILD.md](BUILD.md) | Building, the first-start module compile, packaging |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | How the recompiler, game module and runtime fit together |
+| [DEBUGGING.md](DEBUGGING.md) | Test automation, tracing, GPU and UnrealScript debugging tools |
+| [ASTRA_HANDOFF.md](ASTRA_HANDOFF.md) | Current status, known problems and next steps for an independent review |
+| [CLAUDE.md](CLAUDE.md) | Detailed working notes (addresses, fixes, lessons), kept up to date during development |
+
+## Settings and controls
+
+`LollipopChainsaw.ini` next to the executable is written with comments on first run: disc image,
+`skip_intro`, fullscreen, window size, vsync, `resolution_scale` (1 = 720p, 1.5 = 1080p, 2 = 1440p,
+3 = 4K), `frame_rate_limit`, audio, mouse and key bindings. **Esc** (or **Back + Start**) opens the
+settings menu and pauses the game; **Alt+Enter** / **F11** toggles borderless fullscreen. Keyboard and
+mouse act as controller 1. Saves and the compiled game module live in `%APPDATA%\LollipopChainsawRecomp`.
 
 ## License and credits
 
-GPLv3 (see `COPYING`). The generator patches, the XEX decoder and the AOT
-pipeline design come from The Darkness Recomp by portingpete (GPLv3), built on
-hedge-dev's XenonRecomp (MIT); the release ships the patched generator with its
-patches (`tools/patches`) and pinned upstream commit (`tools/setup_generator.py`).
-The first-start module build follows the NFL Blitz 2003 port.
-Audio and movie decoding use FFmpeg (LGPL 2.1+), built from pinned source with
-a small opt-in patch to its XMA decoder; `tools/build_xma_codec.py` keeps the
-patch, provenance and license files beside the DLLs.
-On Linux, Direct3D 11 runs on Vulkan through DXVK-native (zlib), shaders compile with
-vkd3d-shader (LGPL 2.1+, with a small patch in `tools/patches`), and the window, input and
-sound use SDL3 (zlib). The Linux release bundles a trimmed Zig toolchain (MIT, with its
-bundled licenses) for the first-start compile.
+GPLv3 (see `COPYING`). The runtime derives from the Tenchu Z port and The Darkness Recomp by
+portingpete (GPLv3); the generator is hedge-dev's XenonRecomp (MIT) with the patch series in
+`tools/patches`. The first-start module build follows the NFL Blitz 2003 port. FFmpeg (LGPL 2.1+),
+SDL3 (zlib), Dear ImGui (MIT) and, on Linux, DXVK-native and vkd3d-shader are used as libraries; see
+`third_party_licenses`. Lollipop Chainsaw is a trademark of its owners; this project is not affiliated
+with or endorsed by them and distributes none of their content.

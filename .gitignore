@@ -1,12 +1,65 @@
-# Game data is never committed.
+# Game data is never committed: bring your own disc.
 /game/
 *.iso
 *.xex
+*.xbe
 basefile.exe
+default.xex
+# Unreal Engine 3 cooked content, movies and caches from the disc.
+*.xxx
+*.upk
+*.tfc
+*.bik
+Coalesced*.bin
+GlobalShaderCache*.bin
+Xbox360TOC*.txt
+# Saves, profiles and per-user settings.
+*.sav
+LollipopChainsaw.ini
 
-# Build output, including all generated game code.
+# Build output, including all generated game code (translated from the executable).
 /build/
 /build_*/
+/out/
+/dist/
+ppc_recomp.*.cpp
+ppc_func_mapping.cpp
+ppc_module.cpp
+*.obj
+*.o
+*.lib
+*.a
+*.exp
+*.pdb
+*.ilk
+*.dll
+*.so
+*.exe
+*.zip
+*.tar.xz
 __pycache__/
 *.pyc
-/dist/
+
+# Captures, dumps and logs from test runs.
+*.log
+*.dmp
+*.wav
+*.bmp
+
+# Credentials and local configuration.
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+.netrc
+
+# Editors and operating systems.
+.vs/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

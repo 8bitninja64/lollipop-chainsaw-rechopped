@@ -1,0 +1,173 @@
+# Reproduces the street-section blocker (ASTRA_HANDOFF.md 3.1). Run from the folder that holds
+# a shots/ directory: LOLLIPOP_CONTROL=tests/control/street_blocker.txt LollipopChainsaw.exe <iso>
+# Boot route, random combat until the courtyard fight ends, then no input; shots every 3 s.
+wait 45000
+press start
+wait 30000
+press a
+wait 45000
+press start
+wait 3000
+press a
+wait 25000
+stick 1 0
+wait 1108
+release
+press y
+wait 570
+press y
+wait 448
+stick 0.7 0.7
+wait 739
+release
+stick 0 -1
+wait 1156
+release
+stick 0 1
+wait 1428
+release
+press y
+wait 264
+press x
+wait 445
+press x
+wait 263
+stick 0 1 -1 0
+wait 572
+release
+stick 1 0
+wait 1407
+release
+stick -1 0
+wait 1447
+release
+press a
+wait 202
+press b
+wait 340
+stick 0 1 1 0
+wait 428
+release
+press b
+wait 404
+press rt
+wait 547
+stick 0.7 0.7
+wait 1228
+release
+stick 1 0
+wait 668
+release
+press b
+wait 191
+press rb
+wait 403
+press lt
+wait 297
+press y
+wait 210
+press a
+wait 537
+stick 0 -1
+wait 1163
+release
+stick 0 1 1 0
+wait 458
+release
+press y
+wait 324
+press lt
+wait 446
+press y
+wait 580
+stick -1 0
+wait 1270
+release
+press y
+wait 181
+press x
+wait 481
+press lt
+wait 295
+press y
+wait 161
+press y
+wait 236
+press lt
+wait 180
+stick -1 0
+wait 564
+release
+press rt
+wait 350
+press lt
+wait 191
+stick 0 -1
+wait 1425
+release
+stick 1 0
+wait 1181
+release
+press x
+wait 511
+press y
+wait 499
+press b
+wait 227
+stick 1 0
+wait 775
+release
+press x
+wait 398
+press a
+wait 284
+release
+wait 3000
+shot shots/street_j00.bmp
+wait 3000
+shot shots/street_j01.bmp
+wait 3000
+shot shots/street_j02.bmp
+wait 3000
+shot shots/street_j03.bmp
+wait 3000
+shot shots/street_j04.bmp
+wait 3000
+shot shots/street_j05.bmp
+wait 3000
+shot shots/street_j06.bmp
+wait 3000
+shot shots/street_j07.bmp
+wait 3000
+shot shots/street_j08.bmp
+wait 3000
+shot shots/street_j09.bmp
+wait 3000
+shot shots/street_j10.bmp
+wait 3000
+shot shots/street_j11.bmp
+wait 3000
+shot shots/street_j12.bmp
+wait 3000
+shot shots/street_j13.bmp
+wait 3000
+shot shots/street_j14.bmp
+wait 3000
+shot shots/street_j15.bmp
+wait 3000
+shot shots/street_j16.bmp
+wait 3000
+shot shots/street_j17.bmp
+wait 3000
+shot shots/street_j18.bmp
+wait 3000
+shot shots/street_j19.bmp
+wait 3000
+shot shots/street_j20.bmp
+wait 3000
+shot shots/street_j21.bmp
+wait 3000
+shot shots/street_j22.bmp
+wait 3000
+shot shots/street_j23.bmp
+quit

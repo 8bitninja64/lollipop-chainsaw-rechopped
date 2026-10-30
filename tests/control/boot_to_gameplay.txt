@@ -1,0 +1,13 @@
+# Boot to stage 00 gameplay and take one screenshot (needs a shots/ directory).
+wait 45000
+press start
+wait 30000
+press a
+wait 45000
+press start
+wait 3000
+press a
+wait 25000
+shot shots/gameplay.bmp
+wait 1000
+quit
