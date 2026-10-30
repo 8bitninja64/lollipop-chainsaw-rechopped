@@ -1,0 +1,51 @@
+--- a/XenonRecomp/recompiler.cpp
++++ b/XenonRecomp/recompiler.cpp
+@@ -2339,6 +2339,28 @@
+             }
+             break;
+ 
++        case 3: // float16_2: x in the high half, y in the low half of one word (VPACK_32)
++        {
++            if (insn.operands[3] != 1)
++                fmt::println("Unexpected float16_2 pack instruction at {:X}", base);
++
++            // Same saturating conversion as float16_4 (no infinities); both halves are computed
++            // before the store, so vD may equal vB.
++            println("\t{{");
++            println("\t\tuint32_t packed = 0;");
++            for (size_t i = 2; i < 4; i++)
++            {
++                println("\t\t{{ uint32_t bits = {}.u32[{}], magnitude = bits & 0x7FFFFFFF; float value; memcpy(&value, &magnitude, 4);", v(insn.operands[1]), i);
++                println("\t\t  uint32_t exponent = (value != value || value > 65504.0f) ? 0xFF : (bits >> 23) & 0xFF, mantissa = (bits & 0x7FE000) >> 13, half;");
++                println("\t\t  if (exponent == 0xFF) half = 0x7FFF; else if (exponent > 0x70) half = ((exponent - 0x70) << 10) + mantissa;");
++                println("\t\t  else half = 0x71 - exponent > 31 ? 0 : (0x400 + mantissa) >> (0x71 - exponent);");
++                println("\t\t  packed |= ((half | ((bits & 0x80000000) >> 16)) & 0xFFFF) << {}; }}", i == 3 ? 16 : 0);
++            }
++            println("\t\t{}.u32[{}] = packed;", v(insn.operands[0]), insn.operands[4]);
++            println("\t}}");
++            break;
++        }
++
+         default:
+             println("\t__builtin_debugtrap();");
+             break;
+@@ -2618,6 +2640,19 @@
+             }
+             println("\t{}.f32[1] = 0.0f;", vTemp());
+             println("\t{}.f32[0] = 1.0f;", vTemp());
++            println("\t{} = {};", v(insn.operands[0]), vTemp());
++            break;
++
++        case 3: // float16_2: (x = high half, y = low half of the last word, 0, 1)
++            for (size_t i = 0; i < 2; i++)
++            {
++                println("\t{{ uint32_t half = {}.u16[{}], exponent = (half >> 10) & 0x1F, mantissa = half & 0x3FF;", v(insn.operands[1]), 1 - i);
++                println("\t  if (exponent == 0) {}.f32[{}] = float(mantissa) * 5.9604644775390625e-8f;", vTemp(), 3 - i);
++                println("\t  else {}.u32[{}] = exponent == 31 ? (0x7F800000 | (mantissa << 13)) : (((exponent + 112) << 23) | (mantissa << 13));", vTemp(), 3 - i);
++                println("\t  {}.u32[{}] |= (half & 0x8000) << 16; }}", vTemp(), 3 - i);
++            }
++            println("\t{}.f32[1] = 0.0f;", vTemp());
++            println("\t{}.f32[0] = 1.0f;", vTemp());
+             println("\t{} = {};", v(insn.operands[0]), vTemp());
+             break;
+ 
