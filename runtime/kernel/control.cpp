@@ -287,10 +287,21 @@ void execute(Controller& c, Clock::time_point now) {
             else if (option == "special") trainer::special = enabled != 0;
             else if (option == "heal") trainer::request(trainer::Heal);
             else if (option == "fill") trainer::request(trainer::Special);
+            else if (option == "money") trainer::money = enabled != 0;
+            else if (option == "tickets") trainer::tickets = enabled != 0;
+            else if (option == "onehit") trainer::oneHit = enabled != 0;
+            else if (option == "stages") trainer::stages = enabled != 0;
+            else if (option == "funds") trainer::request(trainer::Funds);
+            else if (option == "upgrades") trainer::request(trainer::Upgrades);
+            else if (option == "techniques") trainer::request(trainer::Techniques);
+            else if (option == "shop") trainer::request(trainer::Shop);
+            else if (option == "cosmetics") trainer::request(trainer::Cosmetics);
+            else if (option == "select") trainer::request(trainer::StageSelect);
             else if (option == "off") trainer::disable();
             const auto state = trainer::status();
             logf("[trainer] status ready=%d health=%d/%d special=%d/%d switches=%d,%d", state.ready,
                  state.health, state.healthMax, state.special, state.specialMax, int(trainer::health.load()), int(trainer::special.load()));
+            logf("[trainer] inventory gold=%d platinum=%d tickets=%d economy=%d", state.gold, state.platinum, state.nick, state.economy);
         } else if (command == "scriptstop") {
             std::string path;
             std::getline(stream >> std::ws, path);

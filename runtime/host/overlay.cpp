@@ -719,23 +719,54 @@ void drawMenu() {
     case kAudio: changed |= drawAudio(st); break;
     case kControls: changed |= drawControls(st); break;
     case kTrainer: {
-        ImGui::TextWrapped("Session cheats. All switches start OFF when the game launches.");
-        bool hp = trainer::health.load(), meter = trainer::special.load();
+        ImGui::TextWrapped("Cheat switches start OFF. Money, purchases and unlocks can persist through autosave.");
         focusFirstOption();
-        if (ImGui::Checkbox("Unlimited health (refill)", &hp)) trainer::health = hp;
-        ImGui::TextDisabled("Refills while alive; scripted deaths can still happen.");
-        if (ImGui::Checkbox("Always full special meter", &meter)) trainer::special = meter;
-        ImGui::TextWrapped("Activate Star Soul mode with the normal game controls, once available.");
+        auto toggle = [](const char* label, std::atomic<bool>& flag) {
+            bool value = flag.load();
+            if (ImGui::Checkbox(label, &value)) flag = value;
+        };
+        toggle("Unlimited health (refill)", trainer::health);
+        toggle("Always full special meter", trainer::special);
+        toggle("Unlimited gold & platinum medals", trainer::money);
+        toggle("Unlimited Nick tickets", trainer::tickets);
+        toggle("One-hit kills (player damage)", trainer::oneHit);
+        ImGui::TextDisabled("Invulnerable enemies and scripted boss phases still apply.");
+        toggle("All stages available in level select", trainer::stages);
         const auto state = trainer::status();
-        if (state.ready) ImGui::Text("Health %d / %d    Special %d / %d", state.health, state.healthMax, state.special, state.specialMax);
+        if (state.ready) ImGui::Text("Health %d/%d   Special %d/%d   Nick tickets %d", state.health, state.healthMax, state.special, state.specialMax, state.nick);
         else ImGui::TextDisabled("Waiting for active gameplay...");
+        if (state.economy) ImGui::Text("Gold %d   Platinum %d", state.gold, state.platinum);
         ImGui::BeginDisabled(!state.ready);
         if (ImGui::Button("Refill health")) trainer::request(trainer::Heal);
         ImGui::SameLine();
         if (ImGui::Button("Fill special")) trainer::request(trainer::Special);
+        ImGui::SameLine();
+        if (ImGui::Button("Refill Nick tickets")) trainer::request(trainer::Tickets);
+        ImGui::BeginDisabled(!state.economy);
+        if (ImGui::Button("Max gold & platinum")) trainer::request(trainer::Funds);
+        if (ImGui::Button("Max stat upgrades")) trainer::request(trainer::Upgrades);
+        ImGui::SameLine();
+        if (ImGui::Button("Unlock all techniques")) trainer::request(trainer::Techniques);
+        if (ImGui::Button("Make all shop items available")) trainer::request(trainer::Shop);
+        if (ImGui::Button("Unlock outfits, music & artwork")) trainer::request(trainer::Cosmetics);
+        if (ImGui::Button("Grant resources, upgrades & unlocks")) trainer::request(trainer::Funds | trainer::Upgrades | trainer::Techniques | trainer::Shop | trainer::Cosmetics | trainer::Tickets);
+        ImGui::TextWrapped("Upgrades use medals; there is no separate upgrade-point balance. Select unlocked outfits through the game's costume menu.");
+        if (ImGui::Button("Go to level select...")) ImGui::OpenPopup("Return to level select?");
+        if (ImGui::BeginPopupModal("Return to level select?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("Retire from the current stage using the game's normal menu flow?");
+            if (ImGui::Button("Return to level select")) {
+                trainer::request(trainer::StageSelect);
+                ImGui::CloseCurrentPopup();
+                setOpen(false);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::EndDisabled();
         ImGui::EndDisabled();
         if (ImGui::Button("Disable all cheats")) trainer::disable();
-        ImGui::TextWrapped("Refills apply when gameplay resumes. Earned progress still uses the game's normal autosave.");
+        ImGui::TextWrapped("Actions apply when gameplay resumes. Disable all stops switches; it does not undo money, purchases or unlocks.");
         break;
     }
     case kUpdate: changed |= drawUpdate(st); break;

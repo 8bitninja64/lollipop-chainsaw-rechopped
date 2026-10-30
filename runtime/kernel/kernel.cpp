@@ -697,6 +697,9 @@ void installDataImports(const XexImage& xex);
 void startTimeStampBundle(uint32_t bundle);
 
 std::filesystem::path userDataDirectory() {
+    // Isolated profiles for repeatable tests without changing the player's saves.
+    if (const char* path = getenv("LOLLIPOP_USER_DIR"); path && *path)
+        return std::filesystem::absolute(path);
 #ifdef _WIN32
     wchar_t* appData = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appData))) {

@@ -218,6 +218,7 @@ LC_OVERRIDE(8227D538) {
     if (watched) ++script::watchDepth();
     __imp__sub_8227D538(ctx, base);
     if (watched) --script::watchDepth();
+    trainer::afterScript(object, function, result);
     if (scalarResult)
         logf("[script-result] ms=%llu object=%08X function=%08X %s caller=%08X result=%08X bits=%08X float=%.9g",
              (unsigned long long)script::traceTime(), object, function, resultName.c_str(), caller, result,
@@ -239,9 +240,11 @@ LC_OVERRIDE(82572130) {
 
 // UObject::ProcessEvent(UFunction* function, void* parameters, void* result)
 LC_OVERRIDE(8227DC30) {
-    const uint32_t trainerObject = ctx.r3.u32, trainerFunction = ctx.r4.u32;
+    trainer::beforeScript(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
+    const uint32_t trainerObject = ctx.r3.u32, trainerFunction = ctx.r4.u32, trainerParams = ctx.r5.u32;
     if (script::g_active.load(std::memory_order_relaxed)) script::record("event", ctx.r3.u32, ctx.r4.u32, 0);
     __imp__sub_8227DC30(ctx, base);
+    trainer::afterScript(trainerObject, trainerFunction, trainerParams);
     // Native -> script PlayerTick runs on the game thread, after the pawn exists.
     // Match state overrides too; never cache a pawn across travel or respawn.
     static std::atomic<uint32_t> playerTickName{UINT32_MAX};
@@ -261,4 +264,14 @@ LC_OVERRIDE(8227DC30) {
                 trainer::tick(pawn);
         }
     }
+}
+
+// UObject::ProcessInternal: script-call parameters have been evaluated into
+// FFrame.Locals (+0x1C). This covers damage dispatched entirely inside the VM.
+LC_OVERRIDE(8227DA48) {
+    if (trainer::oneHit.load(std::memory_order_relaxed) && ctx.r4.u32) {
+        const uint32_t fn = load32(ctx.r4.u32 + 0x10), locals = load32(ctx.r4.u32 + 0x1C);
+        trainer::beforeScript(ctx.r3.u32, fn, locals);
+    }
+    __imp__sub_8227DA48(ctx, base);
 }
