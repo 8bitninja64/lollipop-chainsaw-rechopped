@@ -16,7 +16,8 @@ the D3D completion sentinel. This was an actual byte-order error, not a camera o
 UnrealScript workaround.
 
 The game writes `0xFFFFFEED` with PPC `stw` at `0x829EF180` and checks it with
-ordinary `lwz` at `0x829EF378`. Its alternate command-buffer path writes the same
+ordinary `lwz` at `0x829EF300`/`0x829EF308`, followed by `cmpwi` at
+`0x829EF378`/`0x829EF380`. Its alternate command-buffer path writes the same
 sentinel using MEM_WRITE with 8in32 byte swapping. GPU count results themselves
 are little-endian, and GetData at `sub_829EF248` converts those counts separately.
 The old runtime incorrectly compared `load32` against `0xEDFEFFFF`, then zeroed
@@ -157,6 +158,34 @@ run through Restart; the exact causal attribution of trace11's text corruption
 therefore remains provisional despite fixing the demonstrated cache-design error.
 
 ## Independent findings
+
+### Original-binary toolchain verification, 2026-10-30
+
+**Verified:** Ghidra 12.1.4 headless imported the locally decoded XEX, saved and
+reopened its database. GhidraMCP 7.0.0 accepted real `create_function`,
+`get_functions`, `force_decompile`, and `save_program` requests via its stdio bridge.
+The reusable setup and tool inventory are in DEBUGGING.md. No game binary or
+decompiler export is tracked.
+
+**Verified:** The stock `PowerPC:BE:64:64-32addr` decoder failed the VMX128 helper
+at `0x82BD64D8` and resumed at unaligned `0x82BD64DA`; the bridge nevertheless
+reported success. The separately installed Xenon decoder correctly decodes the
+instruction as `stvx128 vr64,r11,r12`. `tools/verify_ghidra.py` passes 68 exact
+address/instruction checks on the Xenon export and rejects a deliberately corrupted
+export. This validates those sites, not every VMX128 instruction or p-code semantic.
+
+**Verified:** Original native visibility instructions at `0x827E1AF8` load the
+predicate from stack+0x17C. `0x827E1B08` branches past the component timestamp write
+when zero; `0x827E1B0C` loads the component from scene-info+8, and `0x827E1B14`
+stores the time to component+0x1D0. This independently corroborates the runtime trace
+and reflected LastRenderTime evidence rather than relying on generated C++ alone.
+
+**Strongly supported:** Functions `0x829EEF98` and `0x829EF248` implement query
+issue and query-result retrieval. Their database names are explicitly marked as
+candidates. Decompiled calls to register-save helpers currently have misleading
+return types; inspect assembly and model the Xbox ABI helpers before trusting
+inferred parameter lists. Full campaign completion remains unverified; this toolchain
+work does not change that milestone or introduce a new gameplay bypass.
 
 The project should be continued, not restarted. The existing module/runtime boundary,
 reproducible generator patches, disc verification, control-file driver and script tracer

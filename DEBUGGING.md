@@ -151,6 +151,105 @@ contents that the old page-valid shortcut would incorrectly have reused.
 - Shaders that use memexport are logged once (`uses memexport`); only `45DE25B687582BDC` (texture copy)
   is emulated.
 
+## Verified reverse-engineering toolchain (2026-10-30)
+
+Audit scope: current PATH, VS developer environment, installed-application registry,
+Program Files and user Programs, `D:/Game_Projects/Tools`, and the shared Recomp tools
+tree. Full application inventory is local `build/ghidra/installed-apps.json`.
+"Not located" below is bounded to that search; it is not a claim about every disk.
+
+| Capability | Actual verification/status |
+| --- | --- |
+| Ghidra 12.1.4 | Headless startup, import, disassembly/decompilation, save and reopen passed. GUI not launched. |
+| GhidraMCP 7.0.0 | Installed extension and existing Python bridge; actual stdio MCP calls passed against LollipopXenon. Local server at 127.0.0.1:8089. Not exposed as a native Codex tool; invoked with the local MCP client below. |
+| Xenon Ghidra decoder | Installed locally from freeqaz/ghidra-xenon-extension revision 3db42fe7db507f45d413b9536e259a08e427d23b; tested on original instructions. |
+| Java | Temurin 25.0.4.1 executable and Ghidra startup passed. |
+| Python / Capstone / NumPy | Python 3.12.10; Capstone 5.0.7 decoded PPC `blr` and original query instructions; NumPy import availability checked. |
+| LLVM / clang-cl | LLVM 19.1.5 tools execute; existing native build verified. Load `tools/vsenv.ps1` first. |
+| CMake / Ninja / MSVC SDK | CMake 3.31.6-msvc6 and Ninja 1.12.1 execute in the VS environment; project builds use them. |
+| GCC | MSYS2 MinGW gcc 16.2.0 executable runs; not the port's selected compiler. |
+| XenonRecomp | Patched build-lollipop executable starts; pinned upstream c5bfd90d87f2ed0db8cff5c19ea3aff0e161e527 plus project patch series. Existing strict regeneration/build verified. |
+| Xenos shader analysis | Project XenosDisasm executable tested against local shader microcode; HLSL translation and GPU probes used in the preceding investigation. Shared XenosRecomp source is present, not separately verified as an executable. |
+| Native diagnostics | Control-file input, screenshots, guest dumps, script tracer, native visibility hooks and fault logs exercised in gameplay. |
+| Git / GitHub | Local git and connected repository/PR operations verified. |
+| IDA, Binary Ninja, radare2/Rizin/Cutter, QEMU, Xenia, cdb/WinDbg | No executable located in audited paths; not claimed operational. |
+| Keystone, Unicorn, angr, LIEF, pefile | Not importable in the default Python environment. No installation needed for the present query/visibility analysis. |
+| Linux | WSL/application presence is not a Linux build/runtime validation. Linux remains unverified. |
+
+Other advertised session integrations include Blender, browser/native UI automation,
+Node REPL, web research, documents/artifacts, GitHub, Gmail, Pages, Sites and plugin
+management. They were inventoried by tool metadata; unrelated services were not
+accessed or claimed operational. There is no exposed Ghidra tool namespace.
+
+Initial Ghidra startup failed because the sandbox could not write `java_home.save`
+under the normal application profile; the authorized elevated launch resolved it.
+The first real loopback health probe then returned connection refused: no server
+was running. Starting the installed headless server resolved that condition.
+
+### Binary identity and analysis limits
+
+The authorized `game/default.xex` is XEX2 wrapping an already memory-layout decoded
+PE image (PE machine 0x1F2). Its SHA-256 is
+`a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26`.
+Decoded-image SHA-256:
+`b9de615016946d677055212ce1457fc0e37eeb97a3f1a80001c88fc7f1eb61ae`.
+Base 0x82000000, size 21,430,272 bytes, entry 0x82BF5F28; `.text` starts 0x82200000.
+Dependencies `xboxkrnl.exe` and `xam.xex` are present in the original header.
+CPU: big-endian Xenon PowerPC with 64-bit registers, 32-bit guest addresses, VMX128.
+Guest virtual/large-page/stack/PCR and physical-alias layout is in `runtime/kernel/memory.h`.
+
+The raw input is already mapped: do not relocate its bytes again using PE raw offsets.
+`prepare_ghidra.py` exports the section table and hashes to `build/ghidra/binary.json`.
+Raw-loader memory begins at 0x82000000; Ghidra's separate image-base metadata may
+remain zero. Use actual memory addresses. Databases and all generated decompiler
+output remain under ignored `build/ghidra/`.
+
+Stock Ghidra's decoder is unsuitable for VMX128: the actual 0x100B61CB instruction
+at 0x82BD64D8 was missed and an unaligned instruction was reported instead.
+Use `PowerPC:BE:64:Xenon`, not generic PowerPC, for further game analysis.
+The extension's source contains opaque p-code operations; successful disassembly
+does not prove full vector semantics. Its repository has no top-level license file;
+it is used only as a local analysis dependency and is not vendored/distributed here.
+Reference: https://github.com/freeqaz/ghidra-xenon-extension
+
+Only targeted functions have been analyzed so far. Do not report complete recovery
+of 51,612 functions from this database. Xbox register-save/restore helpers can confuse
+Ghidra's inferred return values and boundaries; cross-check assembly and caller state.
+
+### Reproduce the analysis
+
+```powershell
+python tools/prepare_ghidra.py
+& 'D:/Game_Projects/Recomps/_Tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless.bat' `
+  build/ghidra LollipopXenon -import build/ghidra/lollipop_mapped.bin `
+  -loader BinaryLoader -loader-baseAddr 0x82000000 -processor PowerPC:BE:64:Xenon `
+  -cspec default -noanalysis -scriptPath tools/ghidra `
+  -postScript AuditNativeFunctions.java build/ghidra/xenon-query-analysis.txt 829EF248 82BD64D4
+python tools/verify_ghidra.py build/ghidra/xenon-query-analysis.txt
+```
+
+On an existing database, use `-process lollipop_mapped.bin` instead of `-import`.
+Do not open it simultaneously in the headless analyzer and the server.
+Start the server with `tools/run_ghidra_server.ps1 -GhidraHome <installation>
+-PluginJar <installed GhidraMCP jar>`. It runs in the foreground, loopback only.
+The launch command uses the regular Ghidra profile so the Xenon extension is found.
+
+The installed bridge is
+`D:/Game_Projects/Tools/ghidra-mcp/.venv/Scripts/bridge-mcp-ghidra.exe`.
+Use its sibling `python.exe` to run `tools/ghidra_mcp.py --bridge <bridge.exe>
+--requests <requests.json> --output build/ghidra/<capture>`.
+Requests are an array of `{ "tool": "get_functions", "arguments": {
+"function": "0x829EF248", "program": "lollipop_mapped.bin",
+"fields": "entry_point,decompiled_code,callees", "variant": "PowerPC:BE:64:Xenon" } }`.
+The client discovers schemas, rejects unadvertised tools, preserves responses as
+UTF-8, and fails on MCP errors. Call `save_program` after analysis changes and
+`exit_ghidra` to save and stop the task's server.
+
+Next useful additions are validated Xbox ABI/helper models and a controlled Xenia
+or original-hardware differential baseline. General symbolic execution or QEMU
+does not replace Xenon/VMX128 and Xbox service modeling; install them only for a
+specific supported experiment, not as a tool-count exercise.
+
 ## Lessons
 
 - Verify a fix over several runs; suspect emulation details (memory layout, sync, timing) first.
