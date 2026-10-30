@@ -268,7 +268,10 @@ struct Emitter {
             ++constantOrdinal;
             if (alu.absConstants()) constant = "abs(" + constant + ")";
             a = std::string(alu.negate(3) ? "-" : "") + "(" + constant + ")." + componentA;
-            b = "r[" + std::to_string(alu.scalarConstantOpTemp()) + "]." + componentB;
+            // The temporary shares src3's negate and the instruction's abs flag (as in Xenia).
+            std::string temp = "r[" + std::to_string(alu.scalarConstantOpTemp()) + "]";
+            if (alu.absConstants()) temp = "abs(" + temp + ")";
+            b = std::string(alu.negate(3) ? "-" : "") + "(" + temp + ")." + componentB;
         } else {
             const std::string source = sourceRegister(alu, 3, constantOrdinal);
             a = "(" + source + ")." + componentA;

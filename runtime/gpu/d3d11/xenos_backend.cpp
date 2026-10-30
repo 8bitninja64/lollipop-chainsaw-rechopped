@@ -1200,7 +1200,8 @@ struct XenosBackend::Impl {
                     continue;
                 }
             }
-            if (it != resolved.end() && it->second.view && fetch.format() == 23 && it->second.rawDepthValid) {
+            static const bool noRawDepth = traceEnabled("norawdepth");  // LOLLIPOP_TRACE=norawdepth: comparison
+            if (it != resolved.end() && it->second.view && fetch.format() == 23 && it->second.rawDepthValid && !noRawDepth) {
                 views[slot] = it->second.rawDepthView;
                 shared.textureScale[slot][0] = float(fetch.width()) / float((std::max)(1u, it->second.width));
                 shared.textureScale[slot][1] = float(fetch.height()) / float((std::max)(1u, it->second.height));
