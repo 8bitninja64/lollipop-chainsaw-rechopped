@@ -278,6 +278,61 @@ specific supported experiment, not as a tool-count exercise.
 
 ## Lessons
 
+### Trainer validation (2026-10-30)
+
+The native settings overlay (Esc or Back+Start) has a Trainer page. Health and special
+refills are independent implementations inspired by the feature list in
+[t3fury's original Xbox 360 trainer post](https://www.xpgamesaves.com/threads/lollipop-chainsaw-5-trainer.122632/).
+No third-party trainer code, executable, or memory patch was reused. Medals, tickets,
+and two-hit kills from that list are not implemented: their ownership/semantics have
+not been validated for this build.
+
+`runtime/host/trainer.cpp` uses independently reflected properties: Pawn.Health +0x2EC,
+ASH_JulietPawn.iJuliet_HealthMax +0x1184, HeartSoulPoint +0x1FF0 and
+HeartSoulPointMax +0x1FF4. `script_trace.cpp` dispatches after native ProcessEvent
+PlayerTick, checks ASH_PlayerController ancestry, a local Player, reciprocal possession,
+and ASH_JulietPawn ancestry. It resolves the pawn afresh each tick. UI/control threads
+only publish requests; they do not write guest memory. One-shot requests are bound to
+the selected pawn address and FName instance number. Dead/uninitialized pawns are not
+refilled. Switches are session-only and default off. Turning off stops replenishment;
+it does not remove health already restored. The special option replenishes charge,
+not the active Star Soul duration or ability-unlock flags.
+
+Control-file commands for reproducible tests:
+
+```
+trainer status
+trainer heal
+trainer fill
+trainer health 1
+trainer special 1
+trainer off
+```
+
+Enter the street fight normally using `tests/control/street_gate.txt`. With cheats
+off, take damage and request `trainer status`; use `trainer heal`, wait a frame,
+and read status again. Enable health refill, remain in combat, and verify full health.
+Use `trainer fill`, activate Star Soul normally (RT, after escaping any grab with B),
+then verify that special charge is consumed with replenishment off. Enable special
+replenishment and verify full charge. Test the same controls through the overlay;
+verify both switches are off after restarting. Capture statuses after waits, since
+requests apply on the next game-thread PlayerTick. Screenshots are needed to establish
+actual combat/activation; log values alone do not prove the route completed.
+
+Local evidence: `build/astra-audit/trainer01/trace.log` and screenshots. Health fell
+to 69/100 with the switch off, one-shot heal applied 100/100, subsequent damage produced
+97/100, and enabling replenishment maintained 100/100. Special changed 0→35 on refill,
+35→0 after normal activation (visible Star Soul glow), and back to 35 with replenishment.
+Run `python tests/verify_trainer_log.py build/astra-audit/trainer01/trace.log` to check
+these observations automatically. This is a short local engine/cheat test, not campaign
+coverage or a guarantee against scripted deaths.
+
+Final candidate restart/UI test: `build/astra-audit/trainer02/` (executable hash in
+`manifest.json`). Both switches reset off, special refill applied 0→35 after restart,
+the health checkbox and Disable all worked through the native menu, and a health
+refill queued in the paused overlay applied only after resume. Screenshots inspected
+at the local 960x540 window setting; the lower controls remain reachable by scrolling.
+
 - Verify a fix over several runs; suspect emulation details (memory layout, sync, timing) first.
 - When a test stalls, `threads` shows where every thread is, and the script tracer shows what the
   game logic is doing.

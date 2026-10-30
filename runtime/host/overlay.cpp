@@ -3,6 +3,7 @@
 #include "host/gamepad.h"
 #include "host/input.h"
 #include "host/settings.h"
+#include "host/trainer.h"
 #include "host/update_check.h"
 #include "kernel/kernel.h"
 #include "kernel/control.h"
@@ -63,8 +64,8 @@ bool g_padCaptureArmed = false;
 ULONGLONG g_padCaptureSince = 0;
 std::atomic<bool> g_popupOpen{false};
 
-enum Section { kDisplay, kGraphics, kAudio, kControls, kUpdate, kAbout, kSectionCount };
-const char* kSectionNames[kSectionCount] = {"Display", "Graphics", "Audio", "Controls", "Update", "About"};
+enum Section { kDisplay, kGraphics, kAudio, kControls, kTrainer, kUpdate, kAbout, kSectionCount };
+const char* kSectionNames[kSectionCount] = {"Display", "Graphics", "Audio", "Controls", "Trainer", "Update", "About"};
 int g_section = 0;
 // Two panes: choosing a section moves the highlight into its options; B
 // (Backspace) moves it back to the list. Only Esc or Back+Start close the menu.
@@ -717,6 +718,26 @@ void drawMenu() {
     case kGraphics: changed |= drawGraphics(st); break;
     case kAudio: changed |= drawAudio(st); break;
     case kControls: changed |= drawControls(st); break;
+    case kTrainer: {
+        ImGui::TextWrapped("Session cheats. All switches start OFF when the game launches.");
+        bool hp = trainer::health.load(), meter = trainer::special.load();
+        focusFirstOption();
+        if (ImGui::Checkbox("Unlimited health (refill)", &hp)) trainer::health = hp;
+        ImGui::TextDisabled("Refills while alive; scripted deaths can still happen.");
+        if (ImGui::Checkbox("Always full special meter", &meter)) trainer::special = meter;
+        ImGui::TextWrapped("Activate Star Soul mode with the normal game controls, once available.");
+        const auto state = trainer::status();
+        if (state.ready) ImGui::Text("Health %d / %d    Special %d / %d", state.health, state.healthMax, state.special, state.specialMax);
+        else ImGui::TextDisabled("Waiting for active gameplay...");
+        ImGui::BeginDisabled(!state.ready);
+        if (ImGui::Button("Refill health")) trainer::request(trainer::Heal);
+        ImGui::SameLine();
+        if (ImGui::Button("Fill special")) trainer::request(trainer::Special);
+        ImGui::EndDisabled();
+        if (ImGui::Button("Disable all cheats")) trainer::disable();
+        ImGui::TextWrapped("Refills apply when gameplay resumes. Earned progress still uses the game's normal autosave.");
+        break;
+    }
     case kUpdate: changed |= drawUpdate(st); break;
     case kAbout: drawAbout(); break;
     }

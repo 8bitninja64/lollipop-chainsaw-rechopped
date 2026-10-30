@@ -7,6 +7,7 @@
 //   control: scriptcount / scriptstop <file>   count calls in between, write them sorted
 //            scriptlog <n>                    log the next n calls in order
 #include "script_trace.h"
+#include "host/trainer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -238,6 +239,26 @@ LC_OVERRIDE(82572130) {
 
 // UObject::ProcessEvent(UFunction* function, void* parameters, void* result)
 LC_OVERRIDE(8227DC30) {
+    const uint32_t trainerObject = ctx.r3.u32, trainerFunction = ctx.r4.u32;
     if (script::g_active.load(std::memory_order_relaxed)) script::record("event", ctx.r3.u32, ctx.r4.u32, 0);
     __imp__sub_8227DC30(ctx, base);
+    // Native -> script PlayerTick runs on the game thread, after the pawn exists.
+    // Match state overrides too; never cache a pawn across travel or respawn.
+    static std::atomic<uint32_t> playerTickName{UINT32_MAX};
+    const uint32_t functionNameIndex = trainerFunction ? load32(trainerFunction + 0x2C) : UINT32_MAX;
+    if (trainerFunction && playerTickName.load(std::memory_order_relaxed) == UINT32_MAX &&
+        script::objectName(trainerFunction) == "PlayerTick") playerTickName = functionNameIndex;
+    if (trainerObject && trainerFunction && functionNameIndex == playerTickName.load(std::memory_order_relaxed)) {
+        auto isA = [](uint32_t object, const char* name) {
+            uint32_t cls = load32(object + 0x34);
+            for (int depth = 0; cls && depth < 32; ++depth, cls = load32(cls + 0x40))
+                if (script::objectName(cls) == name) return true;
+            return false;
+        };
+        if (isA(trainerObject, "ASH_PlayerController") && load32(trainerObject + 0x380)) {
+            const uint32_t pawn = load32(trainerObject + 0x1DC);
+            if (pawn && load32(pawn + 0x1F8) == trainerObject && isA(pawn, "ASH_JulietPawn"))
+                trainer::tick(pawn);
+        }
+    }
 }

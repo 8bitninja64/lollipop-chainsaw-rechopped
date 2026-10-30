@@ -10,6 +10,17 @@ campaign completion remain unverified.
 
 ## Current user priorities
 
+Latest request: add trainer-style cheats. Implemented Esc / Back+Start → Trainer:
+continuous health refill, full special charge, individual refills, disable-all, and
+live resource readout. All switches default off and remain session-only. Native
+PlayerTick applies changes to the currently possessed local Juliet; no Kismet,
+streaming, unlock, death, or save-format patches. Visible combat test `trainer01`
+verified damage/refill/off behavior and normal special consumption. Final build
+restart `trainer02` verified defaults, one-shot application, checkbox and disable-all
+UI. `tests/verify_trainer_log.py` passes the seven combat-log checks. See DEBUGGING.md
+for offsets, source references and reproduction. Medal/ticket edits and two-hit kills
+remain unimplemented; do not treat third-party console addresses as verified here.
+
 Finish skin and gameplay FX correctness before performance/features. The user will
 test campaign levels; local engineering tests should be visible and focused on
 renderer and engine behavior. Target stable 60 FPS, investigate higher rates only

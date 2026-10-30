@@ -19,6 +19,7 @@
 
 #include "kernel.h"
 #include "script_trace.h"
+#include "host/trainer.h"
 
 namespace lc::control {
 namespace {
@@ -279,6 +280,17 @@ void execute(Controller& c, Clock::time_point now) {
             lc::protectGuestWrites(guestAddress(where));
         } else if (command == "scriptcount") {
             lc::script::startCounting();
+        } else if (command == "trainer") {
+            std::string option; int enabled = 0;
+            stream >> option >> enabled;
+            if (option == "health") trainer::health = enabled != 0;
+            else if (option == "special") trainer::special = enabled != 0;
+            else if (option == "heal") trainer::request(trainer::Heal);
+            else if (option == "fill") trainer::request(trainer::Special);
+            else if (option == "off") trainer::disable();
+            const auto state = trainer::status();
+            logf("[trainer] status ready=%d health=%d/%d special=%d/%d switches=%d,%d", state.ready,
+                 state.health, state.healthMax, state.special, state.specialMax, int(trainer::health.load()), int(trainer::special.load()));
         } else if (command == "scriptstop") {
             std::string path;
             std::getline(stream >> std::ws, path);

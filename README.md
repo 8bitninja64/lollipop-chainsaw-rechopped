@@ -77,6 +77,14 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 settings menu and pauses the game; **Alt+Enter** / **F11** toggles borderless fullscreen. Keyboard and
 mouse act as controller 1. Saves and the compiled game module live in `%APPDATA%\LollipopChainsawRecomp`.
 
+### Trainer
+
+Open **Esc / Back + Start → Trainer** for unlimited health (continuous refill while alive),
+an always-full special meter, individual health/special refills, and **Disable all cheats**.
+Switches start off on every launch and are not saved to the INI. Refills apply when gameplay
+resumes. Scripted deaths are not bypassed; the special-meter option does not unlock abilities
+early or extend the active Star Soul timer. Normal autosaves still record gameplay progress.
+
 ## License and credits
 
 GPLv3 (see `COPYING`). The runtime derives from the Tenchu Z port and The Darkness Recomp by
