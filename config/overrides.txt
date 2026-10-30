@@ -1,0 +1,2 @@
+# Translated game functions the runtime replaces (LC_OVERRIDE in runtime/): the game
+# module forwards calls to these to the runtime. One address per line.

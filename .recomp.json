@@ -1,0 +1,11 @@
+{
+  "game": "Lollipop Chainsaw",
+  "system": "Xbox 360",
+  "type": "recomp",
+  "project": "Lollipop Chainsaw Recomp",
+  "status": "in-progress",
+  "targets": [
+    "Windows"
+  ],
+  "toolchain": "XenonRecomp"
+}

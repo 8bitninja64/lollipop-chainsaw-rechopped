@@ -1,0 +1,152 @@
+diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
+index 5077f14..73fcad9 100644
+--- a/XenonRecomp/recompiler.cpp
++++ b/XenonRecomp/recompiler.cpp
+@@ -574,6 +574,133 @@ bool Recompiler::Recompile(
+ 
+     switch (id)
+     {
++    // Lollipop Chainsaw: forms its newer XDK compiler emits.
++    case PPC_INST_BDZF:
++    case PPC_INST_BDZT:
++    case PPC_INST_BDNZT:
++    {
++        static const char* bits[] = { "lt", "gt", "eq", "so" };
++        const bool zero = id == PPC_INST_BDZF || id == PPC_INST_BDZT;
++        const bool set = id == PPC_INST_BDZT || id == PPC_INST_BDNZT;
++        println("\t--{}.u64;", ctr());
++        const std::string condition = fmt::format("{}.u32 {} 0 && {}{}.{}", ctr(), zero ? "==" : "!=",
++            set ? "" : "!", cr(insn.operands[0] / 4), bits[insn.operands[0] % 4]);
++        if (!instructionAddresses.contains(insn.operands[1]))
++        {
++            // The target is another function (a split tail): call it and return.
++            println("\tif ({}) {{", condition);
++            print("\t");
++            printFunctionCall(insn.operands[1]);
++            println("\t\treturn;");
++            println("\t}}");
++        }
++        else
++        {
++            println("\tif ({}) goto loc_{:X};", condition, insn.operands[1]);
++        }
++        break;
++    }
++
++    case PPC_INST_ADDC:
++        println("\t{}.ca = {}.u32 + {}.u32 < {}.u32;", xer(), r(insn.operands[1]), r(insn.operands[2]), r(insn.operands[1]));
++        println("\t{}.u64 = {}.u64 + {}.u64;", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
++        if (strchr(insn.opcode->name, '.'))
++            println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
++        break;
++
++    case PPC_INST_ADDME:
++        // rD = rA + CA - 1; the carry out of rA + CA + 0xFFFFFFFF is set unless both are 0.
++        println("\t{}.u8 = ({}.u32 != 0) | {}.ca;", temp(), r(insn.operands[1]), xer());
++        println("\t{}.u64 = {}.u64 + {}.ca - 1;", r(insn.operands[0]), r(insn.operands[1]), xer());
++        println("\t{}.ca = {}.u8;", xer(), temp());
++        if (strchr(insn.opcode->name, '.'))
++            println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
++        break;
++
++    case PPC_INST_SUBFZE:
++        // rD = ~rA + CA; carry out only when rA is 0 and CA is set.
++        println("\t{}.u8 = ({}.u32 == 0) & {}.ca;", temp(), r(insn.operands[1]), xer());
++        println("\t{}.u64 = ~{}.u64 + {}.ca;", r(insn.operands[0]), r(insn.operands[1]), xer());
++        println("\t{}.ca = {}.u8;", xer(), temp());
++        if (strchr(insn.opcode->name, '.'))
++            println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
++        break;
++
++    case PPC_INST_LVEHX:
++        // Like lvewx: the aligned vector holding the element (other elements are undefined).
++        print("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)(base + ((", v(insn.operands[0]));
++        if (insn.operands[1] != 0)
++            print("{}.u32 + ", r(insn.operands[1]));
++        println("{}.u32) & ~0xF))), simde_mm_load_si128((simde__m128i*)VectorMaskL)));", r(insn.operands[2]));
++        break;
++
++    // Update forms: D(rA) uses operands {rT, d, rA}; indexed forms {rT, rA, rB}. rA = EA.
++    case PPC_INST_LHZU:
++    case PPC_INST_LHAU:
++    case PPC_INST_LFSU:
++    case PPC_INST_LFDU:
++    case PPC_INST_STHU:
++    case PPC_INST_STFSU:
++    case PPC_INST_STFDU:
++    case PPC_INST_LHZUX:
++    case PPC_INST_LHAUX:
++    case PPC_INST_LBZUX:
++    case PPC_INST_LWZUX:
++    case PPC_INST_LFSUX:
++    case PPC_INST_LFDUX:
++    case PPC_INST_STHUX:
++    case PPC_INST_STBUX:
++    case PPC_INST_STDUX:
++    case PPC_INST_STFSUX:
++    case PPC_INST_STFDUX:
++    case PPC_INST_LDUX:
++    {
++        const bool indexed = id == PPC_INST_LHZUX || id == PPC_INST_LHAUX || id == PPC_INST_LBZUX ||
++            id == PPC_INST_LWZUX || id == PPC_INST_LFSUX || id == PPC_INST_LFDUX || id == PPC_INST_STHUX ||
++            id == PPC_INST_STBUX || id == PPC_INST_STDUX || id == PPC_INST_STFSUX || id == PPC_INST_STFDUX ||
++            id == PPC_INST_LDUX;
++        const size_t ra = indexed ? insn.operands[1] : insn.operands[2];
++        if (indexed)
++            println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
++        else
++            println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
++        switch (id)
++        {
++        case PPC_INST_LHZU: case PPC_INST_LHZUX:
++            println("\t{}.u64 = PPC_LOAD_U16({});", r(insn.operands[0]), ea()); break;
++        case PPC_INST_LHAU: case PPC_INST_LHAUX:
++            println("\t{}.s64 = int16_t(PPC_LOAD_U16({}));", r(insn.operands[0]), ea()); break;
++        case PPC_INST_LBZUX:
++            println("\t{}.u64 = PPC_LOAD_U8({});", r(insn.operands[0]), ea()); break;
++        case PPC_INST_LWZUX:
++            println("\t{}.u64 = PPC_LOAD_U32({});", r(insn.operands[0]), ea()); break;
++        case PPC_INST_LDUX:
++            println("\t{}.u64 = PPC_LOAD_U64({});", r(insn.operands[0]), ea()); break;
++        case PPC_INST_LFSU: case PPC_INST_LFSUX:
++            printSetFlushMode(false);
++            println("\t{}.u32 = PPC_LOAD_U32({});", temp(), ea());
++            println("\t{}.f64 = double({}.f32);", f(insn.operands[0]), temp()); break;
++        case PPC_INST_LFDU: case PPC_INST_LFDUX:
++            printSetFlushMode(false);
++            println("\t{}.u64 = PPC_LOAD_U64({});", f(insn.operands[0]), ea()); break;
++        case PPC_INST_STHU: case PPC_INST_STHUX:
++            println("\tPPC_STORE_U16({}, {}.u16);", ea(), r(insn.operands[0])); break;
++        case PPC_INST_STBUX:
++            println("\tPPC_STORE_U8({}, {}.u8);", ea(), r(insn.operands[0])); break;
++        case PPC_INST_STDUX:
++            println("\tPPC_STORE_U64({}, {}.u64);", ea(), r(insn.operands[0])); break;
++        case PPC_INST_STFSU: case PPC_INST_STFSUX:
++            printSetFlushMode(false);
++            println("\t{}.f32 = float({}.f64);", temp(), f(insn.operands[0]));
++            println("\tPPC_STORE_U32({}, {}.u32);", ea(), temp()); break;
++        case PPC_INST_STFDU: case PPC_INST_STFDUX:
++            printSetFlushMode(false);
++            println("\tPPC_STORE_U64({}, {}.u64);", ea(), f(insn.operands[0])); break;
++        }
++        println("\t{}.u32 = {};", r(ra), ea());
++        break;
++    }
++
+     case PPC_INST_ADD:
+         println("\t{}.u64 = {}.u64 + {}.u64;", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
+         if (strchr(insn.opcode->name, '.'))
+@@ -723,9 +850,11 @@ bool Recompiler::Recompile(
+         break;
+ 
+     case PPC_INST_BDNZF:
+-        // NOTE: assuming eq here as a shortcut because all the instructions in the game do that
++    {
++        static const char* bits[] = { "lt", "gt", "eq", "so" };
+         println("\t--{}.u64;", ctr());
+-        println("\tif ({}.u32 != 0 && !{}.eq) goto loc_{:X};", ctr(), cr(insn.operands[0] / 4), insn.operands[1]);
++        println("\tif ({}.u32 != 0 && !{}.{}) goto loc_{:X};", ctr(), cr(insn.operands[0] / 4), bits[insn.operands[0] % 4], insn.operands[1]);
++    }
+         break;
+ 
+     case PPC_INST_BEQ:
