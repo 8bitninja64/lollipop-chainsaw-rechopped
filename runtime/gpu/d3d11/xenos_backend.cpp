@@ -1467,7 +1467,7 @@ struct XenosBackend::Impl {
 
         // The XDK's clear (a rectangle through the aliased 4x surface, see aliased4x): the host
         // draw of it rasterized nothing, so clear the 1x targets directly. Color comes from
-        // pixel constant 0, depth from the rectangle's z, stencil from the reference value.
+        // the vertex data (stride-0 float4), depth from the rectangle's z, stencil from the reference value.
         if (aliased4x && primitive == 8 && vsHash == kXdkClearVs) {
             const uint32_t fetch0 = reg(reg::SHADER_CONSTANT_FETCH_00_0) & ~3u;
             const uint32_t endian = reg(reg::SHADER_CONSTANT_FETCH_00_0 + 1) & 3;
@@ -1487,8 +1487,9 @@ struct XenosBackend::Impl {
             context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&context1));
             if (context1 && rect.right > rect.left && rect.bottom > rect.top) {
                 const D3D11_RECT hostRect = scaled(rect);
+                // The clear vertex shader fetches the color with stride 0: float4 at dword 3.
                 float color[4];
-                for (int i = 0; i < 4; ++i) color[i] = asFloat(reg(reg::SHADER_CONSTANT_000_X + 256 * 4 + i));
+                for (int i = 0; i < 4; ++i) color[i] = vertex(0, 3 + i);
                 for (int i = 0; i < 4; ++i)
                     if (colorViews[i] && ((colorMask >> (i * 4)) & 0xF)) context1->ClearView(colorViews[i], color, &hostRect, 1);
             }
