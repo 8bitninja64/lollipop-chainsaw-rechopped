@@ -304,11 +304,12 @@ struct Emitter {
         case ScalarOpcode::RsqFf: return "(isinf(rsqrt(" + a + ")) ? 0.0 : rsqrt(" + a + "))";
         case ScalarOpcode::RsqIeee: return "rsqrt(" + a + ")";
         case ScalarOpcode::MovA:
+            // maxas: a0 from a, result max(a, b) (movas is the a, a form).
             line("a0 = int(clamp(floor(" + a + " + 0.5), -256.0, 255.0));");
-            return a;
+            return "max(" + a + ", " + b + ")";
         case ScalarOpcode::MovAFloor:
             line("a0 = int(clamp(floor(" + a + "), -256.0, 255.0));");
-            return a;
+            return "max(" + a + ", " + b + ")";
         case ScalarOpcode::Sub: return a + " - " + b;
         case ScalarOpcode::SubPrev: return a + " - ps";
         case ScalarOpcode::PredSetEq: line("p = " + a + " == 0.0;"); return "(p ? 0.0 : 1.0)";
