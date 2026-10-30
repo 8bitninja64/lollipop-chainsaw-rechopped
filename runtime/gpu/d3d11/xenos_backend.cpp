@@ -544,6 +544,9 @@ struct XenosBackend::Impl {
                                                ? "    oC[0] = " + override.substr(18) + ";\n"
                                                : "    oC[0] = float4((" + override.substr(17) + ").xyz, 1.0);\n");
         }
+        if (translated.info.memexport)
+            logf("[d3d11] shader %016llX (%s) uses memexport", (unsigned long long)hash,
+                 type == xenos::ShaderType::Pixel ? "ps" : "vs");
         if (!translated.error.empty())
             logf("[d3d11] shader %016llX: %s (translated anyway)", (unsigned long long)hash, translated.error.c_str());
         // LOLLIPOP_DUMP_SHADERS=<dir>: writes each translated shader as <dir>/<hash>.vs/.ps.hlsl.
@@ -915,6 +918,7 @@ struct XenosBackend::Impl {
     std::map<std::array<uint32_t, 5>, ID3D11BlendState*> blendStates;
     std::map<std::pair<uint32_t, uint32_t>, ID3D11DepthStencilState*> depthStates;
     static constexpr uint64_t kXdkClearVs = 0x3AB766E338A19A76ull;  // D3D's clear rectangle
+    static constexpr uint64_t kMemCopyVs = 0x45DE25B687582BDCull;   // UE3 GPU memcpy (memexport)
     std::map<uint32_t, ID3D11RasterizerState*> rasterStates;
     std::map<uint32_t, ID3D11SamplerState*> samplers;
     TextureCache textures;
@@ -1362,6 +1366,42 @@ struct XenosBackend::Impl {
         std::chrono::steady_clock::time_point start = stamp();
         ~ScopedTime() { addTime(total, start); }
     };
+    // UE3 moves textures (pool defragmentation) with a GPU memcpy: point lists through
+    // kMemCopyVs, which reads 64 bytes per vertex (vertex fetch constant 95, 16_16_16_16) and
+    // memexports them as eight 16_16_16_16 elements to the stream constant in c6 (element
+    // (index - c7.x) * c255.w). Memexport is not translated, so the copy runs here; without
+    // it moved textures kept the previous occupant's bytes (garbage foliage and props).
+    void memCopy(const DrawRequest& request, uint32_t primitive, uint32_t count) {
+        auto constant = [&](uint32_t c, uint32_t k) { return reg(reg::SHADER_CONSTANT_000_X + c * 4 + k); };
+        const uint32_t fetch0 = reg(reg::SHADER_CONSTANT_FETCH_00_0 + 95 * 2), fetch1 = reg(reg::SHADER_CONSTANT_FETCH_00_0 + 95 * 2 + 1);
+        const uint32_t source = fetch0 & 0x1FFFFFFC, sourceSize = ((fetch1 >> 2) & 0xFFFFFF) * 4;
+        const uint32_t destination = (constant(6, 0) & 0x3FFFFFFF) * 4, streamFormat = constant(6, 2);
+        const uint32_t elements = constant(6, 3) & 0x7FFFFF;
+        const float first = asFloat(constant(7, 0)), step = asFloat(constant(255, 3));
+        const uint32_t indexOffset = reg(reg::VGT_INDX_OFFSET);
+        // Supported shape: auto-indexed points, 16_16_16_16 fetch (8in32) and stream (8in16),
+        // which together copy bytes unchanged.
+        const bool supported = primitive == 1 && ((request.initiator >> 6) & 3) == 2 && (fetch1 & 3) == 2 &&
+                               (streamFormat & 7) == 1 && ((streamFormat >> 8) & 0x3F) == 26;
+        LC_TRACE("memexport", "[memexport] %u x 64 bytes %08X -> %08X (%u elements) step %g first %g offset %u%s", count,
+                 source, destination, elements, step, first, indexOffset, supported ? "" : " UNSUPPORTED");
+        if (!supported) {
+            static bool warned = false;
+            if (!warned) logf("[memexport] unsupported copy: prim %u initiator %08X fetch %08X stream %08X", primitive,
+                              request.initiator, fetch1, streamFormat);
+            warned = true;
+            return;
+        }
+        for (uint32_t v = 0; v < count; ++v) {
+            const uint32_t index = v + indexOffset;
+            const float element = (float(index) - first) * step;
+            if (element < 0.0f || uint64_t(element) + 8 > elements || uint64_t(index) * 64 + 64 > sourceSize) continue;
+            const uint32_t to = destination + uint32_t(element) * 8;
+            memory->prepareHostWrite(Memory::fromPhysical(to), 64);
+            std::memcpy(memory->host(Memory::fromPhysical(to)), memory->host(Memory::fromPhysical(source + index * 64)), 64);
+        }
+    }
+
     void draw(const DrawRequest& request, uint64_t vsHash, uint64_t psHash) {
         ScopedTime timed{hostTime[1]};
         const uint32_t edramMode = reg(reg::RB_MODECONTROL) & 7;
@@ -1369,7 +1409,7 @@ struct XenosBackend::Impl {
             resolve();
             return;
         }
-        if (edramMode != 4 && edramMode != 5) { ++dropped[0]; return; }  // mode
+        if (edramMode != 4 && edramMode != 5 && vsHash != kMemCopyVs) { ++dropped[0]; return; }  // mode
         const uint32_t primitive = request.initiator & 0x3F;
         const uint32_t count = request.initiator >> 16;
         if (!count) { ++dropped[1]; return; }  // count
@@ -1380,6 +1420,10 @@ struct XenosBackend::Impl {
             return GetEnvironmentVariableA("LOLLIPOP_SKIP_VS", value, sizeof(value)) ? strtoull(value, nullptr, 16) : 0ull;
         }();
         if (skipVertexShader && vsHash == skipVertexShader) return;
+        if (vsHash == kMemCopyVs) {
+            memCopy(request, primitive, count);
+            return;
+        }
         // LOLLIPOP_FIND_WRITER=<vs hash>: log which guest code writes that shader's vertex data.
         static const uint64_t findWriter = [] {
             char value[32]{};

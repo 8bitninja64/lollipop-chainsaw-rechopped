@@ -32,6 +32,7 @@ struct ShaderInfo {
     std::vector<Texture> textures;
     bool writesDepth = false;
     bool usesKill = false;
+    bool memexport = false;  // exports to eA/eM0-eM4 (dropped)
     uint32_t colorTargetMask = 0;  // pixel shader exports oC0-oC3
 };
 

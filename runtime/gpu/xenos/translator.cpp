@@ -364,6 +364,7 @@ struct Emitter {
                 return "oDepth";
             }
         }
+        if (dest >= 32 && dest <= 37) result.info.memexport = true;
         return "oDiscard";  // memexport and other unsupported targets
     }
 
