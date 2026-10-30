@@ -216,7 +216,7 @@ void execute(Controller& c, Clock::time_point now) {
         } else if (command == "burst") {
             stream >> c.burstRemaining >> c.burstDirectory;
             c.burstIndex = 0;
-        } else if (command == "traceframe" || command == "dumpframe" || command == "profile") {
+        } else if (command == "traceframe" || command == "dumpframe" || command == "profile" || command == "blackwatch") {
             c.flags.insert(command);
         } else if (command == "peek") {
             // peek [*]<hex address>[+<hex offset>] [words]: logs guest words; '*' reads a pointer first.

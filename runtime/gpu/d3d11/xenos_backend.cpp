@@ -2133,7 +2133,7 @@ struct XenosBackend::Impl {
     uint64_t draws = 0;
     uint64_t frames = 0;
     uint32_t tileDraws[2] = {}, resolves = 0;  // per frame (swap trace)
-    const bool flickerLog = traceEnabled("flickerlog");
+    const bool flickerLog = traceEnabled("flickerlog") || traceEnabled("blackwatch");
     const bool tracePostFx = traceEnabled("postfx");
     uint64_t resolveGeneration = 0;  // counts every resolve (post effects reuse results within one)
     std::vector<std::string> frameLog, previousFrameLog;  // flickerlog: this and the last good frame
@@ -2585,6 +2585,8 @@ struct XenosBackend::Impl {
             if (renderer.takeSuspicious()) {
                 static int dumps = 0;
                 if (dumps++ < 4) {
+                    liveTraceFrame = frames + 1;
+                    liveDumpFrame = frames + 1;
                     logf("[flicker] suspicious frame %llu: previous frame then this one", (unsigned long long)frames);
                     for (const auto& line : previousFrameLog) logf("[flicker] prev %s", line.c_str());
                     for (const auto& line : frameLog) logf("[flicker] this %s", line.c_str());

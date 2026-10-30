@@ -724,6 +724,8 @@ void D3D11Renderer::captureIfRequested() {
         std::filesystem::create_directories(result.first);
         return result;
     }();
+    static bool blackWatch = false;
+    if (control::takeFlag("blackwatch")) blackWatch = true;
     std::filesystem::path target;
     if (std::string requested = control::takeScreenshotRequest(); !requested.empty()) {
         target = requested;
@@ -778,16 +780,27 @@ void D3D11Renderer::captureIfRequested() {
         file.bfSize = file.bfOffBits + imageSize;
         // Flicker hunting (trace 'flickerlog'): a right half that is almost all
         // black while the left half is not marks a suspicious frame.
-        if (traceEnabled("flickerlog") && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
-            uint32_t dark[2] = {}, total[2] = {};
+        if ((traceEnabled("flickerlog") || traceEnabled("blackwatch")) && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+            uint32_t dark[2] = {}, total[2] = {}, nearBlack = 0, sceneSamples = 0;
             for (UINT y = desc.Height / 8; y < desc.Height * 7 / 8; y += 4)
                 for (UINT x = 0; x < desc.Width; x += 4) {
                     const uint8_t* p = static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch + x * 4;
                     const int half = x >= desc.Width / 2;
                     ++total[half];
                     if (p[0] + p[1] + p[2] < 9) ++dark[half];
+                    // Exclude HUD corners: the scene can be black while the HUD remains visible.
+                    if (x >= desc.Width / 5 && x < desc.Width * 4 / 5 &&
+                        y >= desc.Height / 4 && y < desc.Height * 3 / 4) {
+                        ++sceneSamples;
+                        if (p[0] < 12 && p[1] < 12 && p[2] < 12) ++nearBlack;
+                    }
                 }
-            lastCaptureSuspicious_ = dark[1] * 100 > total[1] * 85 && dark[0] * 100 < total[0] * 60;
+            lastCaptureSuspicious_ = traceEnabled("flickerlog") && dark[1] * 100 > total[1] * 85 && dark[0] * 100 < total[0] * 60;
+            if (blackWatch && sceneSamples && nearBlack * 100 > sceneSamples * 97) {
+                lastCaptureSuspicious_ = true;
+                blackWatch = false;
+                logf("[blackwatch] dark presented frame %llu capture=%s", (unsigned long long)frame_, target.string().c_str());
+            }
         }
         // LOLLIPOP_TRACE=hudmask: in HDR mode, the scene mask (alpha) instead of the image:
         // white for the 3D scene, black for the HUD, menus and movies.

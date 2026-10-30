@@ -673,3 +673,40 @@ Next investigation: capture the actual pre-event black frame and surrounding
 resolve/present draws, and profile the bus entry/exit with a warm shader cache.
 Do not disguise missing passes by repeating the preceding frame. Preserve the
 user-verified skin, FX vertex-fetch and cubemap fixes while comparing decal edges.
+
+## Cinematic black-screen shader correction (2026-10-30)
+
+The user's New Game reproduction captured the rescue/bus-crash blackout in
+`build/astra-audit/black-manual01`. The fullscreen PS 66997F52BD263637 reads the
+resolved scene, but its translated loop start requested LoopConstant(47).
+The instruction requests loop ID 31. `Emitter::emitStateMachine`'s LoopStart case in
+`runtime/gpu/xenos/translator.cpp` incorrectly added 16 for pixel shaders.
+Loop constants are a shared 32-entry bank, unlike stage-relative float constants.
+The correction uses cf.loopId() directly. The existing constant-buffer layout
+is retained to avoid unrelated ABI and shader-cache changes. Its old emitted
+header comment describing separate loop banks is inaccurate; do not use that
+comment as a hardware reference. Xenia's ShaderTranslator::ParseControlFlowLoopStart
+and DxbcShaderTranslator::ProcessLoopStart likewise use the unadjusted loop ID.
+
+Direct local replay of the captured HLSL on D3D11 with a constant colored input
+produces (0,0,0,1) before correction, and (0.25,0.5,0.75,1) after correction.
+Skipping the sampling loop therefore reproduces opaque black, independently
+of game state. The black-frame guest snapshot has camera fading disabled and
+FadeAmount zero; sequential snapshots are not atomic. Scene depth still contains
+geometry, while the scene color resolve is black. Together these make the loop
+bug a strong causal explanation for the cinematic blackout, not a Kismet bypass.
+
+`tests/shader_loop_constants.cpp` executes synthetic translated microcode:
+loop 31/count 3 fails before correction and passes afterward on WARP and RTX 3070.
+Loop 0/count 5 and loop 31/count 0 pass on WARP. Rebuilt paired scalar/vector and
+vertex-fetch regressions also pass. The runtime executable was rebuilt and
+launched visibly with the isolated cheats03 profile; corrected captured loop
+shaders were precompiled into that profile's cache. Live car-explosion and
+bus-backflip replay with this executable remains pending; do not claim those
+events are visually verified from the shader tests alone.
+
+The prior 10.8-second car-event freeze coincided with 33 shader compilations,
+not a demonstrated engine deadlock. Missing primary-profile cache entries were
+copied into the isolated profile without changing saves. This does not establish
+stutter-free behavior for unseen shaders. The user confirmed the gold coins,
+blood edges and bus-entry issue were fixed before this change.

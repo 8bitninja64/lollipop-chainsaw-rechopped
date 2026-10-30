@@ -505,3 +505,32 @@ One-hit validation: `cheats09` recorded three player hits amplified through the
 normal TakeDamage path, and the visible objective advanced from 0/8 to 3/8.
 The FName reader must bound the actual terminated name by its arena extent,
 not require 72 bytes for every short entry; ASH_EnemyPawn was near an arena end.
+
+### Cinematic black-frame capture and loop regression
+
+With `LOLLIPOP_TRACE=blackwatch`, append `blackwatch` to the live control file
+to arm a one-shot dark-scene detector. It examines captured BGRA frames only:
+also request `burst N relative/path` or periodic screenshots. The central region
+excludes HUD corners; over 97% near-black samples triggers previous/current draw
+summaries and a full trace/resolve dump on the next frame (at most four per run).
+An intentional fade can also trigger it. Arm near the actual event, not a menu.
+Capturing and dumping affect frame timing. Archive `build/resolved` before the
+next dump overwrites it. `LOLLIPOP_CONTROL_USER=4` leaves physical player 0 usable.
+
+The pre-bus cinematic PS 66997F52BD263637 exposed incorrect pixel-loop constant
+indexing: shared loop 31 became 47. Reproduce the synthetic regression locally:
+
+```powershell
+. ./tools/vsenv.ps1
+clang-cl /nologo /std:c++20 /EHsc tests/shader_loop_constants.cpp runtime/gpu/xenos/translator.cpp /Febuild/astra-audit/shader_loop_constants.exe /Fobuild/astra-audit/ /link d3d11.lib d3dcompiler.lib
+& build/astra-audit/shader_loop_constants.exe 31 3
+& build/astra-audit/shader_loop_constants.exe 0 5
+& build/astra-audit/shader_loop_constants.exe 31 0
+& build/astra-audit/shader_loop_constants.exe 31 3 hardware
+```
+
+Expected output is count times (1,2,3,4). The original translator produces zero
+for loop 31/count 3. For final gameplay acceptance start New Game and replay both
+the early car explosion and the rescue followed by the bus crash: the rendered
+action, including Juliet's backflip, must remain visible and normal gameplay
+must resume. A later checkpoint skips these events and cannot validate this fix.

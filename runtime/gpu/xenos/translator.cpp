@@ -743,7 +743,9 @@ struct Emitter {
             const std::string next = cf.isEnd() ? "-1" : std::to_string(i + 1);
             switch (cf.opcode()) {
             case CfOpcode::LoopStart: {
-                const uint32_t loop = cf.loopId() + (pixel ? 16 : 0);
+                // The instruction addresses the shared 32-entry loop register bank.
+                // Unlike float constants, pixel loops have no stage-relative base.
+                const uint32_t loop = cf.loopId();
                 line("uint loopConstant = LoopConstant(" + std::to_string(loop) + ");");
                 line("loopDepth = min(loopDepth + 1, 3);");
                 line("loopCounter[loopDepth] = int(loopConstant & 0xFF);");
