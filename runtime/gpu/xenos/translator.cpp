@@ -24,6 +24,7 @@ cbuffer SharedConstants : register(b1) {
     float4 g_textureScale[8];  // per texture binding (xy even, zw odd): fetch size / host texture size
     uint4 g_draw;              // x: index list byte offset (0xFFFFFFFF: auto), y: index offset,
                                // z: bit 0 guest indices in guestMemory, bit 1 32-bit, bits 2-3 endian
+    float4 g_colorExponent;    // signed RB_COLOR*_INFO exponent bias, applied after alpha test
 };
 static const float kFltMax = 3.402823466e+38;
 // Xenos multiplies follow the D3D9 rule 0 * x = 0, even for infinities and NaN
@@ -949,6 +950,7 @@ struct Emitter {
                     "        (alphaFunction == 4 && alpha > reference) || (alphaFunction == 5 && alpha != reference) ||\n"
                     "        (alphaFunction == 6 && alpha >= reference);\n";
             hlsl += "    if (!alphaPass) discard;\n";
+            hlsl += "    [unroll] for (uint target = 0; target < 4; ++target) oC[target] *= exp2(g_colorExponent[target]);\n";
             // EDRAM 2_10_10_10_FLOAT (7e3) targets hold 0..31.875 color and 0..1 alpha.
             hlsl += "    if (g_alphaTest.z > 0.0) oC[0] = float4(clamp(oC[0].xyz, 0.0, g_alphaTest.z), saturate(oC[0].w));\n";
             hlsl += "    PixelOutput output;\n    output.color = oC;\n";

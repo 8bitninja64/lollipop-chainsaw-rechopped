@@ -7,15 +7,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 using Microsoft::WRL::ComPtr;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d\n", __LINE__); return __LINE__; } } while (0)
 int main(int argc, char** argv) {
     const unsigned loopId = argc > 1 ? unsigned(std::atoi(argv[1])) : 31;
     const unsigned count = argc > 2 ? unsigned(std::atoi(argv[2])) : 3;
+    const int colorExponent = argc > 4 ? std::atoi(argv[4]) : 0;
     CHECK(loopId < 32 && count < 16);
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, argc > 3 ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, argc > 3 && std::strcmp(argv[3], "hardware") == 0 ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
                                     D3D11_SDK_VERSION, &device, nullptr, &context)));
     lc::xenos::Program program;
     program.type = lc::xenos::ShaderType::Pixel;
@@ -61,7 +63,12 @@ Out vs(uint id: SV_VertexID) {
     context->VSSetShader(vs.Get(), nullptr, 0); context->PSSetShader(ps.Get(), nullptr, 0);
     float constants[256][4]{};
     for(int i=0;i<4;++i) constants[0][i]=float(i+1);
-    float shared[232]{}; shared[192]=7; // alpha test ALWAYS
+    float shared[236]{}; shared[192]=7; // alpha test ALWAYS
+    shared[232] = float(colorExponent);
+    if (colorExponent) {
+        shared[192] = 2; // EQUAL: alpha test must observe the unbiased shader output.
+        shared[193] = float(count * 4);
+    }
     const uint32_t loop = count | (1u<<16);
     std::memcpy(shared+8+loopId,&loop,sizeof(loop));
     D3D11_BUFFER_DESC bd{};bd.Usage=D3D11_USAGE_IMMUTABLE;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
@@ -77,6 +84,6 @@ Out vs(uint id: SV_VertexID) {
     const float* result=static_cast<const float*>(mapped.pData);
     float rgba[4];for(int i=0;i<4;++i)rgba[i]=result[i];context->Unmap(staging.Get(),0);
     std::printf("Actual output: %g %g %g %g\n",rgba[0],rgba[1],rgba[2],rgba[3]);
-    for(int i=0;i<4;++i) CHECK(rgba[i]==float(count*(i+1)));
+    for(int i=0;i<4;++i) CHECK(rgba[i]==std::ldexp(float(count*(i+1)), colorExponent));
     std::printf("PASS: shared loop %u executed %u times\n",loopId,count);
 }

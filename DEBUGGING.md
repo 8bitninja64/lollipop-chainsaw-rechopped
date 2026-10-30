@@ -13,6 +13,8 @@ the game runs are executed too). Commands (`runtime/kernel/control.h`):
 | `wait <ms>` | Delay the following commands |
 | `shot <file.bmp>`, `burst <n> <dir>` | Screenshots of presented frames (paths may contain spaces) |
 | `traceframe`, `dumpframe` | Log every draw of the next frame; save its resolved textures to `build/resolved` |
+| `capturefx` | Trace one frame and save blended draws, bound textures and shader constants to `build/draw-captures`; readbacks can stall rendering |
+| `resolvebias` | Diagnostic only: toggle floating-point resolve exponent scaling until restart; the correct default is enabled |
 | `peek`, `poke`, `list`, `findf` | Inspect guest memory |
 | `watchw <addr>`, `protect <addr>` | Log the guest code writing an address (debug register / page protection) |
 | `threads` | Every guest thread's recent functions and backtrace |

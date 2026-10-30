@@ -705,8 +705,49 @@ shaders were precompiled into that profile's cache. Live car-explosion and
 bus-backflip replay with this executable remains pending; do not claim those
 events are visually verified from the shader tests alone.
 
+Follow-up: the user replayed both events and confirmed that they now play visibly.
+The black-screen fix is therefore confirmed in these two live gameplay events.
+The user subsequently reported rectangular lighting around bus fire and excessive
+brightness during the backflip and other cinematics. These remain separate open
+rendering issues; visible cinematic progression does not certify their shading.
+
 The prior 10.8-second car-event freeze coincided with 33 shader compilations,
 not a demonstrated engine deadlock. Missing primary-profile cache entries were
 copied into the isolated profile without changing saves. This does not establish
 stutter-free behavior for unseen shaders. The user confirmed the gold coins,
 blood edges and bus-entry issue were fixed before this change.
+
+## Opening-bike brightness investigation (2026-10-31)
+
+Fresh-profile New Game captures in ignored build/astra-audit/bike04 and bike05
+reproduce the first-person bike washout. Radial PS 66997F52BD263637 uses shared
+loop31=5, c255.z=0.2 and c0.x=8: averaging is correct, but it expects the scene
+resolve exponent -3. Color-grade PS B9BFC7F0CF690A8F also multiplies by c0.x=8.
+The runtime bypassed resolve bias for floating-point destinations. Enabling it
+alone caused severe darkness and is NOT a validated fix.
+
+A second independently identified omission is RB_COLOR*_INFO signed exponent
+bits20:25, applied to shader RGBA after alpha testing and before blending.
+Blur targets use +5 while their resolves use -5; ignoring the output scaling
+attenuates each blur copy by 32. Experimental implementation appends a float4
+to SharedConstants and applies the exponent to all four pixel outputs.
+GPU tests verify +5 and -3 scaling, including alpha-test-before-bias ordering,
+on RTX hardware. Scalar-pair and vertex-fetch regressions pass. Live combined
+validation is ongoing in bike06; do not declare visual correctness yet.
+
+Reference semantics were checked in Xenia dxbc_shader_translator_om.cc,
+d3d12_command_processor.cc and shaders/resolve.xesli; no third-party code copied.
+A separate destination-format conversion for normalized texture formats 7/54
+passes WARP/RTX tests but did not alone correct bike brightness.
+
+Validation update: bike07 uses a fresh empty profile with the warmed shadercache
+from bike06 (no save content copied). The New Game first-person bike sequence
+is recorded in shots/burst_00480.bmp through approximately burst_01100.bmp.
+Road, sky, hands and handlebars retain color, replacing the bike04 white washout.
+gameplay-final.bmp verifies the following courtyard at normal visible brightness.
+This validates the paired correction on this opening route, not every cinematic
+or the bus-fire rectangle. The latter remains pending a separate replay.
+Float resolve bias is now enabled by default together with render-target bias.
+Additional WARP tests pass +5/-3 with unbiased alpha-test equality, plus zero
+loop count. The shader cache is HLSL-keyed, so the new uniform/epilogue rebuild
+invalidates affected shader entries; first-use compilation can stall the game.

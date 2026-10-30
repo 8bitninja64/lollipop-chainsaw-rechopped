@@ -54,7 +54,7 @@ Out vs(uint id: SV_VertexID) {
     float constants[256][4]{};
     constants[1][0]=constants[1][1]=constants[1][2]=constants[1][3]=1;
     constants[2][0]=1;constants[2][1]=2;constants[2][2]=3;constants[2][3]=10;
-    float shared[232]{}; shared[192]=7; // alpha test ALWAYS, no color clamp
+    float shared[236]{}; shared[192]=7; // alpha test ALWAYS, no color clamp
     D3D11_BUFFER_DESC bd{};bd.Usage=D3D11_USAGE_IMMUTABLE;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
     ComPtr<ID3D11Buffer> cb, sb;
     D3D11_SUBRESOURCE_DATA initial{constants,0,0};bd.ByteWidth=sizeof(constants);

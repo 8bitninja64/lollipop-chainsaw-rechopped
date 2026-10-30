@@ -35,7 +35,7 @@ int main() {
   CHECK(SUCCEEDED(device->CreateBuffer(&bd,&initial,&input)));
   D3D11_SHADER_RESOURCE_VIEW_DESC sd{};sd.Format=DXGI_FORMAT_R32_TYPELESS;sd.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;sd.BufferEx.NumElements=6;sd.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
   ComPtr<ID3D11ShaderResourceView> srv;CHECK(SUCCEEDED(device->CreateShaderResourceView(input.Get(),&sd,&srv)));
-  bd={};bd.ByteWidth=928;bd.Usage=D3D11_USAGE_IMMUTABLE;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;uint32_t shared[232]{};initial.pSysMem=shared;
+  bd={};bd.ByteWidth=944;bd.Usage=D3D11_USAGE_IMMUTABLE;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;uint32_t shared[236]{};initial.pSysMem=shared;
   ComPtr<ID3D11Buffer> cb;CHECK(SUCCEEDED(device->CreateBuffer(&bd,&initial,&cb)));
   bd={};bd.ByteWidth=64;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_UNORDERED_ACCESS;bd.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;bd.StructureByteStride=8;
   ComPtr<ID3D11Buffer> result,staging;CHECK(SUCCEEDED(device->CreateBuffer(&bd,nullptr,&result)));

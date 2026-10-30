@@ -1,5 +1,6 @@
 #include "shader_compile.h"
 #include "polygon_offset.h"
+#include "resolve_format.h"
 #include "xenos_backend.h"
 #include "gpu/registers.h"
 #include "gpu/d3d11/texture_cache.h"
@@ -58,6 +59,7 @@ struct SharedConstants {
     float alphaTest[4];
     float textureScale[16][2];
     uint32_t draw[4];
+    float colorExponent[4];
 };
 
 // Layout of cbuffer ClipConstants in the translated vertex shaders (user clip planes).
@@ -1725,6 +1727,10 @@ struct XenosBackend::Impl {
             shared.alphaTest[1] = 0.5f;
         }
         const uint32_t colorFormat0 = (reg(reg::RB_COLOR_INFO) >> 16) & 0xF;
+        const uint32_t colorInfoRegisters[] = {reg::RB_COLOR_INFO, reg::RB_COLOR1_INFO,
+                                               reg::RB_COLOR2_INFO, reg::RB_COLOR3_INFO};
+        for (unsigned i = 0; i < 4; ++i)
+            shared.colorExponent[i] = float(int32_t(reg(colorInfoRegisters[i]) << 6) >> 26);
         shared.alphaTest[2] = colorFormat0 == 3 || colorFormat0 == 12 ? 31.875f : 0.0f;
         // Param gen: SQ_PROGRAM_CNTL bit 18, register in SQ_CONTEXT_MISC bits 8-15.
         shared.alphaTest[3] = (reg(reg::SQ_PROGRAM_CNTL) >> 18) & 1
@@ -1942,6 +1948,9 @@ struct XenosBackend::Impl {
                  reg(reg::PA_SU_SC_MODE_CNTL), reg(reg::PA_CL_CLIP_CNTL), vte, scale[0], scale[1], scale[2], offset[0], offset[1], offset[2], scissor.left, scissor.top,
                  scissor.right, scissor.bottom, firstTarget->width, firstTarget->height);
             logf("[draw]   polygon offset front=%08X/%08X back=%08X/%08X", reg(0x2380), reg(0x2381), reg(0x2382), reg(0x2383));
+            const auto* diagnosticConstants = reinterpret_cast<const float*>(lastPixelConstants);
+            logf("[draw]   ps c0 %.9g %.9g %.9g %.9g", diagnosticConstants[0], diagnosticConstants[1],
+                 diagnosticConstants[2], diagnosticConstants[3]);
             logf("[draw]   window offset %08X scissor tl %08X br %08X blend %08X colorcontrol %08X alpharef %08X",
                  reg(reg::PA_SC_WINDOW_OFFSET), scissorTl, scissorBr, reg(reg::RB_BLENDCONTROL0),
                  reg(reg::RB_COLORCONTROL), reg(reg::RB_ALPHA_REF));
@@ -2049,13 +2058,24 @@ struct XenosBackend::Impl {
             return GetEnvironmentVariableA("LOLLIPOP_CAPTURE_DRAW_COUNT", value, sizeof(value))
                        ? uint32_t(strtoul(value, nullptr, 10)) : 0u;
         }();
-        if (captureCount && count == captureCount && traceFrame() && firstTarget->color) {
+        const bool captureFx = frames == liveCaptureFxFrame && (blendControl[0] & 0x1FFF) != 1;
+        if (((captureCount && (count == captureCount || (captureCount == 6 && count == 4)) && traceFrame()) || captureFx) && firstTarget->color) {
             CreateDirectoryA("build/draw-captures", nullptr);
             static uint32_t captureIndex = 0;
             char path[160];
             snprintf(path, sizeof(path), "build/draw-captures/%u_%u_%016llX.bmp",
                      uint32_t(frames), captureIndex++, (unsigned long long)psHash);
             saveTexture(firstTarget->texture, path);
+            auto saveConstants = [&](const char* suffix, const void* data, size_t size) {
+                snprintf(path, sizeof(path), "build/draw-captures/%u_%u_%s.bin", uint32_t(frames), captureIndex - 1, suffix);
+                if (FILE* file = fopen(path, "wb")) {
+                    fwrite(data, 1, size, file);
+                    fclose(file);
+                }
+            };
+            saveConstants("psconst", lastPixelConstants, sizeof(lastPixelConstants));
+            saveConstants("vsconst", lastVertexConstants, sizeof(lastVertexConstants));
+            saveConstants("shared", &shared, sizeof(shared));
             for (UINT slot = 0; slot < pixelViewCount; ++slot) {
                 if (!pixelViews[slot]) continue;
                 D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
@@ -2132,6 +2152,8 @@ struct XenosBackend::Impl {
     }
     uint64_t draws = 0;
     uint64_t frames = 0;
+    uint64_t liveCaptureFxFrame = ~uint64_t(0);
+    bool applyFloatResolveBias = true;
     uint32_t tileDraws[2] = {}, resolves = 0;  // per frame (swap trace)
     const bool flickerLog = traceEnabled("flickerlog") || traceEnabled("blackwatch");
     const bool tracePostFx = traceEnabled("postfx");
@@ -2212,7 +2234,8 @@ struct XenosBackend::Impl {
             source = renderTarget(info & 0xFFF, pitch, (info >> 16) & 1, samples, true);
         }
         const bool depthSource = sourceSelect == 4;
-        const DXGI_FORMAT destFormat = !source ? DXGI_FORMAT_UNKNOWN : depthSource ? DXGI_FORMAT_R32_FLOAT : source->format;
+        const DXGI_FORMAT destFormat = !source ? DXGI_FORMAT_UNKNOWN : depthSource ? DXGI_FORMAT_R32_FLOAT
+            : resolveColorFormat((reg(reg::RB_COPY_DEST_INFO) >> 7) & 0x3F, source->format);
         LC_TRACE("resolve", "[d3d11] resolve src %u verts %.1f,%.1f-%.1f,%.1f wo %08X mode %08X surf %08X dinfo %08X",
                  sourceSelect, minX, minY, maxX, maxY, windowOffset, reg(reg::PA_SU_SC_MODE_CNTL), surfaceInfo,
                  reg(reg::RB_DEPTH_INFO));
@@ -2220,8 +2243,8 @@ struct XenosBackend::Impl {
                  sourceSelect, rect.left, rect.top, rect.right, rect.bottom, reg(reg::RB_COPY_DEST_BASE),
                  reg(reg::RB_COPY_DEST_PITCH), reg(reg::RB_COPY_DEST_INFO), command, clearColor, clearDepth);
         if (traceFrame())
-            logf("[draw] resolve src %u rect %ld,%ld-%ld,%ld -> %08X cmd %u clear %d%d", sourceSelect, rect.left, rect.top,
-                 rect.right, rect.bottom, reg(reg::RB_COPY_DEST_BASE), command, clearColor, clearDepth);
+            logf("[draw] resolve src %u rect %ld,%ld-%ld,%ld -> %08X cmd %u clear %d%d info %08X", sourceSelect, rect.left, rect.top,
+                 rect.right, rect.bottom, reg(reg::RB_COPY_DEST_BASE), command, clearColor, clearDepth, reg(reg::RB_COPY_DEST_INFO));
 
         if (source && command != 3 && rect.right > rect.left && rect.bottom > rect.top) {
             rect.right = (std::min)(LONG(source->width) / step, rect.right);
@@ -2273,14 +2296,13 @@ struct XenosBackend::Impl {
                 const bool swap = !depthSource && ((reg(reg::RB_COPY_DEST_INFO) >> 24) & 1);
                 const bool float24 = depthSource && ((reg(reg::RB_DEPTH_INFO) >> 16) & 1);
                 // Exponent bias: a signed 6-bit power of two applied to the copied color.
-                // Applied to fixed-point destinations only: float formats keep their values
-                // (LOLLIPOP_TRACE=biasall applies it to every format, for comparison).
+                // The adjustment also applies to floating-point color destinations.
+                // The diagnostic resolvebias command toggles the old behavior for A/B tests.
                 const int32_t bias = int32_t(reg(reg::RB_COPY_DEST_INFO) << 10) >> 26;
                 const uint32_t destFormatCode = (reg(reg::RB_COPY_DEST_INFO) >> 7) & 0x3F;
-                static const bool biasAll = traceEnabled("biasall");
                 const bool floatDest = destFormatCode == 30 || destFormatCode == 31 || destFormatCode == 32 ||
                                        destFormatCode == 36 || destFormatCode == 37 || destFormatCode == 38;
-                const float scale = depthSource || (floatDest && !biasAll) ? 1.0f : std::ldexp(1.0f, bias);
+                const float scale = depthSource || (floatDest && !applyFloatResolveBias) ? 1.0f : std::ldexp(1.0f, bias);
                 int32_t scaleBits;
                 std::memcpy(&scaleBits, &scale, 4);
                 const int32_t constants[8] = {int32_t(scaled(rect.left * step)), int32_t(scaled(rect.top * step)),
@@ -2602,6 +2624,11 @@ struct XenosBackend::Impl {
         updateHotPages();
         postEffects.endFrame();
         if (control::takeFlag("traceframe")) liveTraceFrame = frames;
+        if (control::takeFlag("resolvebias")) {
+            applyFloatResolveBias = !applyFloatResolveBias;
+            logf("[resolve] float destination exponent bias %s", applyFloatResolveBias ? "enabled" : "disabled (legacy diagnostic)");
+        }
+        if (control::takeFlag("capturefx")) liveCaptureFxFrame = liveTraceFrame = frames;
         if (control::takeFlag("dumpframe")) liveDumpFrame = frames;
         textures.beginFrame();
     }
