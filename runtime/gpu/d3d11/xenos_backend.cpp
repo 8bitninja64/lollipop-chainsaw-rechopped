@@ -694,6 +694,11 @@ struct XenosBackend::Impl {
 
     RenderTarget* renderTarget(uint32_t base, uint32_t pitch, uint32_t format, uint32_t samples, bool isDepth) {
         if (!pitch) return nullptr;
+        // Formats that share their EDRAM layout share the host target: 2_10_10_10_FLOAT_AS_16_16_16_16
+        // (12) is 2_10_10_10_FLOAT (3), 2_10_10_10_AS_10_10_10_10 (10) is 2_10_10_10 (2). UE3 draws
+        // one scene through both.
+        if (!isDepth && format == 12) format = 3;
+        if (!isDepth && format == 10) format = 2;
         auto& target = renderTargets[{base, pitch, format, samples, isDepth}];
         if (target.texture) return &target;
         // EDRAM is 2048 tiles of 80x16 samples. Size every target of a given pitch
