@@ -77,9 +77,14 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 settings menu and pauses the game; **Alt+Enter** / **F11** toggles borderless fullscreen. Keyboard and
 mouse act as controller 1. Saves and the compiled game module live in `%APPDATA%\LollipopChainsawRecomp`.
 
-### Trainer
+PC frame-rate modes now replace the game's internal 58 FPS limiter with native display pacing.
+The original 30 FPS mode keeps the original engine limiter. A short local street-combat test
+held 60 FPS; the 120 FPS setting averaged 106 FPS on an RTX 3070 Laptop GPU, so higher settings
+are not a guarantee of a locked rate. See [DEBUGGING.md](DEBUGGING.md) for timings and test limits.
 
-Open **F1 / Esc / Back + Start → Trainer** for unlimited health (continuous refill while alive),
+### Cheats
+
+Open **F1 / Esc / Back + Start → Cheats** for unlimited health (continuous refill while alive),
 an always-full special meter, individual health/special refills, and **Disable all cheats**.
 Switches start off on every launch and are not saved to the INI. Refills apply when gameplay
 resumes. Scripted deaths are not bypassed; the special-meter option does not unlock abilities

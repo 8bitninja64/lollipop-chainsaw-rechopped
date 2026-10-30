@@ -278,9 +278,80 @@ specific supported experiment, not as a tool-count exercise.
 
 ## Lessons
 
+### Frame pacing and higher-rate measurements (2026-10-30)
+
+The Cheats label replaces Trainer in the F1 menu. The frame-rate fix is independent
+of cheats: `runtime/host/frame_pacing.cpp` overrides `0x8253A7C0`, the engine's
+GetMaxTickRate virtual at vtable +0x12C. Live `GEngine` at `0x8335340C` points to
+ASH_GameEngine; its reflected Engine.MaxSmoothedFrameRate at +0x4B8 is **58.0**.
+Its vtable entry points to `0x8253A7C0`, which returns that float when its existing
+global gate is enabled. `0x829BB458` calls it, computes `1/rate - elapsed`, sleeps,
+then measures real elapsed time for the game delta. Both 60 and 120 in the host
+menu therefore previously measured about 58 FPS.
+
+For PC modes (configured limit other than 30), the override calls the original
+and replaces a positive result with its existing uncapped result, zero. VSync /
+`limitFrameRate()` provide the host cap. No timebase, delta-time, physics step,
+Kismet, or ability state is rewritten. The 30 FPS option retains the original
+return. `config/overrides.txt` adds this binding: rebuild the **game DLL as well
+as the executable**. Existing translations can regenerate `ppc_module.cpp` through
+`tools/recompile.py::write_module_support`; no translated function body changed.
+A regular full `tools/recompile.py` also generates the binding.
+
+An independently confirmed profiling defect was fixed in `traceEnabled`: substring
+matching enabled `cp` when only `cpstats` was requested. This emitted 50,838 packet
+log lines in a 20-second window; the CP sampler attributed 80.5% to `logf`. The
+46.41 FPS run in `perf60-valid` is **not** a normal-performance baseline. Whole-token
+matching in `runtime/kernel/trace_filter.h` fixes the overlap while keeping the
+per-thread category cache. `tests/trace_filter.cpp` checks cp/cpstats, pred/predstats,
+separators and `all`; build with clang-cl C++20 and `/I runtime`.
+
+`LOLLIPOP_TRACE=frametime` reports intervals between completed **new game frames**;
+overlay re-presents are excluded. The first frame after a pause includes the pause,
+so benchmark only marked gameplay windows. `tools/frame_times.py` discards just the
+first interval crossing its start marker, keeps all slow frames, and reports the
+reciprocal mean of the slowest 1% as the 1% low. Defaults select `[control] profile`
+through the next `[control] trainer status`. Its marker/percentile calculation was
+checked against a 100-frame, 10 ms synthetic fixture.
+
+Reproduction: `tests/control/performance_street.txt` uses normal menu/gate input
+from the existing Stage 00 Continue checkpoint. It enables health refill to keep
+the idle player alive; this is a performance route, not a progression-completion
+test. Verify the actual combat scene visually. Set `LOLLIPOP_FRAME_RATE` to 60 or
+120. For diagnosis add `hostprof,hosttime,cpstats,framegap` to the trace and
+`LOLLIPOP_PROF=0,15`; omit these extra categories for normal frame-time validation.
+
+Local evidence (Windows, i7-10750H, RTX 3070 Laptop GPU, reported 240 Hz display,
+VSync on, internal scale 1, 960x540 window; audio disabled for these initial runs):
+
+| Run/window | Frames / seconds | Average FPS | 1% low | p99 ms | Maximum ms |
+| --- | --- | --- | --- | --- | --- |
+| `perf60-clean`, before pacing fix, 60 target | 1159 / 19.983 | 58.00 | 47.91 | 19.939 | 24.024 |
+| same process, 120 target, `wait 20002` | 1159 / 19.990 | 57.98 | 43.99 | 21.862 | 24.267 |
+| `perf120-pacing`, after fix, 120 target | 2124 / 20.000 | 106.20 | 58.03 | 15.258 | 30.725 |
+| same process, 60 target, `wait 20003` | 1200 / 20.000 | 60.00 | 58.66 | 16.931 | 17.267 |
+
+Artifacts live under ignored `build/astra-audit/`; `perf120-pacing/manifest.json`
+records executable/module hashes and settings. Commands for the additional windows:
+`python tools/frame_times.py <trace.log> --after "[control] wait 20002"` (or 20003).
+The profile windows include sampling overhead; same-process follow-up windows do not
+sample, but still include hosttime/frametime logging. This establishes removal of the
+58 FPS limit and short-scene 60 FPS pacing, not a campaign-wide lock or certification
+of physics, cutscene synchronization and all FX at 120 FPS. Higher-rate follow-up:
+profile non-logging CPU work (index conversion and draw setup are visible costs),
+and compare longer normal-audio scenes before raising the recommended cap.
+
+Normal-audio confirmation: `build/astra-audit/perf60-audio/trace.log`, same route,
+60 target, VSync on, only `frametime` tracing (no CPU sampler/hosttime). The 20-second
+combat window measured 1199 intervals / 19.983 s, **60.00 FPS**, 1% low **56.83 FPS**,
+p99 **17.099 ms**, maximum **18.609 ms**, no interval over 33.33 ms. Gameplay and the
+visible FPS counter were inspected during the window. Local manual settings are now
+60 FPS with the counter enabled; manual play is relaunched without automation or
+diagnostic tracing. These measurements still do not establish a campaign-wide lock.
+
 ### Trainer validation (2026-10-30)
 
-The native settings overlay (Esc or Back+Start) has a Trainer page. Health and special
+The native settings overlay (F1, Esc or Back+Start) has a Cheats page. Health and special
 refills are independent implementations inspired by the feature list in
 [t3fury's original Xbox 360 trainer post](https://www.xpgamesaves.com/threads/lollipop-chainsaw-5-trainer.122632/).
 No third-party trainer code, executable, or memory patch was reused. Medals, tickets,

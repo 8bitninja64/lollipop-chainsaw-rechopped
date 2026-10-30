@@ -80,6 +80,7 @@ add_library(LollipopRuntime OBJECT
     runtime/host/gamepad.cpp
     runtime/host/overlay.cpp
     runtime/host/trainer.cpp
+    runtime/host/frame_pacing.cpp
     runtime/host/update_check.cpp
     runtime/kernel/kernel_data.cpp
     runtime/kernel/format.cpp

@@ -700,6 +700,13 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
         logf("[present] %.2f ms", std::chrono::duration<double, std::milli>(now - last).count());
         last = now;
     }
+    // Benchmark completed game frames, excluding menu/idle re-presents.
+    if (!repeat && traceEnabled("frametime")) {
+        static auto lastGameFrame = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        logf("[frametime] %.3f ms", std::chrono::duration<double, std::milli>(now - lastGameFrame).count());
+        lastGameFrame = now;
+    }
 }
 
 void D3D11Renderer::captureIfRequested() {

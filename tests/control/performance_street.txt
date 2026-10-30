@@ -1,0 +1,34 @@
+# Local Stage 00 checkpoint benchmark. Requires the same Continue checkpoint as street_gate.txt.
+# Use LOLLIPOP_FRAME_RATE=60 or 120 and LOLLIPOP_TRACE=frametime,hostprof,hosttime,cpstats.
+# Health refill keeps an idle player alive during sampling; do not use this as a progression pass.
+# Verify screenshots: a menu/loading screen is not a valid combat benchmark.
+wait 20000
+press start 300
+wait 20000
+press a 150
+wait 7000
+press a 150
+wait 33000
+press start 150
+wait 500
+press a 150
+wait 12000
+trainer health 1
+stick 0 1
+wait 3000
+release
+wait 500
+press y
+wait 2500
+stick 0 -1
+wait 6000
+release
+wait 1500
+press x
+wait 16000
+wait 5000
+profile
+wait 20000
+trainer status
+press start 150
+wait 1000

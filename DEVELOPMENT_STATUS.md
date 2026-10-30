@@ -10,6 +10,22 @@ campaign completion remain unverified.
 
 ## Current user priorities
 
+Latest follow-up: rename Trainer to **Cheats**, then optimize higher frame rates.
+The menu label is renamed. A measured engine cap blocked all PC settings at ~58 FPS:
+ASH_GameEngine GetMaxTickRate (`0x8253A7C0`, vtable +0x12C) returns reflected
+MaxSmoothedFrameRate=58. The new host override leaves original 30 FPS mode intact
+and lets native display pacing control PC modes without rewriting game delta time.
+Both runtime and module bindings rebuilt. Local street combat improved from 57.98
+to 106.20 FPS with the 120 target; a follow-up 60 target measured 60.00 FPS / p99
+16.931 ms over 20 seconds. These are short-scene results, not full-campaign guarantees.
+See DEBUGGING.md for artifacts, hardware, overhead and reproduction. Also fixed
+trace category substring matching: requesting cpstats had accidentally enabled cp
+and flooded the log, invalidating the initial profiling baseline.
+Normal-audio follow-up with only frame-time tracing also measured 60.00 FPS, p99
+17.099 ms and worst frame 18.609 ms over 20 seconds (`perf60-audio`). The local manual
+configuration is set to 60 with the FPS counter visible. Further optimization toward
+a locked 120 remains open; don't describe the measured 106 FPS average as locked 120.
+
 Latest request: add trainer-style cheats. Implemented Esc / Back+Start → Trainer:
 continuous health refill, full special charge, individual refills, disable-all, and
 live resource readout. All switches default off and remain session-only. Native

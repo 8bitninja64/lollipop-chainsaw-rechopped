@@ -65,7 +65,7 @@ ULONGLONG g_padCaptureSince = 0;
 std::atomic<bool> g_popupOpen{false};
 
 enum Section { kDisplay, kGraphics, kAudio, kControls, kTrainer, kUpdate, kAbout, kSectionCount };
-const char* kSectionNames[kSectionCount] = {"Display", "Graphics", "Audio", "Controls", "Trainer", "Update", "About"};
+const char* kSectionNames[kSectionCount] = {"Display", "Graphics", "Audio", "Controls", "Cheats", "Update", "About"};
 int g_section = 0;
 // Two panes: choosing a section moves the highlight into its options; B
 // (Backspace) moves it back to the list. Only Esc or Back+Start close the menu.
