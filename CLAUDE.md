@@ -276,10 +276,13 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   comes from the stride-0 vertex float4; color formats 12/10 share the host target of 3/2
   (characters were missing from the scene); constant relative flags by Xenia's rule.
   Stage 00 now looks right (daylight courtyard, lit characters, HUD, sparks).
-- Known visual problems: tree leaves draw as purple/blue cards; a thin dark band at the
-  horizon (already in the scene buffer, not depth clipping); sky/LUT exposure not compared
-  with real hardware. EDRAM is still one host texture per (base, pitch, format, samples) with
-  the aliases above; more aliasing patterns may appear in other stages.
+- Translator fixes from comparing with Xenia's shader_translator/ucode (worth repeating for
+  any new shader bug): two-operand scalar ops read b from src3's Z slot when the vector op has
+  three operands; MULsc/ADDsc/SUBsc negate (and abs) their temp too; maxas returns max(a, b);
+  constant relative flags by earlier operands' select bits. These fixed the tree foliage and
+  the height fog (fog starts at 1500 units; distant geometry was black, now hazes teal).
+- Known visual problems: some distant objects still render black in places; the exposure
+  and fog strength were not compared with real hardware.
 - Frame rate: ~58-60 fps in stage 00 with frame_rate_limit 60 or 0 (the title seems to cap
   itself at 60). Release flow verified 2026-10-30: package.ps1 -Zip, clean unzip in a path
   with spaces, brackets and non-ASCII, first start compiled the module from the ISO (~7 min).
