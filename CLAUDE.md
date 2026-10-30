@@ -270,10 +270,20 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   base; volume (3D LUT) resolves from per-slice resolves; resolve exponent bias on fixed-point
   destinations only; k_24_8_FLOAT fetches of float depth; 7e3 target clamp; exp_adjust;
   getTextureWeights; 64 loop constants.
-- Known visual problems: Juliet's skin bluish, tree foliage shattered, a black band near the
-  horizon, a thin red line on the top/left edges, washed-out colors (bloom/DOF chain: the DOF
-  buffer 0x0BFD0000 has alpha 0). EDRAM is still one host texture per (base, pitch, format,
-  samples): other aliasing patterns will show up.
+- Renderer fixes after first gameplay (git log): resolves from 4x surfaces read the aliased 1x
+  target; alpha to coverage as an alpha >= 0.5 test (foliage); gamma texture components are
+  linearized (sign 3) and signed ones reinterpreted (sign 1, 8_8 normal maps); XDK clear color
+  comes from the stride-0 vertex float4; color formats 12/10 share the host target of 3/2
+  (characters were missing from the scene); constant relative flags by Xenia's rule.
+  Stage 00 now looks right (daylight courtyard, lit characters, HUD, sparks).
+- Known visual problems: tree leaves draw as purple/blue cards; a thin dark band at the
+  horizon (already in the scene buffer, not depth clipping); sky/LUT exposure not compared
+  with real hardware. EDRAM is still one host texture per (base, pitch, format, samples) with
+  the aliases above; more aliasing patterns may appear in other stages.
+- Frame rate: ~58-60 fps in stage 00 with frame_rate_limit 60 or 0 (the title seems to cap
+  itself at 60). Release flow verified 2026-10-30: package.ps1 -Zip, clean unzip in a path
+  with spaces, brackets and non-ASCII, first start compiled the module from the ISO (~7 min).
+- Screenshots (control 'shot') skip frames while the F1/Esc menu is open (by design).
 - Debug aids added: LOLLIPOP_TRACE=watch,watchregs; failure register/memory dumps; control
   commands during boot; protect <addr> and LOLLIPOP_PROTECT_ON_FREE; membt; d3ddebug messages
   (needs the Graphics Tools feature); FP16 dumps in dumpframe; LOLLIPOP_TRACE_PS=<hash>;
