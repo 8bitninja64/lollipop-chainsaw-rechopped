@@ -4,7 +4,10 @@ param(
     [string]$OutputDir = "build/street-audit",
     [string]$Exe = "build/windows-clang/LollipopChainsaw.exe",
     [string]$Iso = "Lollipop Chainsaw (USA, Europe) (En,Fr,De,Es,It,Pt,Ru).iso",
-    [switch]$Results
+    [switch]$Results,
+    [string]$Trace = 'file',
+    [string]$ControlRoute = 'tests/control/street_blocker.txt',
+    [switch]$KeepRunning
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -18,12 +21,13 @@ try {
     $isoPath = (Resolve-Path -LiteralPath $Iso).Path
     New-Item -ItemType Directory -Path "$OutputDir/shots", "$OutputDir/street" -Force | Out-Null
     $capture = (Resolve-Path -LiteralPath $OutputDir).Path.Replace('\', '/')
-    $route = (Get-Content -LiteralPath tests/control/street_blocker.txt -Raw) -replace '(?m)^quit\s*$', ''
+    $route = (Get-Content -LiteralPath $ControlRoute -Raw) -replace '(?m)^quit\s*$', ''
     $route = $route.Replace('shots/', "$capture/shots/")
     $route += "`nthreads`nscriptlog 3000`nwait 1000`n"
     $route += "dump 82EC0000 5B0000 $capture/street/data.bin`n"
     $route += "dump 10000000 10000000 $capture/street/heap1.bin`n"
-    $route += "dump 40000000 5000000 $capture/street/heap4.bin`nquit`n"
+    $route += "dump 40000000 5000000 $capture/street/heap4.bin`n"
+    if (!$KeepRunning) { $route += "quit`n" }
     [IO.File]::WriteAllText("$capture/control.txt", $route)
     $manifest = [ordered]@{
         commit = (git rev-parse HEAD)
@@ -31,6 +35,10 @@ try {
         executable_sha256 = (Get-FileHash -LiteralPath $exePath).Hash
         module_sha256 = (Get-FileHash -LiteralPath (Join-Path (Split-Path $exePath) 'lollipop_game.dll')).Hash
         results = $Results.IsPresent
+        trace = $Trace
+        primitive_trace = $env:LOLLIPOP_PRIMITIVE_TRACE
+        control_route = $ControlRoute
+        keep_running = $KeepRunning.IsPresent
         note = 'Sequential dumps are not an atomic snapshot. Inspect screenshots before comparing runs.'
     }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath "$capture/manifest.json"
@@ -38,7 +46,7 @@ try {
     $env:LOLLIPOP_DISC = $isoPath
     $env:LOLLIPOP_SCRIPT_FILTER = '.Activated,.Deactivated'
     $env:LOLLIPOP_SCRIPT_RESULTS = if ($Results) { '1' } else { $null }
-    $env:LOLLIPOP_TRACE = 'file'
+    $env:LOLLIPOP_TRACE = $Trace
     $process = Start-Process -FilePath $exePath -WorkingDirectory $root -WindowStyle Hidden `
         -RedirectStandardOutput "$capture/stdout.log" -RedirectStandardError "$capture/trace.log" -PassThru
     Write-Output "Capturing PID $($process.Id) to $capture"

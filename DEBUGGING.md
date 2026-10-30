@@ -94,6 +94,26 @@ original instruction as a comment before each translated line. Ghidra lives in `
 
 ## GPU debugging
 
+`LOLLIPOP_PRIMITIVE_TRACE=1` enables sampled skeletal-component diagnostics in
+`sub_827E0B08`: entry flag, relevance bits and the conditional LastRenderTime write
+path. These hooks observe registers without changing them. A `visible` log marks
+arrival at the write decision, not proof that a rasterized pixel reached the screen.
+`LOLLIPOP_TRACE=zpd` logs the first 32 sample-count events and periodic aggregate
+counts, including the pre-write sentinel words. CPU sentinels are big-endian;
+GPU result counts are little-endian. Do not byte-swap a sentinel twice.
+
+Byte-order regression (no game assets required):
+
+```powershell
+. ./tools/vsenv.ps1
+clang-cl /nologo /std:c++20 /EHsc tests/gpu_query_counts.cpp /Febuild/gpu_query_counts.exe /Fobuild/gpu_query_counts.obj
+./build/gpu_query_counts.exe
+```
+
+The audit runner accepts `-Trace 'file,zpd'`, an alternate `-ControlRoute`, and
+`-KeepRunning`. The last option omits quit so `tools/drive.py` can append normal
+inputs after the route and end snapshot. Explicitly append `quit` when done.
+
 - `traceframe` prints each draw: shaders, render targets, EDRAM bases, viewport, fetch constants,
   textures (format, size, swizzle, sign), and resolves.
 - `dumpframe` writes resolved surfaces (FP16/R32 as extra images) to `build/resolved`.

@@ -7,6 +7,7 @@
 #include "host/overlay.h"
 #include "gpu/d3d11/renderer.h"
 #include "gpu/d3d11/xenos_backend.h"
+#include "gpu/query_counts.h"
 #include <map>
 #include <unordered_map>
 #include "guest/host.h"
@@ -469,19 +470,26 @@ void executeType3(Reader& reader, uint32_t header, int depth) {
         reader.skip(count - 1);
         // RB_SAMPLE_COUNT_ADDR points at {Total, ZFail, ZPass, StencilFail} x {A, B}, little-endian
         // u32s. D3D writes 0xFFFFFEED into ZPass (older versions ZFail) at query end and waits
-        // until the GPU replaces it. Without rasterizer counts report a fixed number of passed
+        // until the GPU replaces it. The sentinel is CPU big-endian (stw), unlike
+        // the little-endian GPU counts. load32 already converts CPU byte order.
+        // Without rasterizer counts report a fixed number of passed
         // samples so every query completes and objects count as visible (Xenia's approach).
         const uint32_t counts = Memory::fromPhysical(gs.registers[0x2325] & ~3u);
-        constexpr uint32_t kFinished = 0xEDFEFFFF;  // 0xFFFFFEED as the guest stored it (LE)
-        const bool end = (load32(counts + 16) == kFinished && load32(counts + 20) == kFinished) ||
-                         (load32(counts + 8) == kFinished && load32(counts + 12) == kFinished);
-        for (int i = 0; i < 8; ++i) store32(counts + i * 4, 0);
-        if (end) {
-            constexpr uint32_t kPassed = 0xE8030000;  // 1000, little-endian
-            store32(counts + 0, kPassed);
-            store32(counts + 16, kPassed);
+        std::array<uint32_t, 4> before{};
+        if (traceEnabled("zpd"))
+            for (unsigned i = 0; i < 4; ++i) before[i] = load32(counts + 8 + i * 4);
+        const bool end = lc::gpu::completeSampleCountEvent(
+            [&](uint32_t offset) { return load32(counts + offset); },
+            [&](uint32_t offset, uint32_t value) { store32(counts + offset, value); });
+        if (traceEnabled("zpd")) {
+            static uint64_t writes = 0, ends = 0;
+            ++writes;
+            ends += end;
+            if (writes <= 32 || (writes & 16383) == 0)
+                logf("[zpd] writes=%llu ends=%llu target=%08X before=%08X/%08X/%08X/%08X end=%u",
+                     (unsigned long long)writes, (unsigned long long)ends, counts,
+                     before[0], before[1], before[2], before[3], end);
         }
-        LC_TRACE("zpd", "[cp] EVENT_WRITE_ZPD %08X counts %08X (2324 %08X 2325 %08X)%s", initiator, counts, uint32_t(gs.registers[0x2324]), uint32_t(gs.registers[0x2325]), end ? " (end)" : "");
         break;
     }
     case 0x3D: {  // MEM_WRITE

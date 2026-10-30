@@ -3,7 +3,10 @@
 **Follow-up investigation:** [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) records new
 local runs and reflected state. In those reproductions the camera distance is nonzero,
 Juliet's mesh is not script-hidden, and the missing street level has no pending load request.
-The earlier camera/audio explanations below remain historical hypotheses, not established causes.
+The native visibility follow-up identified and fixed the GPU occlusion-query completion
+sentinel byte order; Juliet and surrounding geometry render again. See the status file
+for reproduction evidence and current progression validation. The earlier camera/audio
+explanations below remain historical hypotheses, not established causes.
 
 Prepared 2026-10-30 for independent technical review. Read with [ARCHITECTURE.md](ARCHITECTURE.md),
 [DEBUGGING.md](DEBUGGING.md) and the detailed working notes in [CLAUDE.md](CLAUDE.md).

@@ -24,3 +24,19 @@ restvmx_64_address = 0x82BD676C
 # C runtime setjmp/longjmp, translated to host setjmp/longjmp at call sites.
 setjmp_address = 0x82BD89D0
 longjmp_address = 0x82BD8590
+
+# Read-only native primitive diagnostics; runtime logging is opt-in.
+[[midasm_hook]]
+name = "TracePrimitiveEntry"
+address = 0x827E0B08
+registers = ["r6", "r8"]
+
+[[midasm_hook]]
+name = "TracePrimitiveRelevance"
+address = 0x827E0EFC
+registers = ["r22", "r15"]
+
+[[midasm_hook]]
+name = "TracePrimitiveVisible"
+address = 0x827E1AF8
+registers = ["r25", "r1"]

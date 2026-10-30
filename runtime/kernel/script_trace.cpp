@@ -168,6 +168,42 @@ void logNext(int count) {
 
 using namespace lc;
 
+namespace {
+const bool tracePrimitives = [] {
+    const char* value = getenv("LOLLIPOP_PRIMITIVE_TRACE");
+    return value && strcmp(value, "1") == 0;
+}();
+
+// Scene-info +8 is the component. Sample each skeletal component once per second
+// at each point, retaining a rendered mesh as a control for the player's mesh.
+void primitiveTrace(const char* stage, uint32_t scene, uint32_t value) {
+    if (!scene) return;
+    const uint32_t component = load32(scene + 8);
+    if (!component || script::objectName(load32(component + 0x34)) != "SkeletalMeshComponent") return;
+    thread_local std::unordered_map<std::string, uint64_t> last;
+    const auto key = std::string(stage) + std::to_string(component);
+    const uint64_t now = script::traceTime();
+    if (last[key] && now - last[key] < 1000) return;
+    last[key] = now;
+    logf("[primitive] %s ms=%llu scene=%08X component=%08X owner=%s mesh=%s value=%08X submit=%.4f render=%.4f",
+         stage, (unsigned long long)now, scene, component,
+         script::objectName(load32(component + 0x28)).c_str(), script::objectName(component).c_str(),
+         value, script::loadFloat(component + 0x1CC), script::loadFloat(component + 0x1D0));
+}
+void TracePrimitiveEntry(PPCRegister& primitive, PPCRegister& flag) {
+    if (tracePrimitives) primitiveTrace("entry", load32(primitive.u32), flag.u32);
+}
+void TracePrimitiveRelevance(PPCRegister& primitive, PPCRegister& relevance) {
+    if (tracePrimitives) primitiveTrace("relevance", load32(primitive.u32), load32(relevance.u32));
+}
+void TracePrimitiveVisible(PPCRegister& scene, PPCRegister& stack) {
+    if (tracePrimitives) primitiveTrace("visible", scene.u32, load32(stack.u32 + 380));
+}
+LC_MIDASM_HOOK2(TracePrimitiveEntry);
+LC_MIDASM_HOOK2(TracePrimitiveRelevance);
+LC_MIDASM_HOOK2(TracePrimitiveVisible);
+} // namespace
+
 // UObject::CallFunction(FFrame& stack, void* result, UFunction* function)
 LC_OVERRIDE(8227D538) {
     const uint32_t object = ctx.r3.u32, function = ctx.r6.u32, result = ctx.r5.u32;

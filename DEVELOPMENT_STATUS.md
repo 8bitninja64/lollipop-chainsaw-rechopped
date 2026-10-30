@@ -1,8 +1,49 @@
 # Stage 00 investigation and development status
 
 Updated 2026-10-30. Baseline: `dc9aac8246e50172cd5817836d294a2f954333d3`.
-Working branch: `codex/astra-transition-audit`. Milestone 1 remains open: the street
-progression failure is reproduced, but no gameplay fix is verified yet.
+Working branch: `codex/astra-transition-audit`. The GPU query byte-order defect is
+fixed and Juliet's visibility is restored in a fresh run. Normal street progression
+and full Stage 00 completion are still under validation.
+
+## Confirmed primitive visibility defect (2026-10-30 follow-up)
+
+`runtime/gpu/null_gpu.cpp::executeType3`, EVENT_WRITE_ZPD (0x5B), compared
+big-endian-decoded `load32` results with the little-endian host representation of
+the D3D completion sentinel. This was an actual byte-order error, not a camera or
+UnrealScript workaround.
+
+The game writes `0xFFFFFEED` with PPC `stw` at `0x829EF180` and checks it with
+ordinary `lwz` at `0x829EF378`. Its alternate command-buffer path writes the same
+sentinel using MEM_WRITE with 8in32 byte swapping. GPU count results themselves
+are little-endian, and GetData at `sub_829EF248` converts those counts separately.
+The old runtime incorrectly compared `load32` against `0xEDFEFFFF`, then zeroed
+the query record. Thus completion appeared successful with zero passed samples.
+
+Evidence:
+
+- Before correction (`trace5`), Juliet reached `sub_827E0B08` with r8=0 and her
+  LastRenderTime remained -1000. The final native write at `0x827E1B14` was skipped.
+- With the correction (`trace6`), live ZPD records show `FFFFFEED/FFFFFEED` at
+  offsets 16/20, alternating zero begin records with recognized end records.
+- Juliet passes sphere culling, occlusion returns 0 (not occluded), and reaches
+  the relevance function with r8=1. Her captured LastRenderTime=133.41856 closely
+  tracks LastSubmitTime=133.44353. `trace6/shots/street_j16.bmp` visibly shows her
+  full mesh and chainsaw and restored surrounding geometry.
+- The byte-level regression in `tests/gpu_query_counts.cpp` passes with the fix
+  and fails at line 28 when the old swapped sentinel is substituted. It checks
+  begin/end records, little-endian returned counts, incomplete sentinel pairs,
+  stale records and legacy ZFail sentinel locations.
+
+The query protocol is isolated in `runtime/gpu/query_counts.h`. It preserves the
+existing 1000-sample conservative fallback; it does not implement actual hardware
+occlusion counts. No actor visibility, level streaming, Kismet or game-state field
+was overridden. True rasterizer query feedback remains a renderer improvement.
+Xenia's [EVENT_WRITE_ZPD implementation](https://github.com/xenia-project/xenia/blob/master/src/xenia/gpu/command_processor.cc)
+corroborates the distinction: its swapped sentinel comparison uses raw host struct
+loads, unlike this runtime's big-endian `load32`. No third-party code was copied.
+
+The older investigation below records the evidence that led to this fix; its
+"next investigation" recommendations are historical, not unresolved camera diagnoses.
 
 ## Independent findings
 
