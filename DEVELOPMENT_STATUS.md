@@ -1,5 +1,47 @@
 # Stage 00 investigation and development status
 
+## 2026-10-30: black event flashes / black metallic pickups
+
+Two renderer defects repaired on the audit branch; the exact reported bus/car
+flash and rescue-reward coin scene still require visual confirmation.
+
+- `TextureCache::view` rejected every cube fetch (dimension 3). A live gate-frame
+  trace in `build/astra-audit/events01/trace.log` has 39 unsupported bindings,
+  including BC1 reflection cubes at 02E7A000 (64x64) and 02E6E000 (128x128).
+  Cube textures now upload six independently untiled/endian-converted faces,
+  distinguish cube/2D cache entries, and include all faces in memory validation.
+  `withMips` generates each face's chain through the existing format conversion
+  path, preserving the signed-filtering fix, then assembles a cube SRV.
+  Face stride uses tile padding and 4 KB alignment, checked against Xenia's
+  texture layout documentation (BSD; no third-party implementation copied):
+  https://github.com/xenia-project/xenia/blob/master/src/xenia/gpu/texture_util.cc
+- `XenosBackend::Impl::shader` previously returned null while the worker compiled,
+  silently dropping the draw. It now waits on the entry's completion atomic;
+  the worker publishes completion and notifies waiters. This prevents compilation
+  latency from omitting geometry or fullscreen passes. Cold first use may hitch;
+  failed shader compilation remains an error, not a fabricated replacement.
+- `tests/texture_cube.cpp` exercises the actual production texture cache and mip
+  path using synthetic BC1 data: six face colors, every texel at all seven mips,
+  and a 2D view of the same guest address to check cache-key separation. Tiled
+  and linear tests passed on WARP and the NVIDIA hardware adapter.
+- Visible local run `build/astra-audit/events02/` reached the gate and street combat
+  normally. Its captured frames report zero unsupported textures / compile errors;
+  441 first-use shader waits were observed by the first combat capture. Health
+  refill was enabled during combat diagnostics, so this is not a campaign pass.
+  `events02/current.png` is still the opening cutscene; `gate.png`, `street.png`
+  and `combat*.png` are the subsequent actual gameplay observations.
+
+Do not claim the exact rescue coins or car/bus flashes are verified fixed from
+these tests. Missing reflections plausibly explain black metal, but identify the
+coin draw if it persists. For event flashes, capture consecutive frames around
+that event and inspect resolves/targets if they remain after shader readiness.
+The older manual run has a separate FXC failure for PS FE51D02B4F505B7C (X8000,
+negate modifier on opcode 112 operand 4). It has not appeared in this reproduction;
+its microcode/HLSL still needs capture before choosing a compiler workaround.
+Guest packed mip tails remain unimplemented; this change retains host-generated
+mips and does not claim exact guest mip-chain reproduction.
+
+
 Updated 2026-10-30. Baseline: `dc9aac8246e50172cd5817836d294a2f954333d3`.
 Working branch: `codex/astra-transition-audit`. The GPU query byte-order defect is
 fixed and Juliet's visibility is restored. Normal gate-to-street progression passed

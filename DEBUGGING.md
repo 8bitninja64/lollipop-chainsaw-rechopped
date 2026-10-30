@@ -408,3 +408,23 @@ at the local 960x540 window setting; the lower controls remain reachable by scro
 - When a test stalls, `threads` shows where every thread is, and the script tracer shows what the
   game logic is doing.
 - Never let a guest-visible file "not exist" to skip content: the logo level hangs on a missing movie.
+
+
+### Cube-map / event-flash regression (2026-10-30)
+
+Build the actual-cache GPU regression from a VS tools environment:
+
+```powershell
+clang-cl /nologo /std:c++20 /EHsc /O2 /Gy /D_CRT_SECURE_NO_WARNINGS /Iruntime /I../_Tools/XenonRecomp/thirdparty/simde tests/texture_cube.cpp runtime/kernel/memory.cpp runtime/kernel/fault.cpp /Febuild/astra-audit/texture_cube.exe /Fobuild/astra-audit/ /link /OPT:REF d3d11.lib d3dcompiler.lib dxgi.lib
+build/astra-audit/texture_cube.exe
+build/astra-audit/texture_cube.exe --warp --linear
+build/astra-audit/texture_cube.exe --hardware
+build/astra-audit/texture_cube.exe --hardware --linear
+```
+
+`LOLLIPOP_TRACE=compile` now reports waits for required shaders. Asynchronous
+compilation no longer drops first-use draws. `LOLLIPOP_SYNC_SHADERS=1` still
+compiles inline as a diagnostic. Use `traceframe` to check for unsupported cube
+bindings, and `burst` around an event to separate actual black frames from a
+compilation pause. Local `events01` is the pre-fix gate trace; `events02` is the
+post-fix visible gameplay run. Neither by itself certifies the bus/rescue scene.

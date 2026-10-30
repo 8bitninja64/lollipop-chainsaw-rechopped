@@ -470,6 +470,7 @@ struct XenosBackend::Impl {
             }
             build(job.hash, job.type, job.words, *job.entry);
             job.entry->done.store(true, std::memory_order_release);
+            job.entry->done.notify_all();
         }
     }
     ID3D11GeometryShader* rectangleShader = nullptr;
@@ -520,7 +521,14 @@ struct XenosBackend::Impl {
             }
         }
         CompiledShader& entry = *slot;
-        if (!entry.done.load(std::memory_order_acquire) || entry.failed) return nullptr;
+        // A draw is not optional while its shader compiles: skipping fullscreen
+        // passes can present a black frame, and skipping geometry corrupts depth.
+        // Wait only on first use; ready cache entries retain the cheap fast path.
+        if (!entry.done.load(std::memory_order_acquire)) {
+            LC_TRACE("compile", "[d3d11] waiting for required shader %016llX", (unsigned long long)hash);
+            entry.done.wait(false, std::memory_order_acquire);
+        }
+        if (entry.failed) return nullptr;
         return &entry;
     }
 
