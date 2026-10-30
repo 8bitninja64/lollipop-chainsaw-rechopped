@@ -134,6 +134,14 @@ struct Emitter {
                ", 0, 255)]";
     }
 
+    // Which relative flag a constant operand uses (const_0_rel_abs or const_1_rel_abs): 1 when
+    // any earlier operand slot holds a constant, by the select bits (Xenia's rule).
+    static int constantSlot(const AluInstruction& alu, int source) {
+        for (int k = 1; k < source; ++k)
+            if (!alu.sourceIsTemp(k)) return 1;
+        return 0;
+    }
+
     std::string sourceRegister(const AluInstruction& alu, int source, int& constantOrdinal) {
         const uint32_t reg = alu.sourceRegister(source);
         std::string text;
@@ -142,7 +150,8 @@ struct Emitter {
             text = tempRegister(reg & 0x3F, reg & 0x40);
             absolute = reg & 0x80;
         } else {
-            text = constantRegister(alu, reg, constantOrdinal++);
+            text = constantRegister(alu, reg, constantSlot(alu, source));
+            ++constantOrdinal;
             absolute = alu.absConstants();
         }
         if (absolute) text = "abs(" + text + ")";
@@ -239,7 +248,8 @@ struct Emitter {
         std::string a, b;
         if (alu.isScalarConstantOp()) {
             // src3 is a constant; the second operand is a temporary.
-            std::string constant = constantRegister(alu, alu.sourceRegister(3), constantOrdinal++);
+            std::string constant = constantRegister(alu, alu.sourceRegister(3), constantSlot(alu, 3));
+            ++constantOrdinal;
             if (alu.absConstants()) constant = "abs(" + constant + ")";
             a = std::string(alu.negate(3) ? "-" : "") + "(" + constant + ")." + componentA;
             b = "r[" + std::to_string(alu.scalarConstantOpTemp()) + "]." + componentB;
