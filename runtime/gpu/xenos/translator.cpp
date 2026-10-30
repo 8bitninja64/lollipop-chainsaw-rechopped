@@ -15,11 +15,11 @@ cbuffer SharedConstants : register(b1) {
     uint4 g_loops[16];         // 64 loop constants (vertex 0-31, pixel 32-63): count, start, step bytes
     uint4 g_vertexEndian[4];   // endian mode per vertex buffer binding; bit 2: read from guestMemory
     uint4 g_vertexBase[4];     // byte offset of each vertex buffer binding in guestData
-    float4 g_textureSize[16];  // per texture binding: width, height, depth
+    float4 g_textureSize[16];  // per texture binding: width, height, depth, 2^exp_adjust
     uint4 g_textureSwizzle[4]; // per texture binding: 3 bits per component (0-3 channel, 4 zero, 5 one)
     float4 g_positionScale;    // guest clip space -> host clip space: xyz scale
     float4 g_positionOffset;   // xyz offset, multiplied by w
-    float4 g_alphaTest;        // x: function (0 never .. 7 always), y: reference
+    float4 g_alphaTest;        // x: function (0 never .. 7 always), y: reference, z: color clamp (7e3 targets)
     float4 g_textureScale[8];  // per texture binding (xy even, zw odd): fetch size / host texture size
     uint4 g_draw;              // x: index list byte offset (0xFFFFFFFF: auto), y: index offset,
                                // z: bit 0 guest indices in guestMemory, bit 1 32-bit, bits 2-3 endian
@@ -604,6 +604,7 @@ struct Emitter {
             line("float4 texel = " + texture + ".Sample(" + sampler + ", " + coordinate + ");");
         else
             line("float4 texel = " + texture + ".SampleLevel(" + sampler + ", " + coordinate + ", 0.0);");
+        line("texel *= " + size + ".w;");
         line("texel = ApplySwizzle(texel, g_textureSwizzle[" + std::to_string(slot / 4) + "][" +
              std::to_string(slot % 4) + "]);");
         line(fetchDestination(fetch, "texel"));
@@ -907,6 +908,8 @@ struct Emitter {
                     "        (alphaFunction == 4 && alpha > reference) || (alphaFunction == 5 && alpha != reference) ||\n"
                     "        (alphaFunction == 6 && alpha >= reference);\n";
             hlsl += "    if (!alphaPass) discard;\n";
+            // EDRAM 2_10_10_10_FLOAT (7e3) targets hold 0..31.875 color and 0..1 alpha.
+            hlsl += "    if (g_alphaTest.z > 0.0) oC[0] = float4(clamp(oC[0].xyz, 0.0, g_alphaTest.z), saturate(oC[0].w));\n";
             hlsl += "    PixelOutput output;\n    output.color = oC;\n";
             if (result.info.writesDepth) hlsl += "    output.depth = oDepth.x;\n";
             hlsl += "    return output;\n}\n";

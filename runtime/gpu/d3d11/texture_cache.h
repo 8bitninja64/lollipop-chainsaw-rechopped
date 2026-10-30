@@ -22,6 +22,8 @@ struct TextureFetch {
     uint32_t width() const { return (words[2] & 0x1FFF) + 1; }    // 2D
     uint32_t height() const { return ((words[2] >> 13) & 0x1FFF) + 1; }
     uint32_t swizzle() const { return (words[3] >> 1) & 0xFFF; }
+    // Signed power of two applied to fetched texels (UE3 undoes its resolve's 2^-3 here).
+    int32_t expAdjust() const { return int32_t(words[3] << 13) >> 26; }
     uint32_t magFilter() const { return (words[3] >> 19) & 3; }
     uint32_t minFilter() const { return (words[3] >> 21) & 3; }
     uint32_t mipFilter() const { return (words[3] >> 23) & 3; }

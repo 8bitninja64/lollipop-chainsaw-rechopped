@@ -768,6 +768,12 @@ struct XenosBackend::Impl {
         // Volume textures (Lollipop Chainsaw's color grading LUT): the title resolves each
         // slice to the same address within a frame. Copies of them build a Texture3D when a
         // shader samples the address as one.
+        // Float depth (D24FS8) resolves: the texel is the 20e4 bit pattern as unorm (what a
+        // k_24_8 fetch returns); k_24_8_FLOAT fetches (format 23) read this decoded copy.
+        ID3D11Texture2D* rawDepth = nullptr;
+        ID3D11RenderTargetView* rawDepthTarget = nullptr;
+        ID3D11ShaderResourceView* rawDepthView = nullptr;
+        bool rawDepthValid = false;
         std::vector<ID3D11Texture2D*> slices;
         uint32_t sliceCount = 0;
         uint64_t sliceFrame = ~0ull;
@@ -1155,6 +1161,7 @@ struct XenosBackend::Impl {
             shared.textureSwizzle[slot] = fetch.swizzle();
             shared.textureSize[slot][0] = float(fetch.width());
             shared.textureSize[slot][1] = float(fetch.height());
+            shared.textureSize[slot][3] = std::ldexp(1.0f, fetch.expAdjust());
             states[slot] = textures.sampler(fetch, info.textures[slot].filters);
             auto it = resolved.find(fetch.baseAddress() & 0x1FFFFFFF);
             if (it != resolved.end() && it->second.view && info.textures[slot].dimension == 3) {
@@ -1167,10 +1174,18 @@ struct XenosBackend::Impl {
                     continue;
                 }
             }
+            if (it != resolved.end() && it->second.view && fetch.format() == 23 && it->second.rawDepthValid) {
+                views[slot] = it->second.rawDepthView;
+                shared.textureScale[slot][0] = float(fetch.width()) / float((std::max)(1u, it->second.width));
+                shared.textureScale[slot][1] = float(fetch.height()) / float((std::max)(1u, it->second.height));
+                if (traceFrame()) logf("[draw]   texture %u uses resolved float depth %08X", uint32_t(slot), it->first);
+                continue;
+            }
             if (it != resolved.end() && it->second.view) {
                 if (traceFrame())
-                    logf("[draw]   texture %u uses resolved %08X (%ux%u; fetch %ux%u)", uint32_t(slot), it->first,
-                         it->second.width, it->second.height, fetch.width(), fetch.height());
+                    logf("[draw]   texture %u uses resolved %08X (%ux%u; fetch %ux%u, format %u, exp %d)", uint32_t(slot),
+                         it->first, it->second.width, it->second.height, fetch.width(), fetch.height(), fetch.format(),
+                         fetch.expAdjust());
                 views[slot] = it->second.view;
                 shared.textureScale[slot][0] = float(fetch.width()) / float((std::max)(1u, it->second.width));
                 shared.textureScale[slot][1] = float(fetch.height()) / float((std::max)(1u, it->second.height));
@@ -1599,8 +1614,11 @@ struct XenosBackend::Impl {
         const uint32_t colorControl = reg(reg::RB_COLORCONTROL);
         shared.alphaTest[0] = (colorControl >> 3) & 1 ? float(colorControl & 7) : 7.0f;
         shared.alphaTest[1] = asFloat(reg(reg::RB_ALPHA_REF));
+        const uint32_t colorFormat0 = (reg(reg::RB_COLOR_INFO) >> 16) & 0xF;
+        shared.alphaTest[2] = colorFormat0 == 3 || colorFormat0 == 12 ? 31.875f : 0.0f;
         for (int i = 0; i < 16; ++i) {
             shared.textureSize[i][0] = shared.textureSize[i][1] = shared.textureSize[i][2] = 1.0f;
+            shared.textureSize[i][3] = 1.0f;  // 2^exp_adjust of the fetch constant
             shared.textureScale[i][0] = shared.textureScale[i][1] = 1.0f;
             shared.textureSwizzle[i] = 0 | 1 << 3 | 2 << 6 | 3 << 9;
         }
@@ -2092,8 +2110,14 @@ struct XenosBackend::Impl {
                 const bool swap = !depthSource && ((reg(reg::RB_COPY_DEST_INFO) >> 24) & 1);
                 const bool float24 = depthSource && ((reg(reg::RB_DEPTH_INFO) >> 16) & 1);
                 // Exponent bias: a signed 6-bit power of two applied to the copied color.
+                // Applied to fixed-point destinations only: float formats keep their values
+                // (LOLLIPOP_TRACE=biasall applies it to every format, for comparison).
                 const int32_t bias = int32_t(reg(reg::RB_COPY_DEST_INFO) << 10) >> 26;
-                const float scale = depthSource ? 1.0f : std::ldexp(1.0f, bias);
+                const uint32_t destFormatCode = (reg(reg::RB_COPY_DEST_INFO) >> 7) & 0x3F;
+                static const bool biasAll = traceEnabled("biasall");
+                const bool floatDest = destFormatCode == 30 || destFormatCode == 31 || destFormatCode == 32 ||
+                                       destFormatCode == 36 || destFormatCode == 37 || destFormatCode == 38;
+                const float scale = depthSource || (floatDest && !biasAll) ? 1.0f : std::ldexp(1.0f, bias);
                 int32_t scaleBits;
                 std::memcpy(&scaleBits, &scale, 4);
                 const int32_t constants[8] = {int32_t(scaled(rect.left)), int32_t(scaled(rect.top)),
@@ -2116,6 +2140,32 @@ struct XenosBackend::Impl {
                 context->PSSetShaderResources(0, 1, &sourceView);
                 context->PSSetConstantBuffers(0, 1, &copyConstants);
                 context->Draw(3, 0);
+                target->rawDepthValid = false;
+                if (depthSource && float24) {
+                    D3D11_TEXTURE2D_DESC desc{};
+                    target->texture->GetDesc(&desc);
+                    D3D11_TEXTURE2D_DESC existing{};
+                    if (target->rawDepth) target->rawDepth->GetDesc(&existing);
+                    if (!target->rawDepth || existing.Width != desc.Width || existing.Height != desc.Height ||
+                        existing.Format != desc.Format) {
+                        release(target->rawDepthTarget);
+                        release(target->rawDepthView);
+                        release(target->rawDepth);
+                        if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target->rawDepth))) {
+                            device->CreateRenderTargetView(target->rawDepth, nullptr, &target->rawDepthTarget);
+                            device->CreateShaderResourceView(target->rawDepth, nullptr, &target->rawDepthView);
+                        }
+                    }
+                    if (target->rawDepthTarget) {
+                        int32_t raw[8];
+                        std::memcpy(raw, constants, sizeof(raw));
+                        raw[4] = 0;  // no 20e4 re-encoding
+                        writeBuffer(copyConstants, raw, sizeof(raw));
+                        context->OMSetRenderTargets(1, &target->rawDepthTarget, nullptr);
+                        context->Draw(3, 0);
+                        target->rawDepthValid = true;
+                    }
+                }
                 ID3D11ShaderResourceView* none = nullptr;
                 context->PSSetShaderResources(0, 1, &none);
                 target->swapped = swap;
