@@ -1,2 +1,5 @@
 # Translated game functions the runtime replaces (LC_OVERRIDE in runtime/): the game
 # module forwards calls to these to the runtime. One address per line.
+8227D538  # UObject::CallFunction (script_trace.cpp)
+8227DC30  # UObject::ProcessEvent (script_trace.cpp)
+82572130  # UWorld::SingleLineCheck (script_trace.cpp)

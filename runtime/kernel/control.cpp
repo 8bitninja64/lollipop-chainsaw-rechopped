@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "kernel.h"
+#include "script_trace.h"
 
 namespace lc::control {
 namespace {
@@ -276,8 +277,42 @@ void execute(Controller& c, Clock::time_point now) {
             std::string where;
             stream >> where;
             lc::protectGuestWrites(guestAddress(where));
+        } else if (command == "scriptcount") {
+            lc::script::startCounting();
+        } else if (command == "scriptstop") {
+            std::string path;
+            std::getline(stream >> std::ws, path);
+            lc::script::stopCounting(path);
+        } else if (command == "scriptlog") {
+            int count = 200;
+            stream >> count;
+            lc::script::logNext(count);
         } else if (command == "threads") {
             dumpThreads();
+        } else if (command == "dump") {
+            // dump <hex address> <hex size> <file>: raw guest memory (big-endian as stored);
+            // pages that are not committed are written as zeros.
+            std::string where, size, path;
+            stream >> where >> size;
+            std::getline(stream >> std::ws, path);
+            const uint32_t address = guestAddress(where), bytes = uint32_t(strtoul(size.c_str(), nullptr, 16));
+            if (FILE* out = fopen(path.c_str(), "wb")) {
+                static const uint8_t zeros[4096] = {};
+                for (uint32_t offset = 0; offset < bytes; offset += 4096) {
+                    const uint32_t chunk = (std::min)(4096u, bytes - offset);
+                    const uint8_t* source = lc::memory->host(address + offset);
+#ifdef _WIN32
+                    MEMORY_BASIC_INFORMATION info{};
+                    const bool readable = VirtualQuery(source, &info, sizeof(info)) && info.State == MEM_COMMIT &&
+                                          !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+#else
+                    const bool readable = true;
+#endif
+                    fwrite(readable ? source : zeros, 1, chunk, out);
+                }
+                fclose(out);
+                logf("[control] dumped %08X+%X to %s", address, bytes, path.c_str());
+            }
         } else if (command == "clock") {
             // clock: logs host milliseconds since the first command (timing measurements).
             static const Clock::time_point start = now;

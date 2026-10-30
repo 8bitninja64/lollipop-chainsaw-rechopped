@@ -73,6 +73,7 @@ add_library(LollipopRuntime OBJECT
     runtime/kernel/xex.cpp
     runtime/kernel/kernel.cpp
     runtime/kernel/control.cpp
+    runtime/kernel/script_trace.cpp
     runtime/kernel/host_profiler.cpp
     runtime/host/settings.cpp
     runtime/host/input.cpp

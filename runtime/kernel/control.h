@@ -21,6 +21,9 @@
 //   watchw <addr>          hardware watchpoint: log the guest code writing those 4 bytes
 //   clock                  log host milliseconds (timing measurements)
 //   threads                log every guest thread: recent functions and backtrace
+//   scriptcount / scriptstop <file>   count UnrealScript calls in between (script_trace.cpp)
+//   scriptlog <n>          log the next n UnrealScript calls
+//   dump <addr> <size> <file>   write raw guest memory (hex address and size) to a file
 //   quit                   exit the process
 #include <cstdint>
 #include <string>

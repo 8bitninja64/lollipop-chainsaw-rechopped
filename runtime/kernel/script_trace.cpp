@@ -1,0 +1,189 @@
+// UnrealScript call tracer: names the script functions the title runs (UE3 VM).
+// Hooks UObject::CallFunction (script -> script and native -> script through the VM) and
+// UObject::ProcessEvent (native -> script events), and names objects through GNames.
+//   LOLLIPOP_SCRIPT_FILTER=<a>,<b>   log every call whose "Class Function" text contains a or b
+//   LOLLIPOP_SCRIPT_LINECHECK=<name>  log the line checks (UWorld::SingleLineCheck) made while a
+//                                    script function whose name contains <name> runs
+//   control: scriptcount / scriptstop <file>   count calls in between, write them sorted
+//            scriptlog <n>                    log the next n calls in order
+#include "script_trace.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "kernel.h"
+#include "../guest/host.h"
+
+namespace lc::script {
+namespace {
+
+// Lollipop Chainsaw (default.xex a687f47d...) addresses.
+constexpr uint32_t kNames = 0x83367208;  // TArray<FNameEntry*> GNames: entry name at +8
+constexpr uint32_t kObjectOuter = 0x28, kObjectName = 0x2C, kObjectClass = 0x34;
+
+std::atomic<bool> g_active{false};
+std::mutex g_mutex;
+bool g_counting = false;
+int g_logRemaining = 0;
+std::unordered_map<std::string, uint64_t> g_counts;
+std::vector<std::string> g_filters;
+std::string g_lineCheckFunction;
+thread_local int t_inWatchedFunction = 0;
+
+std::string nameText(uint32_t index, uint32_t number) {
+    const uint32_t names = load32(kNames), count = load32(kNames + 4);
+    if (index >= count) return "?";
+    const uint32_t entry = load32(names + index * 4);
+    if (!entry) return "?";
+    std::string text;
+    for (uint32_t i = 0; i < 64; ++i) {
+        const char c = char(*memory->host(entry + 8 + i));
+        if (!c) break;
+        text += c;
+    }
+    if (number) text += "_" + std::to_string(number - 1);
+    return text;
+}
+
+std::string objectName(uint32_t object) {
+    if (!object) return "None";
+    return nameText(load32(object + kObjectName), load32(object + kObjectName + 4));
+}
+
+// Outer.Name, e.g. Camera.UpdateCamera (the package is left out).
+std::string functionName(uint32_t function) {
+    const uint32_t outer = load32(function + kObjectOuter);
+    return (outer ? objectName(outer) + "." : std::string()) + objectName(function);
+}
+
+// caller: the calling script function (FFrame::Node, +0x10) for VM calls, 0 for events.
+void record(const char* kind, uint32_t object, uint32_t function, uint32_t caller) {
+    if (!object || !function) return;
+    std::string text = objectName(load32(object + kObjectClass)) + " " + functionName(function);
+    std::lock_guard lock(g_mutex);
+    if (g_counting) ++g_counts[text];
+    bool log = false;
+    if (g_logRemaining > 0) {
+        --g_logRemaining;
+        log = true;
+    }
+    for (const auto& filter : g_filters)
+        if (text.find(filter) != std::string::npos) log = true;
+    if (log)
+        logf("[script] %s %s on %s%s%s", kind, text.c_str(), objectName(object).c_str(), caller ? " from " : "",
+             caller ? functionName(caller).c_str() : "");
+    if (!g_counting && g_logRemaining <= 0 && g_filters.empty()) g_active = false;
+}
+
+const bool g_initialized = [] {
+    if (const char* filter = getenv("LOLLIPOP_SCRIPT_FILTER")) {
+        std::string list = filter;
+        for (size_t start = 0; start <= list.size();) {
+            const size_t end = (std::min)(list.find(',', start), list.size());
+            if (end > start) g_filters.push_back(list.substr(start, end - start));
+            start = end + 1;
+        }
+        g_active = !g_filters.empty();
+    }
+    if (const char* name = getenv("LOLLIPOP_SCRIPT_LINECHECK")) g_lineCheckFunction = name;
+    return true;
+}();
+
+float loadFloat(uint32_t address) {
+    const uint32_t bits = load32(address);
+    float value;
+    memcpy(&value, &bits, 4);
+    return value;
+}
+
+}  // namespace
+
+bool watchesLineChecks() { return !g_lineCheckFunction.empty(); }
+
+bool isWatchedFunction(uint32_t function) {
+    return function && functionName(function).find(g_lineCheckFunction) != std::string::npos;
+}
+
+void logLineCheck(uint32_t hit, uint32_t source, uint32_t end, uint32_t start, uint32_t flags, uint32_t extent,
+                  uint32_t result) {
+    // FCheckResult: +4 Actor, +8 Location, +0x14 Normal, +0x20 Time, ... +0x30 Component.
+    logf("[linecheck] %s from (%.0f %.0f %.0f) to (%.0f %.0f %.0f) extent (%.0f %.0f %.0f) flags %X source %s -> %s"
+         " hit %s/%s at (%.0f %.0f %.0f) time %.3f",
+         "", loadFloat(start), loadFloat(start + 4), loadFloat(start + 8), loadFloat(end), loadFloat(end + 4),
+         loadFloat(end + 8), extent ? loadFloat(extent) : 0.0f, extent ? loadFloat(extent + 4) : 0.0f,
+         extent ? loadFloat(extent + 8) : 0.0f, flags, objectName(source).c_str(), result ? "miss" : "HIT",
+         objectName(load32(hit + 4)).c_str(), objectName(load32(hit + 0x30)).c_str(), loadFloat(hit + 8),
+         loadFloat(hit + 12), loadFloat(hit + 16), loadFloat(hit + 0x20));
+}
+
+int& watchDepth() { return t_inWatchedFunction; }
+
+void startCounting() {
+    std::lock_guard lock(g_mutex);
+    g_counts.clear();
+    g_counting = true;
+    g_active = true;
+}
+
+void stopCounting(const std::string& path) {
+    std::vector<std::pair<std::string, uint64_t>> sorted;
+    {
+        std::lock_guard lock(g_mutex);
+        g_counting = false;
+        sorted.assign(g_counts.begin(), g_counts.end());
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    if (FILE* out = fopen(path.c_str(), "w")) {
+        for (const auto& [text, count] : sorted) fprintf(out, "%10llu %s\n", (unsigned long long)count, text.c_str());
+        fclose(out);
+    }
+    logf("[script] %zu distinct calls written to %s", sorted.size(), path.c_str());
+}
+
+void logNext(int count) {
+    std::lock_guard lock(g_mutex);
+    g_logRemaining = count;
+    g_active = true;
+}
+
+}  // namespace lc::script
+
+using namespace lc;
+
+// UObject::CallFunction(FFrame& stack, void* result, UFunction* function)
+LC_OVERRIDE(8227D538) {
+    if (script::g_active.load(std::memory_order_relaxed)) script::record("call", ctx.r3.u32, ctx.r6.u32, ctx.r4.u32 ? load32(ctx.r4.u32 + 0x10) : 0);
+    if (script::watchesLineChecks() && script::isWatchedFunction(ctx.r6.u32)) {
+        ++script::watchDepth();
+        __imp__sub_8227D538(ctx, base);
+        --script::watchDepth();
+        return;
+    }
+    __imp__sub_8227D538(ctx, base);
+}
+
+// UWorld::SingleLineCheck(FCheckResult& hit, AActor* source, const FVector& end, const FVector& start,
+// DWORD flags, const FVector& extent, ...): returns 0 on a hit.
+LC_OVERRIDE(82572130) {
+    if (script::watchDepth() <= 0) {
+        __imp__sub_82572130(ctx, base);
+        return;
+    }
+    const uint32_t hit = ctx.r4.u32, source = ctx.r5.u32, end = ctx.r6.u32, start = ctx.r7.u32, flags = ctx.r8.u32,
+                   extent = ctx.r9.u32;
+    __imp__sub_82572130(ctx, base);
+    script::logLineCheck(hit, source, end, start, flags, extent, ctx.r3.u32);
+}
+
+// UObject::ProcessEvent(UFunction* function, void* parameters, void* result)
+LC_OVERRIDE(8227DC30) {
+    if (script::g_active.load(std::memory_order_relaxed)) script::record("event", ctx.r3.u32, ctx.r4.u32, 0);
+    __imp__sub_8227DC30(ctx, base);
+}
