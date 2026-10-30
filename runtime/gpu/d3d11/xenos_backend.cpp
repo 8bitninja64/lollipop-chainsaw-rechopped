@@ -74,13 +74,13 @@ float4 main(Interpolators input) : SV_Target { return float4(1, 0, 1, 1); }
 // exponent bias (RB_COPY_DEST_INFO bits 16-21: UE3 resolves its HDR scene with 2^-3).
 const char* kCopyShader = R"(
 Texture2D<float4> source : register(t0);
-cbuffer Copy : register(b0) { int2 sourceOrigin; int2 destOrigin; uint swap; float scale; uint2 unused; };
+cbuffer Copy : register(b0) { int2 sourceOrigin; int2 destOrigin; uint swap; float scale; int step; uint unused; };
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 float4 ps(float4 position : SV_Position) : SV_Target {
-    float4 color = source.Load(int3(int2(position.xy) - destOrigin + sourceOrigin, 0));
+    float4 color = source.Load(int3((int2(position.xy) - destOrigin) * step + sourceOrigin, 0));
     return (swap ? color.bgra : color) * scale;
 }
 )";
@@ -95,7 +95,7 @@ Texture2DMS<float> source : register(t0);
 #else
 Texture2D<float> source : register(t0);
 #endif
-cbuffer Copy : register(b0) { int2 sourceOrigin; int2 destOrigin; uint swap; uint3 unused; };
+cbuffer Copy : register(b0) { int2 sourceOrigin; int2 destOrigin; uint swap; float scale; int step; uint unused; };
 float Float20e4AsUnorm(float value) {
     uint bits = asuint(saturate(value));
     if (bits < 0x38800000u) {  // below the smallest normal 20e4 exponent
@@ -108,7 +108,7 @@ float Float20e4AsUnorm(float value) {
     return float(encoded) / 16777215.0;
 }
 float4 ps(float4 position : SV_Position) : SV_Target {
-    int2 coord = int2(position.xy) - destOrigin + sourceOrigin;
+    int2 coord = (int2(position.xy) - destOrigin) * step + sourceOrigin;
 #ifdef MULTISAMPLED
     float depth = source.Load(coord, 0);
 #else
@@ -1159,6 +1159,14 @@ struct XenosBackend::Impl {
             for (int i = 0; i < 6; ++i)
                 fetch.words[i] = reg(reg::SHADER_CONSTANT_FETCH_00_0 + info.textures[slot].fetchConstant * 6 + i);
             shared.textureSwizzle[slot] = fetch.swizzle();
+            // LOLLIPOP_TRACE=dxtswap: red/blue exchanged on DXT fetches (channel order experiment).
+            static const bool dxtSwap = traceEnabled("dxtswap");
+            if (dxtSwap && fetch.format() >= 18 && fetch.format() <= 20) {
+                const uint32_t sw = fetch.swizzle();
+                auto remap = [](uint32_t select) { return select == 0 ? 2u : select == 2 ? 0u : select; };
+                shared.textureSwizzle[slot] = remap(sw & 7) | remap((sw >> 3) & 7) << 3 | remap((sw >> 6) & 7) << 6 |
+                                              remap((sw >> 9) & 7) << 9;
+            }
             shared.textureSize[slot][0] = float(fetch.width());
             shared.textureSize[slot][1] = float(fetch.height());
             shared.textureSize[slot][3] = std::ldexp(1.0f, fetch.expAdjust());
@@ -1192,8 +1200,9 @@ struct XenosBackend::Impl {
                 continue;
             }
             if (traceFrame())
-                logf("[draw]   texture %u at %08X format %u %ux%u", uint32_t(slot), fetch.baseAddress(), fetch.format(),
-                     fetch.width(), fetch.height());
+                logf("[draw]   texture %u at %08X format %u %ux%u swizzle %03o endian %u sign %X", uint32_t(slot),
+                     fetch.baseAddress(), fetch.format(), fetch.width(), fetch.height(), fetch.swizzle(), fetch.endian(),
+                     (fetch.words[0] >> 2) & 0xFF);
             const auto textureStart = stamp();
             if (auto* view = textures.view(fetch)) views[slot] = view;
             else if (traceFrame())
@@ -1614,6 +1623,11 @@ struct XenosBackend::Impl {
         const uint32_t colorControl = reg(reg::RB_COLORCONTROL);
         shared.alphaTest[0] = (colorControl >> 3) & 1 ? float(colorControl & 7) : 7.0f;
         shared.alphaTest[1] = asFloat(reg(reg::RB_ALPHA_REF));
+        // Alpha to coverage (bit 4; foliage) without multisampling: cut out below one half.
+        if (((colorControl >> 4) & 1) && !((colorControl >> 3) & 1)) {
+            shared.alphaTest[0] = 6.0f;  // >=
+            shared.alphaTest[1] = 0.5f;
+        }
         const uint32_t colorFormat0 = (reg(reg::RB_COLOR_INFO) >> 16) & 0xF;
         shared.alphaTest[2] = colorFormat0 == 3 || colorFormat0 == 12 ? 31.875f : 0.0f;
         for (int i = 0; i < 16; ++i) {
@@ -2015,8 +2029,16 @@ struct XenosBackend::Impl {
         const bool clearColor = (copyControl >> 8) & 1, clearDepth = (copyControl >> 9) & 1;
         const uint32_t command = (copyControl >> 20) & 3;
         const uint32_t surfaceInfo = reg(reg::RB_SURFACE_INFO);
-        const uint32_t pitch = surfaceInfo & 0x3FFF;
-        const uint32_t samples = 1u << ((surfaceInfo >> 16) & 3);
+        uint32_t pitch = surfaceInfo & 0x3FFF;
+        uint32_t samples = 1u << ((surfaceInfo >> 16) & 3);
+        // 4x MSAA surfaces are drawn into the aliased 1x surface (see draw()): read that, every
+        // second pixel (the samples of one pixel hold the same value there).
+        const bool aliased4x = samples == 4;
+        if (aliased4x) {
+            pitch *= 2;
+            samples = 1;
+        }
+        const LONG step = aliased4x ? 2 : 1;
 
         // The copied rectangle is given by three 32_32_FLOAT vertices in fetch constant 0.
         const uint32_t fetch0 = reg(reg::SHADER_CONSTANT_FETCH_00_0) & ~3u;
@@ -2061,8 +2083,8 @@ struct XenosBackend::Impl {
                  rect.right, rect.bottom, reg(reg::RB_COPY_DEST_BASE), command, clearColor, clearDepth);
 
         if (source && command != 3 && rect.right > rect.left && rect.bottom > rect.top) {
-            rect.right = (std::min)(LONG(source->width), rect.right);
-            rect.bottom = (std::min)(LONG(source->height), rect.bottom);
+            rect.right = (std::min)(LONG(source->width) / step, rect.right);
+            rect.bottom = (std::min)(LONG(source->height) / step, rect.bottom);
             const uint32_t destination = reg(reg::RB_COPY_DEST_BASE) & 0x1FFFFFFF;
             const uint32_t destPitch = reg(reg::RB_COPY_DEST_PITCH);
             const UINT destWidth = (std::max)(1u, destPitch & 0x3FFF), destHeight = (std::max)(1u, (destPitch >> 16) & 0x3FFF);
@@ -2120,9 +2142,9 @@ struct XenosBackend::Impl {
                 const float scale = depthSource || (floatDest && !biasAll) ? 1.0f : std::ldexp(1.0f, bias);
                 int32_t scaleBits;
                 std::memcpy(&scaleBits, &scale, 4);
-                const int32_t constants[8] = {int32_t(scaled(rect.left)), int32_t(scaled(rect.top)),
+                const int32_t constants[8] = {int32_t(scaled(rect.left * step)), int32_t(scaled(rect.top * step)),
                                               int32_t(scaled(UINT(destX))), int32_t(scaled(UINT(destY))),
-                                              swap || float24 ? 1 : 0, scaleBits, 0, 0};
+                                              swap || float24 ? 1 : 0, scaleBits, int32_t(step), 0};
                 writeBuffer(copyConstants, constants, sizeof(constants));
                 context->OMSetRenderTargets(1, &target->target, nullptr);
                 const D3D11_VIEWPORT viewport{float(scaled(UINT(destX))), float(scaled(UINT(destY))),
@@ -2190,7 +2212,8 @@ struct XenosBackend::Impl {
                                     (value & 0xFF) / 255.0f, (value >> 24) / 255.0f};
             ID3D11DeviceContext1* context1 = nullptr;
             if (SUCCEEDED(context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&context1)))) {
-                const D3D11_RECT hostRect = scaled(rect);
+                const D3D11_RECT sourceRect{rect.left * step, rect.top * step, rect.right * step, rect.bottom * step};
+                const D3D11_RECT hostRect = scaled(sourceRect);
                 context1->ClearView(colorTarget->color, color, &hostRect, 1);
                 release(context1);
             } else {
@@ -2212,7 +2235,8 @@ struct XenosBackend::Impl {
         D3D11_TEXTURE2D_DESC desc{};
         texture->GetDesc(&desc);
         const bool half = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-        if ((desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && !half) || desc.SampleDesc.Count != 1) return;
+        const bool single = desc.Format == DXGI_FORMAT_R32_FLOAT;  // depth resolves: grey, range logged
+        if ((desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && !half && !single) || desc.SampleDesc.Count != 1) return;
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -2254,10 +2278,22 @@ struct XenosBackend::Impl {
                     return f;
                 };
                 float lowest = 1e30f, highest = -1e30f;
+                float channelLow[4] = {1e30f, 1e30f, 1e30f, 1e30f}, channelHigh[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
                 size_t special = 0;
                 for (UINT y = desc.Height; y-- > 0;) {
                     const uint8_t* source = static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch;
                     for (UINT x = 0; x < desc.Width; ++x) {
+                        if (single) {
+                            float v;
+                            std::memcpy(&v, source + x * 4, 4);
+                            if (!std::isfinite(v)) { ++special; continue; }
+                            lowest = (std::min)(lowest, v);
+                            highest = (std::max)(highest, v);
+                            const uint8_t grey = uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+                            row[x * 4] = row[x * 4 + 1] = row[x * 4 + 2] = grey;
+                            row[x * 4 + 3] = 255;
+                            continue;
+                        }
                         if (half) {
                             const auto* h = reinterpret_cast<const uint16_t*>(source) + x * 4;
                             for (int c = 0; c < 4; ++c) {
@@ -2265,6 +2301,8 @@ struct XenosBackend::Impl {
                                 if (!std::isfinite(v)) { ++special; continue; }
                                 lowest = (std::min)(lowest, v);
                                 highest = (std::max)(highest, v);
+                                channelLow[c] = (std::min)(channelLow[c], v);
+                                channelHigh[c] = (std::max)(channelHigh[c], v);
                                 row[x * 4 + (c == 3 ? 3 : 2 - c)] = uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
                             }
                             continue;
@@ -2276,7 +2314,11 @@ struct XenosBackend::Impl {
                     }
                     fwrite(row.data(), 1, row.size(), out);
                 }
-                if (half) logf("[dump] %s: FP16 range %g..%g, %zu NaN/Inf", path, lowest, highest, special);
+                if (single) logf("[dump] %s: R32 range %g..%g, %zu NaN/Inf", path, lowest, highest, special);
+                if (half)
+                    logf("[dump] %s: FP16 range %g..%g (r %g..%g g %g..%g b %g..%g a %g..%g), %zu NaN/Inf", path, lowest,
+                         highest, channelLow[0], channelHigh[0], channelLow[1], channelHigh[1], channelLow[2],
+                         channelHigh[2], channelLow[3], channelHigh[3], special);
                 fclose(out);
             }
             context->Unmap(staging, 0);
@@ -2341,6 +2383,10 @@ struct XenosBackend::Impl {
                 char path[96];
                 snprintf(path, sizeof(path), "build/resolved/%08X_%ux%u.bmp", address, entry.width, entry.height);
                 if (entry.texture) saveTexture(entry.texture, path);
+                if (entry.rawDepth && entry.rawDepthValid) {
+                    snprintf(path, sizeof(path), "build/resolved/%08X_%ux%u_float.bmp", address, entry.width, entry.height);
+                    saveTexture(entry.rawDepth, path);
+                }
             }
         }
         // The scene before the HUD, when this frame had a composite of the front buffer's size.
