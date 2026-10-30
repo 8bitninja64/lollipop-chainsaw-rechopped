@@ -255,19 +255,27 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   module_build.sh, run_title.sh with a control file; nav_hideout.txt). Copy saves into
   ~/.local/share/LollipopChainsawRecomp/content or the game starts at character creation.
 
-## Status (2026-10-30)
-- Boots from the ISO, reads the file tables, Coalesced_INT.bin and the global shader cache,
-  loads the startup packages and renders ~600 frames (title logo stage); not yet verified
-  visually (screenshots) at the time of writing.
-- Fixed so far: kernel/XAM imports the title needs (97 beyond Tenchu Z); XAudio callback
-  argument is a pointer to the context word (Xenia semantics); 4 KiB-page allocations live at
-  0x10000000-0x40000000 (UE3 decides by address whether a pointer is its pool block: the TMap
-  of the TOC lost its elements otherwise); EVENT_WRITE_ZPD reports a fixed passed-sample
-  count (occlusion queries spun forever); XMsgInProcessCall fails with an HRESULT (E_FAIL),
-  not a Win32 error (taken as success, garbage allocation size, out-of-memory, GC crash);
-  file sector information (class 26).
-- Debug aids added: LOLLIPOP_TRACE=watch,watchregs (thread states + registers every 2 s);
-  failures print registers and dump r3/r11/r30 memory; control commands run during boot;
-  `protect <addr>` (page-protection write log from every thread, with old/new values) and
-  LOLLIPOP_PROTECT_ON_FREE=1 with watchw (protect a block once the pool frees it, 0xDEADBEEF);
-  watchw also arms threads created later; membt traces allocation backtraces.
+## Status (2026-10-30, morning)
+- Boots from the ISO through the logo movies (Bink, decoded by the title), title screen, LIVE
+  prompts (answered No), new save (savedrive:AshGame.sav), main menu, the prologue's opening
+  cutscene and into stage 00 gameplay: Juliet, zombies, HUD, pause menu (How to Cook Zombie).
+  Audio plays (6 channels), ~30 fps. Navigation from boot (control file): wait 45000, start,
+  wait 30000 (main menu), a (GAME START), wait 45000, start + a (skip the cutscene), ~20 s.
+- Fixed on the way (git log has details): kernel/XAM imports; XAudio callback context
+  pointer; 4 KiB-page allocations below 0x40000000 (UE3's allocator decides by address);
+  EVENT_WRITE_ZPD sample counts; XMsgInProcessCall returns E_FAIL; XN_SYS_UI notifications
+  after system UI (the title waited for the guide to close); LIVE prompts get No; missed
+  inline jump tables; LOAD_ALU_CONSTANT (shader literal constants); XDK clears through the
+  aliased half-size 4x surface, and their depth writes into the color target at that EDRAM
+  base; volume (3D LUT) resolves from per-slice resolves; resolve exponent bias on fixed-point
+  destinations only; k_24_8_FLOAT fetches of float depth; 7e3 target clamp; exp_adjust;
+  getTextureWeights; 64 loop constants.
+- Known visual problems: Juliet's skin bluish, tree foliage shattered, a black band near the
+  horizon, a thin red line on the top/left edges, washed-out colors (bloom/DOF chain: the DOF
+  buffer 0x0BFD0000 has alpha 0). EDRAM is still one host texture per (base, pitch, format,
+  samples): other aliasing patterns will show up.
+- Debug aids added: LOLLIPOP_TRACE=watch,watchregs; failure register/memory dumps; control
+  commands during boot; protect <addr> and LOLLIPOP_PROTECT_ON_FREE; membt; d3ddebug messages
+  (needs the Graphics Tools feature); FP16 dumps in dumpframe; LOLLIPOP_TRACE_PS=<hash>;
+  LOLLIPOP_TRACE=identitylut, biasall, texdump (build/textures, decode with a BC1/BC3 script);
+  unhandled PM4 opcodes are logged once.

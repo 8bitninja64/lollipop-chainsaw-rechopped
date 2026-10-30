@@ -285,6 +285,18 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
             std::memcpy(&blocks[(size_t(y) * blocksWide + x) * info.bytesPerBlock], &raw[source], info.bytesPerBlock);
         }
     }
+    // LOLLIPOP_TRACE=texdump: each upload's linear blocks, for offline decoding
+    // (build/textures/<address>_<format>_<width>x<height>[_tiled].bin).
+    if (traceEnabled("texdump")) {
+        CreateDirectoryA("build/textures", nullptr);
+        char path[96];
+        snprintf(path, sizeof(path), "build/textures/%08X_%u_%ux%u%s.bin", address, fetch.format(), width, height,
+                 fetch.tiled() ? "_tiled" : "");
+        if (FILE* out = fopen(path, "wb")) {
+            fwrite(blocks.data(), 1, blocks.size(), out);
+            fclose(out);
+        }
+    }
     // Expand packed 16-bit formats so channel x is red.
     std::vector<uint8_t> converted;
     const uint8_t* upload = blocks.data();
