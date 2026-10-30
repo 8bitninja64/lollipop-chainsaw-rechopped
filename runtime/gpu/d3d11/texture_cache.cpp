@@ -126,6 +126,8 @@ float4 ps(float4 position : SV_Position) : SV_Target { return source.Load(int3(p
 
 // Host format holding the mip chain: GenerateMips needs a renderable format.
 DXGI_FORMAT mipFormat(DXGI_FORMAT format) {
+    const auto signedFormat = signedMipFormat(format);
+    if (signedFormat != format) return signedFormat;
     switch (format) {
     case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC3_UNORM:
     case DXGI_FORMAT_BC4_UNORM: case DXGI_FORMAT_BC5_UNORM: case DXGI_FORMAT_R8_UNORM:
@@ -232,6 +234,8 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
         LC_TRACE("texture", "[texture] unsupported format %u", fetch.format());
         return nullptr;
     }
+    if (const auto signedFormat = fetch.signedFormat(); signedFormat != DXGI_FORMAT_UNKNOWN)
+        info.dxgi = signedFormat;
     const uint32_t width = fetch.width(), height = fetch.height();
     const uint32_t blocksWide = (width + info.blockSize - 1) / info.blockSize;
     const uint32_t blocksHigh = (height + info.blockSize - 1) / info.blockSize;
@@ -243,7 +247,9 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     const uint32_t address = fetch.baseAddress() & 0x1FFFFFFF;
     if (!address || guestSize > (64u << 20) || guestSize > Memory::kPhysicalSize - address) return nullptr;
 
-    const auto key = std::make_tuple(address, fetch.format(), width, height, fetch.words[0] & 0xFFC00000u);
+    // The same bytes may be fetched signed or unsigned, or with another endian mode.
+    const uint32_t layout = (fetch.words[0] & 0xFFC003FCu) | (fetch.endian() << 10);
+    const auto key = std::make_tuple(address, fetch.format(), width, height, layout);
     auto& recent = recent_[(address >> 12 ^ fetch.format() * 31 ^ width * 7 ^ height * 13 ^ (fetch.words[0] >> 22)) & 255];
     if (!recent.entry || recent.key != key) recent = {key, &entries_[key]};
     auto& entry = *recent.entry;
@@ -372,7 +378,9 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     device_->CreateShaderResourceView(entry.texture, nullptr, &entry.view);
     // Mipmapped textures (max level in fetch word 4, bits 6-9) get a host mip chain.
     const uint32_t maxLevel = (fetch.words[4] >> 6) & 15;
-    if (maxLevel && fetch.mipFilter() != 2 && !traceEnabled("nomips")) {
+    const bool diagnosticNoMips = traceEnabled("nomips") ||
+        (traceEnabled("nomipssigned") && fetch.signedFormat() != DXGI_FORMAT_UNKNOWN);
+    if (maxLevel && fetch.mipFilter() != 2 && !diagnosticNoMips) {
         uint32_t levels = 1;
         while (levels <= maxLevel && ((std::max)(desc.Width, desc.Height) >> levels)) ++levels;
         if (levels > 1)

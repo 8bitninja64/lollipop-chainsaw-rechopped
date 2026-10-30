@@ -1227,7 +1227,12 @@ struct XenosBackend::Impl {
                      fetch.baseAddress(), fetch.format(), fetch.width(), fetch.height(), fetch.swizzle(), fetch.endian(),
                      (fetch.words[0] >> 2) & 0xFF);
             const auto textureStart = stamp();
-            if (auto* view = textures.view(fetch)) views[slot] = view;
+            if (auto* view = textures.view(fetch)) {
+                views[slot] = view;
+                // Native SNORM views have already decoded signed texels before filtering.
+                if (fetch.signedFormat() != DXGI_FORMAT_UNKNOWN)
+                    shared.textureSwizzle[slot] &= ~0x01F00000u;
+            }
             else if (traceFrame())
                 logf("[draw]   texture %u UNSUPPORTED: type %u dimension %u format %u (shader dim %u)", uint32_t(slot),
                      fetch.type(), fetch.dimension(), fetch.format(), info.textures[slot].dimension);
@@ -2008,6 +2013,44 @@ struct XenosBackend::Impl {
             release(target);
         }
         context->Draw(UINT(vertexCount), 0);
+        // Opt-in pass isolation: capture after matching draws on a traced frame.
+        // No render state is changed; game-derived images stay under ignored build/.
+        static const uint32_t captureCount = [] {
+            char value[32]{};
+            return GetEnvironmentVariableA("LOLLIPOP_CAPTURE_DRAW_COUNT", value, sizeof(value))
+                       ? uint32_t(strtoul(value, nullptr, 10)) : 0u;
+        }();
+        if (captureCount && count == captureCount && traceFrame() && firstTarget->color) {
+            CreateDirectoryA("build/draw-captures", nullptr);
+            static uint32_t captureIndex = 0;
+            char path[160];
+            snprintf(path, sizeof(path), "build/draw-captures/%u_%u_%016llX.bmp",
+                     uint32_t(frames), captureIndex++, (unsigned long long)psHash);
+            saveTexture(firstTarget->texture, path);
+            for (UINT slot = 0; slot < pixelViewCount; ++slot) {
+                if (!pixelViews[slot]) continue;
+                D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
+                pixelViews[slot]->GetDesc(&viewDesc);
+                logf("[capture] texture %u DXGI %u swizzle %08X", slot, uint32_t(viewDesc.Format), shared.textureSwizzle[slot]);
+                ID3D11Resource* resource = nullptr;
+                ID3D11Texture2D* texture = nullptr;
+                pixelViews[slot]->GetResource(&resource);
+                if (resource && SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&texture)))) {
+                    snprintf(path, sizeof(path), "build/draw-captures/%u_%u_t%u.bmp", uint32_t(frames), captureIndex - 1, slot);
+                    saveTexture(texture, path);
+                    D3D11_TEXTURE2D_DESC captured{};
+                    texture->GetDesc(&captured);
+                    if (viewDesc.Format == DXGI_FORMAT_R8G8B8A8_SNORM)
+                        for (UINT level = 1; level < captured.MipLevels; ++level) {
+                            snprintf(path, sizeof(path), "build/draw-captures/%u_%u_t%u_m%u.bmp",
+                                     uint32_t(frames), captureIndex - 1, slot, level);
+                            saveTexture(texture, path, level);
+                        }
+                }
+                release(texture);
+                release(resource);
+            }
+        }
         if (psHash == kSceneCompositeShader && renderer.hdrOutput()) copySceneOnly(*firstTarget, hostScissor);
         addTime(hostTime[5], drawStart);
         if (statistics) {
@@ -2300,12 +2343,13 @@ struct XenosBackend::Impl {
     }
 
     // Saves an RGBA8 texture as a 32-bit BMP (debugging).
-    void saveTexture(ID3D11Texture2D* texture, const char* path) {
+    void saveTexture(ID3D11Texture2D* texture, const char* path, UINT mip = 0) {
         D3D11_TEXTURE2D_DESC desc{};
         texture->GetDesc(&desc);
         const bool half = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
         const bool single = desc.Format == DXGI_FORMAT_R32_FLOAT;  // depth resolves: grey, range logged
-        if ((desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && !half && !single) || desc.SampleDesc.Count != 1) return;
+        const UINT signedChannels = desc.Format == DXGI_FORMAT_R8G8_SNORM ? 2u : desc.Format == DXGI_FORMAT_R8G8B8A8_SNORM ? 4u : 0u;
+        if ((desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && !half && !single && !signedChannels) || desc.SampleDesc.Count != 1) return;
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -2314,7 +2358,9 @@ struct XenosBackend::Impl {
         if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return;
         context->CopyResource(staging, texture);
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+        if (SUCCEEDED(context->Map(staging, mip, D3D11_MAP_READ, 0, &mapped))) {
+            desc.Width = (std::max)(1u, desc.Width >> mip);
+            desc.Height = (std::max)(1u, desc.Height >> mip);
             BITMAPFILEHEADER file{};
             BITMAPINFOHEADER info{};
             info.biSize = sizeof(info);
@@ -2352,6 +2398,14 @@ struct XenosBackend::Impl {
                 for (UINT y = desc.Height; y-- > 0;) {
                     const uint8_t* source = static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch;
                     for (UINT x = 0; x < desc.Width; ++x) {
+                        if (signedChannels) {
+                            const auto* texel = reinterpret_cast<const int8_t*>(source) + x * signedChannels;
+                            row[x * 4] = 128;
+                            for (UINT c = 0; c < (std::min)(3u, signedChannels); ++c)
+                                row[x * 4 + 2 - c] = uint8_t(std::clamp(float(texel[c]) / 127.0f * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+                            row[x * 4 + 3] = 255;
+                            continue;
+                        }
                         if (single) {
                             float v;
                             std::memcpy(&v, source + x * 4, 4);
@@ -2390,7 +2444,7 @@ struct XenosBackend::Impl {
                          channelHigh[2], channelLow[3], channelHigh[3], special);
                 fclose(out);
             }
-            context->Unmap(staging, 0);
+            context->Unmap(staging, mip);
         }
         release(staging);
     }

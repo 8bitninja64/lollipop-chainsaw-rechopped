@@ -123,6 +123,7 @@ struct Emitter {
     // emitted; lowest CF index any jump, call or loop can transfer to.
     bool r0xWritten = false;
     bool lastFetchDirect = false;
+    uint32_t lastVertexStride = 0;
     uint32_t currentCf = 0;
     uint32_t firstBranchTarget = ~0u;
 
@@ -253,15 +254,9 @@ struct Emitter {
         const auto op = alu.scalarOpcode();
         const uint32_t swizzle = alu.swizzle(3);
         const char componentA = kComponents[((swizzle >> 6) + 3) & 3];
-        // Operand b is src3's Z slot when the vector op reads three operands (it shares src3),
-        // otherwise its X slot (Xenia's rule); the constant/temp forms always use X.
-        const auto vop = alu.vectorOpcode();
-        const bool threeOperandVector = vop == VectorOpcode::MulAdd || vop == VectorOpcode::CndEq ||
-                                        vop == VectorOpcode::CndGe || vop == VectorOpcode::CndGt ||
-                                        vop == VectorOpcode::Dot2Add;
-        const char componentB = alu.isScalarConstantOp() || !threeOperandVector
-                                    ? kComponents[swizzle & 3]
-                                    : kComponents[((swizzle >> 4) + 2) & 3];
+        // Scalar a/b read the W/X swizzle slots of src3, including when src3
+        // is shared with a three-operand vector instruction.
+        const char componentB = kComponents[swizzle & 3];
         std::string a, b;
         if (alu.isScalarConstantOp()) {
             // src3 is a constant; the second operand is a temporary.
@@ -458,12 +453,13 @@ struct Emitter {
             constant = lastVertexFetchConstant;
         } else {
             lastVertexFetchConstant = constant;
+            lastVertexStride = fetch.vertexStride();
             // The index is the raw vertex index when it comes from an unwritten r0.x and
             // no branch can reach this clause after r0 changes.
             lastFetchDirect = !fetch.sourceRelative() && fetch.sourceRegister() == 0 &&
                               fetch.vertexSourceComponent() == 0 && !r0xWritten && currentCf < firstBranchTarget;
             line("vfIndex = int(floor(" + tempRegister(fetch.sourceRegister(), fetch.sourceRelative()) + "." +
-                 kComponents[fetch.vertexSourceComponent()] + " + 0.5));");
+                 kComponents[fetch.vertexSourceComponent()] + (fetch.vertexIndexRounded() ? " + 0.5" : "") + "));");
         }
         auto [it, inserted] = vertexBindings.emplace(constant, uint32_t(vertexBindings.size()));
         if (inserted) {
@@ -474,15 +470,15 @@ struct Emitter {
         {
             auto& stream = result.info.vertexStreams[slot];
             stream.direct = stream.direct && lastFetchDirect;
-            stream.minStride = (std::min)(stream.minStride, fetch.vertexStride());
-            stream.maxStride = (std::max)(stream.maxStride, fetch.vertexStride());
+            stream.minStride = (std::min)(stream.minStride, lastVertexStride);
+            stream.maxStride = (std::max)(stream.maxStride, lastVertexStride);
             stream.minOffset = (std::min)(stream.minOffset, fetch.vertexOffset());
             stream.maxEnd = (std::max)(stream.maxEnd, fetch.vertexOffset() + vertexFormatDwords(fetch.vertexFormat()));
         }
         const std::string element = "[" + std::to_string(slot / 4) + "][" + std::to_string(slot % 4) + "]";
         line("{");
         ++indent;
-        line("uint address = g_vertexBase" + element + " + uint(vfIndex * " + std::to_string(fetch.vertexStride()) +
+        line("uint address = g_vertexBase" + element + " + uint(vfIndex * " + std::to_string(lastVertexStride) +
              " + " + std::to_string(fetch.vertexOffset()) + ") * 4;");
         auto word = [&](int n) {
             return "SwapEndian(VertexLoad(address + " + std::to_string(n * 4) + ", g_vertexEndian" + element +

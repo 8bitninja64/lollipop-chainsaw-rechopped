@@ -8,6 +8,115 @@ shader-cache entries after shared-page writes; the latest run renders correctly
 before/after the gate, during combat, and after death/Continue. Full Stage 00 and
 campaign completion remain unverified.
 
+## Current user priorities
+
+Finish skin and gameplay FX correctness before performance/features. The user will
+test campaign levels; local engineering tests should be visible and focused on
+renderer and engine behavior. Target stable 60 FPS, investigate higher rates only
+with timing checks, then validate higher resolutions and add optional cheats and
+appropriate modern settings. Existing settings already expose resolution scale,
+frame limit, remapping, HDR and post effects; availability is not certification.
+Measure frame-time percentiles and spikes, not only average FPS. Keep cheats off
+in correctness tests and avoid permanent save changes from temporary cheats.
+
+Skin26 (`LOLLIPOP_TRACE=file,nomips`) received positive user confirmation of skin
+appearance. `build/astra-audit/skin26/angle.png` also shows smooth skin in gameplay.
+This is a diagnostic result, not a reason to disable mipmaps permanently. A direct
+probe of the current `withMips` implementation produces correct signed texels and
+averages on WARP and the default hardware adapter. This initially missed the
+failure: the game explicitly selects the discrete RTX 3070. Skin27 with normal
+mips reproduced corruption; skin28 with only signed mips disabled was smooth.
+
+## Rendering follow-up: signed filtering and mip corruption
+
+Two independent defects now have synthetic D3D11 WARP regressions:
+
+- `translator.cpp::scalarExpression` incorrectly selected src3's Z swizzle slot
+  for scalar operand B when paired with a three-operand vector instruction. B is
+  the X slot. A paired MAD/ADD shader produces `(1,2,3,13)` with the old translator
+  and `(1,2,3,11)` with the correction. Both the local Tenchu Z translator and
+  [Xenia's operand decoder](https://github.com/xenia-project/xenia/blob/master/src/xenia/gpu/shader_translator.cc)
+  use X. No third-party implementation was copied.
+- Signed normal textures were uploaded as UNORM and reinterpreted after filtering.
+  The real WARP sample across signed +1/-1 returns -1 via that old path, instead
+  of zero. Uniform signed 8/16-bit formats now use native SNORM base views;
+  their shader post-conversion flags are cleared. The
+  texture key includes sign and endian mode. Mixed-sign formats remain a gap.
+
+These fixes are **not certification of Juliet's skin or FX**. Visible, silent
+local runs skin15 through skin23 still show the skin corruption. Uploaded CPU
+texture captures show intact smooth diffuse and normal maps. Full-resolution
+per-draw captures show speckles already in base shader `B6E3550A5EA9B8EA`, amplified
+by lighting shader `E996C84F24F2EB20`. Texture log lines precede their draw;
+count 19164 is the skin mesh in this intro capture, 25224 is clothing. Earlier
+interpretations that associated following texture lines with a draw were wrong.
+
+Skipping depth-prepass VS `BE798413D600BF1B`, marking vertex position precise,
+and disabling depth separately for either skin pixel shader did not remove the
+corruption. The precise-position experiment was removed. Those bypasses were
+diagnostic environment settings only, never default fixes. Test commands are
+in DEBUGGING.md; captures and game-derived shader dumps stay in ignored build/.
+Skin29 captured the actual normal texture and every mip after generation. Its top
+level is intact, but mip 1 already has a mean absolute error of 27.7 display-byte
+units versus a box average, reaching 117.5 at mip 10. Captures:
+`build/draw-captures/5319_1_t0.bmp` and `_m1.bmp` through `_m10.bmp`.
+The isolated original `withMips` path, explicitly selecting the RTX 3070 using
+DXGI high-performance adapter preference, reproduces the fault: alternating
+signed bytes +1/-1 become -128 at mip 1, rather than zero. This is independent
+of game code, assets, camera, depth and shader translation.
+
+The fix in `texture_sign.h::signedMipFormat` and `texture_cache.cpp::mipFormat`
+decodes signed base textures into floating-point mip chains before GenerateMips:
+8-bit SNORM becomes 16-bit float; 16-bit SNORM becomes 32-bit float, retaining
+channel count and enough precision for the source. Normal filtering stays on.
+The new `tests/signed_texture_mips.cpp` passes on WARP and explicitly selected
+RTX 3070: zero averages and negative channels survive every level. Skin30 is
+the visible normal-filtering validation run: `skin30/intro.png` and `route3.png`
+show smooth skin in close-up and gameplay. Attack trails and sparks are visible
+in `skin30/fx/burst_00005.bmp`; complete FX correctness remains unverified.
+The user requested manual playtesting now. End automated inputs and launch the
+fixed executable without LOLLIPOP_CONTROL or diagnostic shader/mip overrides.
+Wait for their FX observations before further visual changes. Performance and
+optional modern features remain the next requested priorities.
+
+### FX follow-up: vertex fetch addressing (user reports stretching in all FX)
+
+The user confirmed skin improvement but reported attack FX, particles/fire and
+screen effects still glitching/stretching. In fx31, particle vertex shaders
+`4D021C4DFD979494`, `096365FC8FCD3E03` and `D4076F19B5328D58` all encode
+vertex-fetch rounding bit 15 of word 1 as zero. The translator nevertheless
+emitted `floor(index + 0.5)` unconditionally. Fractional indices selecting one
+particle per four vertices therefore split the quad between different records.
+`ucode.h::vertexIndexRounded` now decodes that bit and `emitVertexFetch` floors
+without adding 0.5 unless rounding is requested.
+
+The same shaders contain mini-fetches in word 1 bit 30. `isMiniFetch` previously
+tested word 0 bit 19 (the required-one field), misclassifying them as full fetches.
+The corrected decoder retains the last full fetch's index, constant and stride.
+These semantics were independently checked against Xenia's vertex-fetch decoder
+and DXBC implementation; no third-party implementation was copied:
+https://github.com/xenia-project/xenia/blob/master/src/xenia/gpu/ucode.h
+https://github.com/xenia-project/xenia/blob/master/src/xenia/gpu/dxbc_shader_translator_fetch.cc
+
+`tests/shader_vertex_fetch.cpp` executes translated synthetic fetch instructions
+through a compute harness on D3D11 WARP. It covers flooring and rounding with
+quarter-step indices, and mini-fetch address reuse with an overwritten source,
+different encoded constant and zero encoded stride. The fixed version passes;
+restoring only unconditional rounding makes its numeric validation fail.
+Native build and all three captured particle-shader compilation checks pass.
+fx32 confirms c254.x=0.25 and c255.x=0.125 in the live particle draw, proving
+the actual index sequence is vertexID/4+0.125 (not merely a synthetic scenario).
+`fx32/game.png` restores the objective marker; `fx32/fxpaused.png` shows coherent
+street smoke/fire. After death/Continue, `fx32/attack/burst_00010.bmp` shows
+bounded chainsaw trails and sparks. Earlier combat2/3 bursts captured menus and
+combat4 captured death; they are not evidence of successful combat validation.
+Full-screen and remaining combat FX are not yet comprehensively verified.
+The local Tenchu Z reference has the same incorrect mini bit and unconditional
+rounding; do not restore either inherited implementation.
+Also investigate shader `FE51D02B4F505B7C`, rejected by FXC in the
+manual playtest log (X8000 invalid negate modifier, opcode 112). That shader has
+not yet been captured in fx31, and its causal connection to stretching is unproven.
+
 ## Confirmed primitive visibility defect (2026-10-30 follow-up)
 
 `runtime/gpu/null_gpu.cpp::executeType3`, EVENT_WRITE_ZPD (0x5B), compared

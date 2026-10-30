@@ -162,11 +162,12 @@ struct FetchInstruction {
     uint32_t vertexSourceComponent() const { return bits(0, 30, 2); }
     bool vertexSigned() const { return bits(1, 12, 1); }
     bool vertexInteger() const { return bits(1, 13, 1); }  // false: normalized fraction
+    bool vertexIndexRounded() const { return bits(1, 15, 1); }
     uint32_t vertexFormat() const { return bits(1, 16, 6); }
     int32_t vertexExpAdjust() const { return int32_t(bits(1, 24, 6) << 26) >> 26; }
     uint32_t vertexStride() const { return bits(2, 0, 8); }    // dwords
     uint32_t vertexOffset() const { return bits(2, 8, 22); }   // dwords
-    bool isMiniFetch() const { return bits(0, 19, 1) == 0; }   // reuses the previous full fetch's index
+    bool isMiniFetch() const { return bits(1, 30, 1); }  // reuses the previous full fetch's address
 
     // Texture fetch
     uint32_t textureConstant() const { return bits(0, 20, 5); }

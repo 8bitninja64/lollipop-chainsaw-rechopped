@@ -146,8 +146,34 @@ contents that the old page-valid shortcut would incorrectly have reused.
   textures (format, size, swizzle, sign), and resolves.
 - `dumpframe` writes resolved surfaces (FP16/R32 as extra images) to `build/resolved`.
 - `LOLLIPOP_TRACE=texdump` writes uploaded texture blocks to `build/textures`.
+- `LOLLIPOP_TRACE=nomips` disables generated mips for comparison;
+  `nomipssigned` disables only signed-texture mips. Neither is a default fix.
+- `LOLLIPOP_CAPTURE_DRAW_COUNT=<decimal index count>` saves the color target after
+  matching draws on a `traceframe`, under `build/draw-captures/`. Filenames include
+  frame, capture order and pixel-shader hash. Currently supports single-sample
+  RGBA8/FP16 targets. Texture-binding log lines precede the draw they belong to.
 - Shader-translator bugs: compare with Xenia's `shader_translator`/`ucode.h` rules; several fixes came
   from that (scalar operand slots, constant relative flags, maxas).
+
+GPU arithmetic regressions (synthetic data only, actual D3D11 WARP execution):
+
+```powershell
+. ./tools/vsenv.ps1
+clang-cl /nologo /std:c++20 /EHsc tests/shader_scalar_pair.cpp runtime/gpu/xenos/translator.cpp /Febuild/astra-audit/shader_scalar_pair.exe /Fobuild/astra-audit/ /link d3d11.lib d3dcompiler.lib
+& build/astra-audit/shader_scalar_pair.exe
+clang-cl /nologo /std:c++20 /EHsc tests/signed_texture_filter.cpp /Febuild/astra-audit/signed_texture_filter.exe /Fobuild/astra-audit/signed_texture_filter.obj /link d3d11.lib d3dcompiler.lib
+& build/astra-audit/signed_texture_filter.exe
+clang-cl /nologo /std:c++20 /EHsc tests/signed_texture_mips.cpp /Febuild/astra-audit/signed_texture_mips.exe /Fobuild/astra-audit/signed_texture_mips.obj /link d3d11.lib dxgi.lib
+& build/astra-audit/signed_texture_mips.exe
+& build/astra-audit/signed_texture_mips.exe --hardware
+clang-cl /nologo /std:c++20 /EHsc tests/shader_vertex_fetch.cpp runtime/gpu/xenos/translator.cpp /Febuild/astra-audit/shader_vertex_fetch.exe /Fobuild/astra-audit/ /link d3d11.lib d3dcompiler.lib
+& build/astra-audit/shader_vertex_fetch.exe
+```
+
+The paired MAD/ADD must produce `(1,2,3,11)`; the former Z-slot scalar operand
+produces alpha 13. The signed texture midpoint must be zero; unsigned filtering
+followed by signed reinterpretation produces -1. These are correctness tests,
+not proof that every material or effect renders correctly.
 - Shaders that use memexport are logged once (`uses memexport`); only `45DE25B687582BDC` (texture copy)
   is emulated.
 

@@ -5,6 +5,7 @@
 #include <map>
 #include <tuple>
 #include "../page_stamp.h"
+#include "texture_sign.h"
 
 namespace lc::gpu {
 
@@ -18,6 +19,7 @@ struct TextureFetch {
     uint32_t pitchTexels() const { return ((words[0] >> 22) & 0x1FF) * 32; }
     bool tiled() const { return words[0] >> 31; }
     uint32_t format() const { return words[1] & 0x3F; }
+    DXGI_FORMAT signedFormat() const { return signedTextureFormat(format(), (words[0] >> 2) & 255); }
     uint32_t endian() const { return (words[1] >> 6) & 3; }
     uint32_t baseAddress() const { return words[1] & 0xFFFFF000; }
     uint32_t width() const { return (words[2] & 0x1FFF) + 1; }    // 2D
