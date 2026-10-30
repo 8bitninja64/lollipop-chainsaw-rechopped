@@ -14,14 +14,18 @@ def verify(directory: Path) -> dict:
     snapshot = Snapshot(directory)
     objects = {snapshot.path(o): o for o in snapshot.objects}
 
-    def fields(path: str) -> dict:
-        return {k: v["value"] for k, v in snapshot.fields(objects[path]).items()}
+    def fields(path: str, *names: str) -> dict:
+        # Do not traverse unrelated live arrays to check scalar milestone state.
+        # Required objects/fields still fail closed if absent or unreadable.
+        return {k: v["value"] for k, v in snapshot.fields(objects[path], names=set(names)).items()}
 
-    pawn = fields("START_PL.TheWorld.PersistentLevel.ASH_JulietPawn_0")
-    mesh = fields(pawn["Mesh"])
-    streaming = fields("STAGE00_PL.TheWorld.LevelStreamingKismet_45")
+    pawn = fields("START_PL.TheWorld.PersistentLevel.ASH_JulietPawn_0", "Mesh", "bHidden")
+    mesh = fields(pawn["Mesh"], "LastSubmitTime", "LastRenderTime", "HiddenGame")
+    streaming = fields("STAGE00_PL.TheWorld.LevelStreamingKismet_45", "PackageName",
+                       "bShouldBeLoaded", "bShouldBeVisible", "LoadedLevel",
+                       "bIsVisible", "bHasLoadRequestPending")
     sequence = "St00_Sec01_Area_0_KIS.TheWorld.PersistentLevel.Main_Sequence."
-    triggered = [fields(sequence + f"ASH_SeqEvent_Used_{i}")["TriggerCount"] for i in (4, 5)]
+    triggered = [fields(sequence + f"ASH_SeqEvent_Used_{i}", "TriggerCount")["TriggerCount"] for i in (4, 5)]
     submit, render = mesh["LastSubmitTime"], mesh["LastRenderTime"]
     checks = {
         "correct_street_package": streaming["PackageName"] == "St00_Sec01_Area_0_1_KIS",

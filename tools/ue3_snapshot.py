@@ -82,7 +82,7 @@ class Snapshot:
                                         'input': self.word(targets + j * 8 + 4)} for j in range(size)]})
         return result
 
-    def fields(self, obj, cls=None, depth=0):
+    def fields(self, obj, cls=None, depth=0, names=None):
         result, seen = {}, set()
         if cls is None:
             cls = self.word(obj + 0x34)
@@ -90,6 +90,8 @@ class Snapshot:
             seen.add(cls)
             for prop in self.properties.get(cls, []):
                 key, kind = self.object_name(prop), self.kind(prop)
+                if names is not None and key not in names:
+                    continue
                 offset = self.word(prop + 0x54)
                 address = obj + offset
                 if kind == 'BoolProperty':

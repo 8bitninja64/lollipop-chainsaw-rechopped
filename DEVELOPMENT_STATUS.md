@@ -159,6 +159,34 @@ therefore remains provisional despite fixing the demonstrated cache-design error
 
 ## Independent findings
 
+### Fresh-process checkpoint load (trace13)
+
+The normal menu opened `savedrive:\AshGame.sav`, offered "Start from last
+checkpoint?", and restored visible Juliet at the gate. Normal Y/stick-down/X
+interactions then reached street enemies. This is direct evidence of checkpoint
+recognition and resumed progression, not full save compatibility certification.
+
+The first two sequential captures contained unreadable object-table targets.
+Live peeks subsequently showed a changed object pointer at slot 104127, so a
+cross-region dump cannot be assumed atomic even around a pause menu. The later
+`street_paused` capture has a readable object table. Selected-field verification
+confirms both Used trigger counts are 1 and the street is requested, loaded,
+visible, and not pending. Juliet is not hidden. However, submit/render times are
+136.076/224.176: the recent-render predicate fails. Do not loosen that predicate
+to turn a paused capture into a pass. A subsequent live capture was unreadable.
+
+The verifier now reads only its required reflected properties instead of expanding
+unrelated pawn arrays. It still rejects invalid object tables, missing required
+fields and failed predicates. Trace12 remains a pass; pre-fix trace5 remains a
+failure. Full snapshot reports retain their original strict behavior.
+
+`loaded.png` shows surface noise in the intro and `live.png` shows horizontal
+image discontinuities during an enemy grab. Their causes are unknown; distinguish
+capture/resolve synchronization from actual rendering with consecutive frame
+captures before changing GPU behavior. The game exited via the control-file quit
+command. All logs, inputs, hashes, screenshots and dumps remain local under
+`build/astra-audit/trace13/`. Full Stage 00 and campaign completion remain unverified.
+
 ### Original-binary toolchain verification, 2026-10-30
 
 **Verified:** Ghidra 12.1.4 headless imported the locally decoded XEX, saved and
