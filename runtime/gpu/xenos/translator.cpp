@@ -17,9 +17,10 @@ cbuffer SharedConstants : register(b1) {
     uint4 g_vertexBase[4];     // byte offset of each vertex buffer binding in guestData
     float4 g_textureSize[16];  // per texture binding: width, height, depth, 2^exp_adjust
     uint4 g_textureSwizzle[4]; // per texture binding: 3 bits per component (0-3 channel, 4 zero, 5 one)
-    float4 g_positionScale;    // guest clip space -> host clip space: xyz scale
+    float4 g_positionScale;    // guest clip space -> host clip space: xyz scale; w: 1 / resolution scale
     float4 g_positionOffset;   // xyz offset, multiplied by w
-    float4 g_alphaTest;        // x: function (0 never .. 7 always), y: reference, z: color clamp (7e3 targets)
+    float4 g_alphaTest;        // x: function (0 never .. 7 always), y: reference, z: color clamp (7e3 targets),
+                               // w: param gen register + 1 (0: off)
     float4 g_textureScale[8];  // per texture binding (xy even, zw odd): fetch size / host texture size
     uint4 g_draw;              // x: index list byte offset (0xFFFFFFFF: auto), y: index offset,
                                // z: bit 0 guest indices in guestMemory, bit 1 32-bit, bits 2-3 endian
@@ -914,9 +915,16 @@ struct Emitter {
         } else {
             hlsl += "struct PixelOutput {\n    float4 color[4] : SV_Target0;\n";
             if (result.info.writesDepth) hlsl += "    float depth : SV_Depth;\n";
-            hlsl += "};\nPixelOutput main(Interpolators input) {\n";
+            hlsl += "};\nPixelOutput main(Interpolators input, bool frontFace : SV_IsFrontFace) {\n";
             hlsl += "    float4 r[64];\n    [unroll] for (int i = 0; i < 16; ++i) r[i] = input.t[i];\n";
             hlsl += "    [unroll] for (int k = 16; k < 64; ++k) r[k] = 0.0;\n";
+            // Param gen (SQ_PROGRAM_CNTL bit 18): one interpolator register receives the guest
+            // pixel position, x's sign bit set for back faces (Xenia's layout).
+            hlsl += "    if (g_alphaTest.w > 0.0) {\n"
+                    "        float2 pixel = floor(input.position.xy * g_positionScale.w);\n"
+                    "        r[uint(g_alphaTest.w) - 1] = float4(frontFace ? pixel.x : asfloat(asuint(pixel.x) | 0x80000000u),\n"
+                    "                                            pixel.y, 0.0, 0.0);\n"
+                    "    }\n";
             hlsl += "    float4 oC[4];\n    [unroll] for (int j = 0; j < 4; ++j) oC[j] = 0.0;\n";
             hlsl += "    float4 oDepth = input.position.zzzz, oDiscard = 0.0;\n";
         }

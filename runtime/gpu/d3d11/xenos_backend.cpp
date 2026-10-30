@@ -1650,6 +1650,11 @@ struct XenosBackend::Impl {
         }
         const uint32_t colorFormat0 = (reg(reg::RB_COLOR_INFO) >> 16) & 0xF;
         shared.alphaTest[2] = colorFormat0 == 3 || colorFormat0 == 12 ? 31.875f : 0.0f;
+        // Param gen: SQ_PROGRAM_CNTL bit 18, register in SQ_CONTEXT_MISC bits 8-15.
+        shared.alphaTest[3] = (reg(reg::SQ_PROGRAM_CNTL) >> 18) & 1
+                                  ? float(((reg(reg::SQ_CONTEXT_MISC) >> 8) & 0xFF) + 1)
+                                  : 0.0f;
+        shared.positionScale[3] = 1.0f / renderScale;
         for (int i = 0; i < 16; ++i) {
             shared.textureSize[i][0] = shared.textureSize[i][1] = shared.textureSize[i][2] = 1.0f;
             shared.textureSize[i][3] = 1.0f;  // 2^exp_adjust of the fetch constant
