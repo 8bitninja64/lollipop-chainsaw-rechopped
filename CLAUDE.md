@@ -298,6 +298,18 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   decoder, no WAIT_REG_MEM stall. Next: find the camera mode / bBehindView logic or the Kismet
   wait (compare with the courtyard, where the camera works).
   Thread states: control command `threads` (recent functions + backtraces per guest thread).
+- UnrealScript tracer (runtime/kernel/script_trace.cpp): hooks UObject::CallFunction 8227D538 and
+  ProcessEvent 8227DC30 (vtable +0xF8), names via GNames 0x83367208 (entry name at +8); UObject:
+  +0x28 Outer, +0x2C Name, +0x34 Class; FFrame +0x10 Node (caller), +0x18 Code; GNatives 0x832E7168.
+  Control: scriptcount / scriptstop <file>, scriptlog <n>; env LOLLIPOP_SCRIPT_FILTER=a,b and
+  LOLLIPOP_SCRIPT_LINECHECK=<function> (logs UWorld::SingleLineCheck 82572130 inside it). Memory
+  dumps for offline RE: control `dump <addr> <size> <file>`.
+  Street camera findings: ASH_CameraModeOverShoulder runs every frame; ASH_JulietPawn.TestCameraFade
+  hides Juliet's meshes (camera too close); every PreventCameraPenetration line check misses, so the
+  short camera distance comes from the mode's own calculation (CalcCameraDist / UpdateAndGetParams).
+- Startup logos: [game] skip_intro (default on) serves Movies/CL_*.bik as LS_CM_Black.bik with its
+  frame rate patched to 3000/1 (imports_io.cpp speedUpIntro); the title screen is up ~10 s after
+  launch instead of ~40. A missing logo movie hangs TITLELOGO_PL, so do not make them fail.
 - Known visual problems: some distant objects still render black in places; the exposure
   and fog strength were not compared with real hardware.
 - Frame rate: ~58-60 fps in stage 00 with frame_rate_limit 60 or 0 (the title seems to cap

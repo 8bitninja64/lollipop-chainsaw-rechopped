@@ -33,6 +33,7 @@ struct Settings {
     // Game
     std::string disc;             // the disc image chosen on the first start (UTF-8)
     bool updateCheck = true;      // look for a newer release on GitHub at startup (F1 > Update)
+    bool skipIntro = true;        // skip the logo movies at startup (Movies/CL_*.bik)
     // Audio
     int volume = 100;             // master volume, percent
     bool mute = false;

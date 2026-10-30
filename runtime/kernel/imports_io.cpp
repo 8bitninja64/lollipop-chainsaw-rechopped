@@ -3,6 +3,7 @@
 #include "filesystem.h"
 #include "guest/host.h"
 #include "xdvdfs.h"
+#include "host/settings.h"
 #include <algorithm>
 #include <map>
 #include <shared_mutex>
@@ -40,6 +41,7 @@ struct FileObject : KernelObject {
     DiscImage::Entry entry;
     std::string guestPath;
     bool directory = false;
+    bool skippedIntro = false;  // a startup logo served as the black clip at 100x speed
     std::mutex mutex;
     uint64_t position = 0;
     // NtQueryDirectoryFile: the entries, listed at the first query (or a restart).
@@ -109,6 +111,20 @@ bool resolveAttributes(uint32_t attributes, Location& location, std::string& gue
     return resolveLocation(guestName, location);
 }
 
+// The black clip's Bink header says 30 frames at 30/1 fps: 3000/1 plays it in 10 ms.
+void speedUpIntro(const FileObject& file, uint64_t position, uint8_t* data, int64_t count) {
+    constexpr uint64_t kFrameRate = 0x1C;  // u32 little-endian numerator
+    if (!file.skippedIntro || count <= 0 || position > kFrameRate || position + uint64_t(count) < kFrameRate + 4) return;
+    const uint32_t fast = 3000;
+    std::memcpy(data + (kFrameRate - position), &fast, 4);
+}
+
+bool isIntroMovie(const std::string& discPath) {
+    std::string path = discPath;
+    std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return char(tolower(c)); });
+    return path.rfind("ashgame/movies/cl_", 0) == 0 && path.size() > 4 && path.compare(path.size() - 4, 4, ".bik") == 0;
+}
+
 // Disc images are read-only: files and directories open as they are, nothing is created.
 uint32_t openDiscFile(PPCContext& ctx, uint32_t handleOut, uint32_t access, const Location& location,
                       const std::string& guestName, uint32_t ioStatus, uint32_t disposition, uint32_t options) {
@@ -116,6 +132,15 @@ uint32_t openDiscFile(PPCContext& ctx, uint32_t handleOut, uint32_t access, cons
     const bool wantDirectory = options & 0x1, wantFile = options & 0x40;
     const bool write = access & (0x40000000 | 0x2 | 0x4 | 0x10000);
     uint32_t status = kStatusSuccess;
+    // The startup logos (TITLELOGO_PL plays Movies/CL_Warner, CL_Kadokawa, CL_GhM, CL_UTech and
+    // CL_Scaleform) open as the disc's 5 KB black clip, so the title screen follows within a
+    // second. (A missing logo movie hangs the logo level.)
+    bool skippedIntro = false;
+    if (entry && host::settings().skipIntro && isIntroMovie(location.discPath))
+        if (const DiscImage::Entry* black = location.disc->find("AshGame/Movies/LS_CM_Black.bik")) {
+            entry = black;
+            skippedIntro = true;
+        }
     if (!entry) {
         const size_t slash = location.discPath.find_last_of('/');
         const DiscImage::Entry* parent =
@@ -142,6 +167,7 @@ uint32_t openDiscFile(PPCContext& ctx, uint32_t handleOut, uint32_t access, cons
     object->entry = *entry;
     object->guestPath = guestName;
     object->directory = entry->directory;
+    object->skippedIntro = skippedIntro;
     store32(handleOut, createHandle(object));
     completeIo(ioStatus, kStatusSuccess, 1);  // FILE_OPENED
     LC_TRACE("file", "[file] open %s ok (disc)", guestName.c_str());
@@ -326,6 +352,7 @@ LC_IMPORT(NtReadFile) {
     memory->prepareHostWrite(buffer, length);  // ReadFile cannot write write-watched pages
     if (file->disc) {
         const int64_t count = file->disc->read(file->entry, file->position, memory->host(buffer), length);
+        speedUpIntro(*file, file->position, memory->host(buffer), count);
         ok = count >= 0;
         read = ok ? DWORD(count) : 0;
         if (!ok) SetLastError(ERROR_READ_FAULT);
@@ -621,6 +648,7 @@ uint32_t segmentIo(PPCContext& ctx, bool write) {
         if (file->disc) {
             memory->prepareHostWrite(page, count);
             const int64_t got = file->disc->read(file->entry, file->position, memory->host(page), count);
+            speedUpIntro(*file, file->position, memory->host(page), got);
             ok = got >= 0;
             moved = ok ? DWORD(got) : 0;
         } else {

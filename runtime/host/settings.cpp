@@ -21,6 +21,8 @@ const char* kDefaultFile = R"(; Lollipop Chainsaw Recomp settings. Delete this f
 disc =
 ; Look for a newer release on GitHub when the game starts (F1 > Update installs it).
 update_check = true
+; Skip the publisher and middleware logo movies at startup (straight to the title screen).
+skip_intro = true
 
 [display]
 ; Borderless fullscreen (Alt+Enter or F11 toggles it while playing).
@@ -159,6 +161,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
         if (section == "game") {
             if (key == "disc") settings.disc = value;
             else if (key == "update_check") settings.updateCheck = parseBool(value);
+            else if (key == "skip_intro") settings.skipIntro = parseBool(value);
         } else if (section == "display") {
             if (key == "fullscreen") settings.fullscreen = parseBool(value);
             else if (key == "window_width") settings.windowWidth = (std::max)(320, std::stoi(value));
@@ -311,6 +314,7 @@ void saveSettings() {
     std::vector<std::tuple<std::string, std::string, std::string>> values = {
         {"game", "disc", s.disc},
         {"game", "update_check", text(s.updateCheck)},
+        {"game", "skip_intro", text(s.skipIntro)},
         {"display", "fullscreen", text(s.fullscreen)},
         {"display", "vsync", text(s.vsync)},
         {"display", "resolution_scale", scaleText(s.resolutionScale)},
