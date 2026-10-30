@@ -1464,13 +1464,30 @@ struct XenosBackend::Impl {
                 for (int i = 0; i < 4; ++i)
                     if (colorViews[i] && ((colorMask >> (i * 4)) & 0xF)) context1->ClearView(colorViews[i], color, &hostRect, 1);
             }
-            release(context1);
             if (depthView) {
                 const UINT flags = ((depthControl >> 2) & 1 ? D3D11_CLEAR_DEPTH : 0) |
                                    (depthControl & 1 ? D3D11_CLEAR_STENCIL : 0);
                 const uint32_t stencil = reg(reg::RB_STENCILREFMASK);
-                if (flags) context->ClearDepthStencilView(depthView, flags, std::clamp(vertex(0, 2), 0.0f, 1.0f), UINT8(stencil & 0xFF));
+                const float depth = std::clamp(vertex(0, 2), 0.0f, 1.0f);
+                if (flags) context->ClearDepthStencilView(depthView, flags, depth, UINT8(stencil & 0xFF));
+                // EDRAM is one memory: the depth written here also lands in a 32-bit color
+                // target at the same base (the XDK clears color buffers this way; Lollipop
+                // Chainsaw's bottom strip otherwise kept the previous frame).
+                const uint32_t depthBase = reg(reg::RB_DEPTH_INFO) & 0xFFF;
+                if (context1 && flags == (D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL))
+                    for (const auto& [key, target] : renderTargets) {
+                        const auto& [base, keyPitch, format, samples, isDepth] = key;
+                        if (base != depthBase || keyPitch != pitch || samples != 1 || isDepth || !target.color ||
+                            (format != 0 && format != 1))
+                            continue;
+                        const uint32_t packed = uint32_t(depth * 16777215.0f) << 8 | (stencil & 0xFF);
+                        const float color[4] = {((packed >> 16) & 0xFF) / 255.0f, ((packed >> 8) & 0xFF) / 255.0f,
+                                                (packed & 0xFF) / 255.0f, (packed >> 24) / 255.0f};
+                        const D3D11_RECT hostRect = scaled(rect);
+                        context1->ClearView(target.color, color, &hostRect, 1);
+                    }
             }
+            release(context1);
             if (traceFrame())
                 logf("[draw]   XDK clear %ld,%ld-%ld,%ld color %d depth %d", rect.left, rect.top, rect.right, rect.bottom,
                      colorViews[0] != nullptr, depthView != nullptr);
