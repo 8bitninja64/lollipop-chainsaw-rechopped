@@ -91,6 +91,17 @@ void postNotification(ListenerObject& listener, uint32_t id, uint32_t parameter)
     setEvent(listener.dispatcher);
 }
 
+// System UI (guide screens) opens and closes at once here, but titles pause while it is
+// up and wait for the XN_SYS_UI notification saying it closed.
+void notifySystemUi() {
+    std::lock_guard lock(listenerMutex);
+    for (const auto& weak : listeners)
+        if (auto listener = weak.lock(); listener && (listener->areas & 1)) {
+            postNotification(*listener, 0x00000009, 1);  // XN_SYS_UI: shown
+            postNotification(*listener, 0x00000009, 0);  // XN_SYS_UI: hidden
+        }
+}
+
 // ---- Profile settings ----------------------------------------------------------
 // Setting ids encode type (bits 28-31) and size (bits 16-27).
 
@@ -365,10 +376,14 @@ LC_IMPORT(XamShowDeviceSelectorUI) {
     // (user, contentType, flags, totalRequested u64, deviceId*, overlapped)
     LC_TRACE("xam", "[xam] XamShowDeviceSelectorUI user %u type %08X flags %08X", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
     store32(ctx.r7.u32, kHardDrive);
+    notifySystemUi();
     ctx.r3.u64 = complete(ctx.r8.u32, kErrorSuccess);
 }
 
-LC_IMPORT(XamShowSigninUI) { ctx.r3.u64 = kErrorSuccess; }
+LC_IMPORT(XamShowSigninUI) {
+    notifySystemUi();
+    ctx.r3.u64 = kErrorSuccess;
+}
 LC_IMPORT(XamShowGamerCardUIForXUID) { ctx.r3.u64 = complete(ctx.r5.u32, kErrorSuccess); }
 
 namespace {
@@ -376,8 +391,16 @@ void answerMessageBox(PPCContext& ctx, uint32_t overlapped) {
     // (user, title, text, buttonCount, buttons*, activeButton, flags, result*, overlapped)
     const auto text = loadWideString(ctx.r5.u32);
     std::string narrow(text.begin(), text.end());
-    logf("[xam] message box answered with button %u: %s", ctx.r8.u32, narrow.c_str());
-    store32(ctx.r10.u32, ctx.r8.u32);
+    // The default button, except for offers to sign in to Xbox LIVE: there is no LIVE, so
+    // they get the last button (No/Cancel) instead of a sign-in the title then waits for.
+    uint32_t button = ctx.r8.u32;
+    std::string lowered = narrow;
+    for (char& c : lowered) c = char(tolower((unsigned char)c));
+    if (ctx.r6.u32 > 1 && (lowered.find("live") != std::string::npos || lowered.find("sign in") != std::string::npos))
+        button = ctx.r6.u32 - 1;
+    logf("[xam] message box answered with button %u of %u: %s", button, ctx.r6.u32, narrow.c_str());
+    store32(ctx.r10.u32, button);
+    notifySystemUi();
     ctx.r3.u64 = complete(overlapped, kErrorSuccess);
 }
 }  // namespace
@@ -389,6 +412,7 @@ LC_IMPORT(XamShowKeyboardUI) {
     // (user, flags, defaultText, title, description, buffer, length, overlapped)
     const auto text = loadWideString(ctx.r5.u32);
     writeWide(ctx.r8.u32, text, (std::max)(ctx.r9.u32, 1u));
+    notifySystemUi();
     ctx.r3.u64 = complete(ctx.r10.u32, kErrorSuccess);
 }
 
@@ -422,6 +446,7 @@ LC_IMPORT(XNotifyGetNext) {
         if (ctx.r6.u32) store32(ctx.r6.u32, it->second);
         listener->queue.erase(it);
         if (listener->queue.empty()) resetEvent(listener->dispatcher);
+        LC_TRACE("xam", "[xam] XNotifyGetNext delivers %08X (%08X)", load32(ctx.r5.u32), ctx.r6.u32 ? load32(ctx.r6.u32) : 0);
         ctx.r3.u64 = 1;
         return;
     }

@@ -813,6 +813,7 @@ struct XenosBackend::Impl {
     // ---- State objects ---------------------------------------------------------------
     std::map<std::array<uint32_t, 5>, ID3D11BlendState*> blendStates;
     std::map<std::pair<uint32_t, uint32_t>, ID3D11DepthStencilState*> depthStates;
+    static constexpr uint64_t kXdkClearVs = 0x3AB766E338A19A76ull;  // D3D's clear rectangle
     std::map<uint32_t, ID3D11RasterizerState*> rasterStates;
     std::map<uint32_t, ID3D11SamplerState*> samplers;
     TextureCache textures;
@@ -1291,8 +1292,16 @@ struct XenosBackend::Impl {
 
         // Render targets.
         const uint32_t surfaceInfo = reg(reg::RB_SURFACE_INFO);
-        const uint32_t pitch = surfaceInfo & 0x3FFF;
-        const uint32_t samples = 1u << ((surfaceInfo >> 16) & 3);
+        uint32_t pitch = surfaceInfo & 0x3FFF;
+        uint32_t samples = 1u << ((surfaceInfo >> 16) & 3);
+        // D3D clears EDRAM through a half-size 4x MSAA surface that aliases the real 1x one
+        // (2x2 samples = 2x2 pixels of it). Draw such passes into the 1x surface at twice the
+        // coordinates, so the clear reaches the target the title resolves afterwards.
+        const bool aliased4x = samples == 4;
+        if (aliased4x) {
+            pitch *= 2;
+            samples = 1;
+        }
         const uint32_t colorMask = reg(reg::RB_COLOR_MASK);
         ID3D11RenderTargetView* colorViews[4] = {};
         RenderTarget* firstTarget = nullptr;
@@ -1327,6 +1336,47 @@ struct XenosBackend::Impl {
             ++dropped[4];
             return;
         }  // target
+
+        // The XDK's clear (a rectangle through the aliased 4x surface, see aliased4x): the host
+        // draw of it rasterized nothing, so clear the 1x targets directly. Color comes from
+        // pixel constant 0, depth from the rectangle's z, stencil from the reference value.
+        if (aliased4x && primitive == 8 && vsHash == kXdkClearVs) {
+            const uint32_t fetch0 = reg(reg::SHADER_CONSTANT_FETCH_00_0) & ~3u;
+            const uint32_t endian = reg(reg::SHADER_CONSTANT_FETCH_00_0 + 1) & 3;
+            auto vertex = [&](int index, int component) {  // 28-byte vertices: x, y, z, ...
+                uint32_t raw;
+                std::memcpy(&raw, memory->host(Memory::fromPhysical(fetch0 + index * 28 + component * 4)), 4);
+                return asFloat(gpuSwap(raw, endian));
+            };
+            float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+            for (int v = 0; v < 3; ++v) {
+                minX = (std::min)(minX, vertex(v, 0)); maxX = (std::max)(maxX, vertex(v, 0));
+                minY = (std::min)(minY, vertex(v, 1)); maxY = (std::max)(maxY, vertex(v, 1));
+            }
+            auto edge = [](float value) { return LONG(std::floor(value + 0.5f)) * 2; };
+            const D3D11_RECT rect{edge(minX), edge(minY), edge(maxX), edge(maxY)};
+            ID3D11DeviceContext1* context1 = nullptr;
+            context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&context1));
+            if (context1 && rect.right > rect.left && rect.bottom > rect.top) {
+                const D3D11_RECT hostRect = scaled(rect);
+                float color[4];
+                for (int i = 0; i < 4; ++i) color[i] = asFloat(reg(reg::SHADER_CONSTANT_000_X + 256 * 4 + i));
+                for (int i = 0; i < 4; ++i)
+                    if (colorViews[i] && ((colorMask >> (i * 4)) & 0xF)) context1->ClearView(colorViews[i], color, &hostRect, 1);
+            }
+            release(context1);
+            if (depthView) {
+                const UINT flags = ((depthControl >> 2) & 1 ? D3D11_CLEAR_DEPTH : 0) |
+                                   (depthControl & 1 ? D3D11_CLEAR_STENCIL : 0);
+                const uint32_t stencil = reg(reg::RB_STENCILREFMASK);
+                if (flags) context->ClearDepthStencilView(depthView, flags, std::clamp(vertex(0, 2), 0.0f, 1.0f), UINT8(stencil & 0xFF));
+            }
+            if (traceFrame())
+                logf("[draw]   XDK clear %ld,%ld-%ld,%ld color %d depth %d", rect.left, rect.top, rect.right, rect.bottom,
+                     colorViews[0] != nullptr, depthView != nullptr);
+            forgetBoundState();
+            return;
+        }
 
         // Uploads: vertex data per binding, then the index list.
         SharedConstants shared{};
@@ -1413,6 +1463,11 @@ struct XenosBackend::Impl {
             offset[0] += 0.5f;
             offset[1] += 0.5f;
         }
+        if (aliased4x)
+            for (int axis = 0; axis < 2; ++axis) {
+                scale[axis] *= 2;
+                offset[axis] *= 2;
+            }
         shared.positionScale[0] = scale[0] * 2.0f / width;
         shared.positionScale[1] = -scale[1] * 2.0f / height;
         shared.positionScale[2] = scale[2];
@@ -1535,6 +1590,12 @@ struct XenosBackend::Impl {
             scissor.right = (std::max)(LONG(0), scissor.right + dx);
             scissor.top = (std::max)(LONG(0), scissor.top + dy);
             scissor.bottom = (std::max)(LONG(0), scissor.bottom + dy);
+        }
+        if (aliased4x) {
+            scissor.left *= 2;
+            scissor.top *= 2;
+            scissor.right = (std::min)(LONG(8192), scissor.right * 2);
+            scissor.bottom = (std::min)(LONG(8192), scissor.bottom * 2);
         }
         const D3D11_RECT hostScissor = scaled(scissor);
         if (!bound.valid || std::memcmp(&hostScissor, &bound.scissor, sizeof(hostScissor)) != 0) {
@@ -1737,6 +1798,33 @@ struct XenosBackend::Impl {
             while (context->GetData(statistics, &data, sizeof(data), 0) == S_FALSE) {}
             logf("[draw]   stats: vs %llu, clipper in %llu out %llu, ps %llu", data.VSInvocations, data.CInvocations,
                  data.CPrimitives, data.PSInvocations);
+            // LOLLIPOP_TRACE=d3ddebug: the debug layer's messages about this draw.
+            ID3D11InfoQueue* queue = nullptr;
+            if (SUCCEEDED(device->QueryInterface(__uuidof(ID3D11InfoQueue), reinterpret_cast<void**>(&queue)))) {
+                for (UINT64 i = 0, n = queue->GetNumStoredMessages(); i < n && i < 8; ++i) {
+                    SIZE_T length = 0;
+                    queue->GetMessage(i, nullptr, &length);
+                    std::vector<char> buffer(length);
+                    auto* message = reinterpret_cast<D3D11_MESSAGE*>(buffer.data());
+                    if (SUCCEEDED(queue->GetMessage(i, message, &length)))
+                        logf("[draw]   d3d11: %.*s", int(message->DescriptionByteLength), message->pDescription);
+                }
+                queue->ClearStoredMessages();
+                queue->Release();
+            }
+            if (primitive == 8) {  // rectangle lists (clears, copies): the vertices of fetch constant 0
+                const uint32_t fetch0 = reg(reg::SHADER_CONSTANT_FETCH_00_0) & ~3u;
+                const uint32_t endian = reg(reg::SHADER_CONSTANT_FETCH_00_0 + 1) & 3;
+                std::string verts;
+                char cell[32];
+                for (int i = 0; i < 16; ++i) {
+                    uint32_t raw;
+                    std::memcpy(&raw, memory->host(Memory::fromPhysical(fetch0 + i * 4)), 4);
+                    snprintf(cell, sizeof(cell), " %.2f", asFloat(gpuSwap(raw, endian)));
+                    verts += cell;
+                }
+                logf("[draw]   fetch0 %08X:%s", fetch0, verts.c_str());
+            }
             release(statistics);
         }
         ++draws;
