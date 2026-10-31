@@ -6,6 +6,8 @@
 #include <dxgi1_6.h>
 #include <cstdint>
 #include <utility>
+#include <mutex>
+#include "display_gamma.h"
 
 namespace lc::gpu {
 
@@ -15,6 +17,7 @@ public:
     bool ready() const { return context_ != nullptr; }
     ID3D11Device* device() const { return device_; }
     ID3D11DeviceContext* context() const { return context_; }
+    void writeDisplayGamma(uint32_t index, uint32_t packed, uint32_t mask);
 
     // Shows a frame. `source` is the front buffer contents when available;
     // `swapRedBlue` is set when it was resolved with red and blue exchanged. `sceneOnly`
@@ -31,6 +34,10 @@ public:
     bool takeSuspicious() { return std::exchange(lastCaptureSuspicious_, false); }
 
 private:
+    DisplayGamma displayGamma_;
+    std::mutex displayGammaMutex_;
+    bool displayGammaDirty_ = true;
+    ID3D11Buffer* displayGammaConstants_ = nullptr;
     // HDR10 output (settings hdr, with Windows HDR on for the window's monitor): the game
     // image and the F1 menu are drawn into SDR textures, then expanded into the HDR back
     // buffer (inverse tone map, Rec.2020, PQ). Otherwise frames go to the back buffer as before.

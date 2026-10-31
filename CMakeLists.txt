@@ -101,6 +101,17 @@ add_library(LollipopRuntime OBJECT
     runtime/audio/audio_driver.cpp
     runtime/audio/xma.cpp)
 target_include_directories(LollipopRuntime PUBLIC "${CMAKE_SOURCE_DIR}/runtime" "${LOLLIPOP_SIMDE_DIR}")
+# Translation-cache invalidation is automatic, including decoder/prelude/header changes.
+file(GLOB shader_inputs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/gpu/xenos/*.cpp" "${CMAKE_SOURCE_DIR}/runtime/gpu/xenos/*.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${shader_inputs})
+set(shader_fingerprint_input "${CMAKE_SYSTEM_NAME};${CMAKE_CXX_COMPILER_ID};${CMAKE_CXX_COMPILER_VERSION}")
+foreach(shader_input IN LISTS shader_inputs)
+    file(SHA256 "${shader_input}" shader_input_hash)
+    string(APPEND shader_fingerprint_input ";${shader_input_hash}")
+endforeach()
+string(SHA256 LOLLIPOP_SHADER_FINGERPRINT "${shader_fingerprint_input}")
+configure_file(tools/shader_fingerprint.h.in "${CMAKE_CURRENT_BINARY_DIR}/shader_fingerprint.h" @ONLY)
+target_include_directories(LollipopRuntime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 if(WIN32)
     target_compile_options(LollipopRuntime PRIVATE /clang:-msse4.1 -Wno-unused-parameter /Z7)
 else()

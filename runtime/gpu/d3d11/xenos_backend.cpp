@@ -1,6 +1,9 @@
 #include "shader_compile.h"
 #include "polygon_offset.h"
 #include "resolve_format.h"
+#include "lookup_atlas.h"
+#include "translation_cache.h"
+#include "shader_fingerprint.h"
 #include "xenos_backend.h"
 #include "gpu/registers.h"
 #include "gpu/d3d11/texture_cache.h"
@@ -534,8 +537,12 @@ struct XenosBackend::Impl {
         // passes can present a black frame, and skipping geometry corrupts depth.
         // Wait only on first use; ready cache entries retain the cheap fast path.
         if (!entry.done.load(std::memory_order_acquire)) {
+            const auto waitStart = std::chrono::steady_clock::now();
             LC_TRACE("compile", "[d3d11] waiting for required shader %016llX", (unsigned long long)hash);
             entry.done.wait(false, std::memory_order_acquire);
+            addTime(hostTime[6], waitStart);
+            LC_TRACE("compile", "[d3d11] shader wait %016llX %.2f ms", (unsigned long long)hash,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
         }
         if (entry.failed) return nullptr;
         return &entry;
@@ -544,7 +551,29 @@ struct XenosBackend::Impl {
     // Translates and compiles one shader into entry (any thread: the D3D11 device
     // is thread-safe for resource creation).
     void build(uint64_t hash, xenos::ShaderType type, const std::vector<uint32_t>& words, CompiledShader& entry) {
-        auto translated = xenos::translate(xenos::decode(type, words));
+        const auto translateStart = std::chrono::steady_clock::now();
+        char translatedName[112];
+        snprintf(translatedName, sizeof(translatedName), "%u_%016llX_%.64s.translation",
+                 unsigned(type), (unsigned long long)hash, kShaderTranslatorFingerprint);
+        const auto translatedPath = shaderCacheDirectory() / translatedName;
+        // Translation-time diagnostics must participate in validation as well.
+        // Shader output overrides below are applied after this cache is loaded.
+        static const std::string translationFingerprint = [] {
+            std::string value = kShaderTranslatorFingerprint;
+            char noForward[8]{};
+            if (GetEnvironmentVariableA("LOLLIPOP_NO_FORWARD_CF", noForward, sizeof(noForward)) && noForward[0] == '1')
+                value += "-no-forward-cf";
+            return value;
+        }();
+        xenos::TranslatedShader translated;
+        const bool translationHit = loadTranslation(translatedPath, translationFingerprint, type, words, translated);
+        if (!translationHit) {
+            translated = xenos::translate(xenos::decode(type, words));
+            saveTranslation(translatedPath, translationFingerprint, type, words, translated);
+        }
+        LC_TRACE("compile", "[d3d11] translation %s %016llX %.2f ms", translationHit ? "hit" : "miss",
+                 (unsigned long long)hash,
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count());
         entry.info = translated.info;
         // LOLLIPOP_PS_OVERRIDE=<hash>=<hlsl> replaces that pixel shader's color output, e.g. r[6].
         static const std::string override = [] {
@@ -612,7 +641,6 @@ struct XenosBackend::Impl {
         }
         LC_TRACE("compile", "[d3d11] %s %s shader %016llX (%zu cached)", code ? "loading" : "compiling",
                  pixel ? "pixel" : "vertex", (unsigned long long)hash, size_t(0));
-        const auto compileStart = std::chrono::steady_clock::now();
         struct CompileTimer {
             std::chrono::steady_clock::time_point start;
             uint64_t hash;
@@ -620,7 +648,7 @@ struct XenosBackend::Impl {
                 LC_TRACE("compile", "[d3d11] shader %016llX ready in %.0f ms", (unsigned long long)hash,
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
             }
-        } compileTimer{compileStart, hash};
+        } compileTimer{translateStart, hash}; // Include translation and disk reads, not only FXC/device creation.
         bool recovered = false;
         if (!code &&
             SUCCEEDED(compileShader(translated.hlsl.data(), translated.hlsl.size(), profile, flags, &code, &errors, recovered))) {
@@ -713,6 +741,7 @@ struct XenosBackend::Impl {
         ID3D11ShaderResourceView* view = nullptr;  // single-sample targets only
         ID3D11ShaderResourceView* depthView = nullptr;  // depth targets (multisampled or not)
         UINT width = 0, height = 0, samples = 1;
+        bool nativeLookup = false;
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     };
     std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, bool>, RenderTarget> renderTargets;
@@ -791,6 +820,7 @@ struct XenosBackend::Impl {
         ID3D11Texture2D* texture = nullptr;
         ID3D11ShaderResourceView* view = nullptr;
         UINT width = 0, height = 0;
+        bool nativeSize = false;
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         uint32_t guestSize = 0;  // bytes covered in guest memory (tiled, 4 bytes per pixel)
         ID3D11RenderTargetView* target = nullptr;
@@ -829,18 +859,18 @@ struct XenosBackend::Impl {
         return &it->second;
     }
 
-    ResolvedTexture* resolvedTexture(uint32_t address, UINT width, UINT height, DXGI_FORMAT format) {
+    ResolvedTexture* resolvedTexture(uint32_t address, UINT width, UINT height, DXGI_FORMAT format, bool nativeSize = false) {
         auto& entry = resolved[address];
         entry.guestSize = ((width + 31) & ~31u) * ((height + 31) & ~31u) * 4;
-        if (entry.texture && (entry.width != width || entry.height != height || entry.format != format)) {
+        if (entry.texture && (entry.width != width || entry.height != height || entry.format != format || entry.nativeSize != nativeSize)) {
             release(entry.target);
             release(entry.view);
             release(entry.texture);
         }
         if (!entry.texture) {
             D3D11_TEXTURE2D_DESC desc{};
-            desc.Width = scaled(UINT(width));
-            desc.Height = scaled(UINT(height));
+            desc.Width = nativeSize ? width : scaled(UINT(width));
+            desc.Height = nativeSize ? height : scaled(UINT(height));
             desc.MipLevels = 1;
             desc.ArraySize = 1;
             desc.Format = format;
@@ -853,6 +883,7 @@ struct XenosBackend::Impl {
             entry.width = width;
             entry.height = height;
             entry.format = format;
+            entry.nativeSize = nativeSize;
         }
         return &entry;
     }
@@ -909,7 +940,8 @@ struct XenosBackend::Impl {
         if (entry.volume && entry.volumeFrame == entry.sliceFrame && entry.volumeSlices == depth) return entry.volumeView;
         D3D11_TEXTURE2D_DESC slice{};
         entry.slices[0]->GetDesc(&slice);
-        const UINT w = (std::min)(scaled(width), slice.Width), h = (std::min)(scaled(height), slice.Height);
+        const UINT w = (std::min)(entry.nativeSize ? width : scaled(width), slice.Width);
+        const UINT h = (std::min)(entry.nativeSize ? height : scaled(height), slice.Height);
         D3D11_TEXTURE3D_DESC existing{};
         if (entry.volume) entry.volume->GetDesc(&existing);
         if (!entry.volume || existing.Width != w || existing.Height != h || existing.Depth != depth ||
@@ -1036,6 +1068,9 @@ struct XenosBackend::Impl {
     // ---- Setup ---------------------------------------------------------------------
     Impl(D3D11Renderer& r, const std::atomic<uint32_t>* regs, ShaderSource source)
         : renderer(r), device(r.device()), context(r.context()), registers(regs), shaderSource(std::move(source)) {
+        logf("[d3d11] render scale %.2f (720p scene %ux%u), guest 2x MSAA -> host %ux, frame cap %d, vsync %d",
+             renderScale, scaled(UINT(1280)), scaled(UINT(720)), msaaSamples,
+             host::settings().frameRateLimit, host::settings().vsync);
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = kRingSize;
         desc.Usage = D3D11_USAGE_DYNAMIC;
@@ -1144,10 +1179,12 @@ struct XenosBackend::Impl {
         rectangles = false;
         out.clear();
         switch (primitive) {
-        case 1: topology = D3D11_PRIMITIVE_TOPOLOGY_POINTLIST; out = indices; break;
-        case 2: topology = D3D11_PRIMITIVE_TOPOLOGY_LINELIST; out = indices; break;
-        case 3: topology = D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP; out = indices; break;
-        case 4: topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST; out = indices; break;
+        // Both vectors are persistent scratch storage. Lists need no topology
+        // conversion: transfer the decoded indices instead of copying them again.
+        case 1: topology = D3D11_PRIMITIVE_TOPOLOGY_POINTLIST; out.swap(indices); break;
+        case 2: topology = D3D11_PRIMITIVE_TOPOLOGY_LINELIST; out.swap(indices); break;
+        case 3: topology = D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP; out.swap(indices); break;
+        case 4: topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST; out.swap(indices); break;
         case 5:  // triangle fan
             topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
             for (uint32_t i = 1; i + 1 < count; ++i) out.insert(out.end(), {indices[0], indices[i], indices[i + 1]});
@@ -1167,7 +1204,7 @@ struct XenosBackend::Impl {
         }
         case 8:  // rectangle list: expanded by the geometry shader
             topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-            out = indices;
+            out.swap(indices);
             rectangles = true;
             break;
         case 13:  // quad list
@@ -1341,7 +1378,7 @@ struct XenosBackend::Impl {
 
     // ---- Draw ----------------------------------------------------------------------
     // Host time per frame (trace 'hosttime'): texture uploads, draws, resolves, present.
-    std::chrono::steady_clock::duration hostTime[6]{};  // + constants, D3D11 draw call
+    std::chrono::steady_clock::duration hostTime[7]{};  // + constants, D3D11 draw call, shader waits
     // Clock reads cost on every draw: only taken with the trace on.
     static bool hostTiming() {
         static const bool on = traceEnabled("hosttime");
@@ -1692,6 +1729,13 @@ struct XenosBackend::Impl {
             if ((vte >> (axis * 2)) & 1) scale[axis] = asFloat(reg(reg::PA_CL_VPORT_XSCALE + axis * 2));
             if ((vte >> (axis * 2 + 1)) & 1) offset[axis] = asFloat(reg(reg::PA_CL_VPORT_XSCALE + axis * 2 + 1));
         }
+        // UE3 generates its 16^3 color table in sixteen 16x16 rectangles of a
+        // 512x16 atlas. These texels are data, not screen pixels. Upscaling this
+        // pass moves its first sample below zero; the shader's frac then wraps
+        // into the previous LUT column, turning dark scene pixels bright red.
+        const bool nativeLookup = isColorLookupAtlas(firstTarget->format, firstTarget->samples, depthControl,
+                                                     scale[0], scale[1], offset[0], offset[1]);
+        firstTarget->nativeLookup = nativeLookup;
         if ((reg(reg::PA_SU_SC_MODE_CNTL) >> 16) & 1) {
             const uint32_t windowOffset = reg(reg::PA_SC_WINDOW_OFFSET);
             offset[0] += float(int32_t(windowOffset << 17) >> 17);
@@ -1736,7 +1780,7 @@ struct XenosBackend::Impl {
         shared.alphaTest[3] = (reg(reg::SQ_PROGRAM_CNTL) >> 18) & 1
                                   ? float(((reg(reg::SQ_CONTEXT_MISC) >> 8) & 0xFF) + 1)
                                   : 0.0f;
-        shared.positionScale[3] = 1.0f / renderScale;
+        shared.positionScale[3] = nativeLookup ? 1.0f : 1.0f / renderScale;
         for (int i = 0; i < 16; ++i) {
             shared.textureSize[i][0] = shared.textureSize[i][1] = shared.textureSize[i][2] = 1.0f;
             shared.textureSize[i][3] = 1.0f;  // 2^exp_adjust of the fetch constant
@@ -1830,7 +1874,8 @@ struct XenosBackend::Impl {
             bound.depth = depthView;
             forgetTextureBindings();
         }
-        const D3D11_VIEWPORT viewport{0, 0, float(scaled(UINT(width))), float(scaled(UINT(height))), 0, 1};
+        const D3D11_VIEWPORT viewport{0, 0, nativeLookup ? width : float(scaled(UINT(width))),
+                                     nativeLookup ? height : float(scaled(UINT(height))), 0, 1};
         if (!bound.valid || std::memcmp(&viewport, &bound.viewport, sizeof(viewport)) != 0) {
             context->RSSetViewports(1, &viewport);
             bound.viewport = viewport;
@@ -1853,7 +1898,7 @@ struct XenosBackend::Impl {
             scissor.right = (std::min)(LONG(8192), scissor.right * 2);
             scissor.bottom = (std::min)(LONG(8192), scissor.bottom * 2);
         }
-        const D3D11_RECT hostScissor = scaled(scissor);
+        const D3D11_RECT hostScissor = nativeLookup ? scissor : scaled(scissor);
         if (!bound.valid || std::memcmp(&hostScissor, &bound.scissor, sizeof(hostScissor)) != 0) {
             context->RSSetScissorRects(1, &hostScissor);
             bound.scissor = hostScissor;
@@ -2247,6 +2292,8 @@ struct XenosBackend::Impl {
                  rect.right, rect.bottom, reg(reg::RB_COPY_DEST_BASE), command, clearColor, clearDepth, reg(reg::RB_COPY_DEST_INFO));
 
         if (source && command != 3 && rect.right > rect.left && rect.bottom > rect.top) {
+            const bool nativeLookup = !depthSource && source->nativeLookup;
+            auto resolveCoordinate = [&](LONG value) { return nativeLookup ? value : scaled(value); };
             rect.right = (std::min)(LONG(source->width) / step, rect.right);
             rect.bottom = (std::min)(LONG(source->height) / step, rect.bottom);
             const uint32_t destination = reg(reg::RB_COPY_DEST_BASE) & 0x1FFFFFFF;
@@ -2260,18 +2307,19 @@ struct XenosBackend::Impl {
                 // a reflection map resolved with its own smaller destination height): keep
                 // writing into the containing texture when the layout matches and it fits.
                 const bool fits = target->width == destWidth && target->format == destFormat &&
-                                  destY + destHeight <= target->height;
+                                  target->nativeSize == nativeLookup && destY + destHeight <= target->height;
                 if (!fits) {
                     target = nullptr;
                     destX = destY = 0;
                     base = destination;
                 }
-            } else if (target && (target->width != destWidth || target->height != destHeight || target->format != destFormat)) {
+            } else if (target && (target->width != destWidth || target->height != destHeight || target->format != destFormat ||
+                                  target->nativeSize != nativeLookup)) {
                 // A different texture now lives here.
                 destX = destY = 0;
             }
             if (!target || base == destination) {
-                target = resolvedTexture(destination, destWidth, destHeight, destFormat);
+                target = resolvedTexture(destination, destWidth, destHeight, destFormat, nativeLookup);
                 destX = destY = 0;
             }
             textures.invalidate(base);
@@ -2305,14 +2353,14 @@ struct XenosBackend::Impl {
                 const float scale = depthSource || (floatDest && !applyFloatResolveBias) ? 1.0f : std::ldexp(1.0f, bias);
                 int32_t scaleBits;
                 std::memcpy(&scaleBits, &scale, 4);
-                const int32_t constants[8] = {int32_t(scaled(rect.left * step)), int32_t(scaled(rect.top * step)),
-                                              int32_t(scaled(UINT(destX))), int32_t(scaled(UINT(destY))),
+                const int32_t constants[8] = {int32_t(resolveCoordinate(rect.left * step)), int32_t(resolveCoordinate(rect.top * step)),
+                                              int32_t(resolveCoordinate(LONG(destX))), int32_t(resolveCoordinate(LONG(destY))),
                                               swap || float24 ? 1 : 0, scaleBits, int32_t(step), 0};
                 writeBuffer(copyConstants, constants, sizeof(constants));
                 context->OMSetRenderTargets(1, &target->target, nullptr);
-                const D3D11_VIEWPORT viewport{float(scaled(UINT(destX))), float(scaled(UINT(destY))),
-                                              float(scaled(rect.right) - scaled(rect.left)),
-                                              float(scaled(rect.bottom) - scaled(rect.top)), 0, 1};
+                const D3D11_VIEWPORT viewport{float(resolveCoordinate(LONG(destX))), float(resolveCoordinate(LONG(destY))),
+                                              float(resolveCoordinate(rect.right) - resolveCoordinate(rect.left)),
+                                              float(resolveCoordinate(rect.bottom) - resolveCoordinate(rect.top)), 0, 1};
                 context->RSSetViewports(1, &viewport);
                 context->RSSetState(nullptr);
                 context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
@@ -2584,9 +2632,9 @@ struct XenosBackend::Impl {
         if (traceEnabled("hosttime")) {
             auto ms = [](std::chrono::steady_clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
             logf("[hosttime] draws %.1f ms (textures %.1f, constants %.1f, Draw %.1f), resolves %.1f, present %.1f, "
-                 "uploads %.1f MB, mirrored %.1f MB, buffer writes %u/%u/%u, draws %llu", ms(hostTime[1]), ms(hostTime[0]),
+                 "uploads %.1f MB, mirrored %.1f MB, buffer writes %u/%u/%u, draws %llu, shader waits %.1f ms", ms(hostTime[1]), ms(hostTime[0]),
                  ms(hostTime[4]), ms(hostTime[5]), ms(hostTime[2]), ms(hostTime[3]), uploadedBytes / 1048576.0,
-                 mirroredBytes / 1048576.0, bufferWrites[0], bufferWrites[1], bufferWrites[2], (unsigned long long)draws);
+                 mirroredBytes / 1048576.0, bufferWrites[0], bufferWrites[1], bufferWrites[2], (unsigned long long)draws, ms(hostTime[6]));
             std::fill(std::begin(bufferWrites), std::end(bufferWrites), 0u);
         }
         if (traceEnabled("vbstats") && !vertexStats.empty()) {

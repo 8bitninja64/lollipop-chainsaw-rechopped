@@ -240,12 +240,20 @@ void dispatchInterrupt(uint32_t source, uint32_t processor) {
 
 void writeRegister(uint32_t index, uint32_t value) {
     index &= 0xFFFF;
+    if (index >= 0x1921 && index <= 0x1930)
+        LC_TRACE("gamma", "[gamma] reg %04X = %08X index %u mode %u mask %X", index, value,
+                 gs.registers[0x1922].load(), gs.registers[0x1921].load(), gs.registers[0x1927].load());
     if (index == kRegScratchUmsk || index == kRegScratchAddr || (index >= kRegScratch0 && index < kRegScratch0 + 8))
         LC_TRACE("scratch", "[cp] reg %04X = %08X (packet %08X depth %d, IBs %08X %08X)", index, value, packetAddress,
                  packetDepth, ibStack[0], ibStack[1]);
     // Relaxed: a plain store; seq_cst would be a locked xchg for each of the tens of
     // thousands of register and constant writes per frame.
     gs.registers[index].store(value, std::memory_order_relaxed);
+    if (index == 0x1925 && !(gs.registers[0x1921].load(std::memory_order_relaxed) & 1)) {
+        const uint32_t lutIndex = gs.registers[0x1922].load(std::memory_order_relaxed);
+        renderer.writeDisplayGamma(lutIndex, value, gs.registers[0x1927].load(std::memory_order_relaxed));
+        gs.registers[0x1922].store((lutIndex & ~255u) | ((lutIndex + 1) & 255u), std::memory_order_relaxed);
+    }
     if ((index & 0xF800) == 0x4000) gpu::constantsWritten[(index >> 10) & 1].store(true, std::memory_order_relaxed);
     if (index >= kRegScratch0 && index < kRegScratch0 + 8) {
         const uint32_t slot = index - kRegScratch0;
@@ -299,7 +307,7 @@ bool plainRegisterRun(uint32_t index, uint32_t count) {
     const uint32_t end = index + count;
     auto inside = [&](uint32_t reg) { return reg >= index && reg < end; };
     return end <= 0x10000 && !inside(kRegScratchUmsk) && !inside(kRegScratchAddr) && !inside(kRegCoherStatusHost) &&
-           !(index < kRegScratch0 + 8 && end > kRegScratch0);
+           !(index < kRegScratch0 + 8 && end > kRegScratch0) && !(index <= 0x1930 && end > 0x1921);
 }
 
 void writeRegisterRun(Reader& reader, uint32_t index, uint32_t count) {

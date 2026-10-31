@@ -751,3 +751,140 @@ Float resolve bias is now enabled by default together with render-target bias.
 Additional WARP tests pass +5/-3 with unbiased alpha-test equality, plus zero
 loop count. The shader cache is HLSL-keyed, so the new uniform/epilogue rebuild
 invalidates affected shader entries; first-use compilation can stall the game.
+
+## Checkpoint gamma and red-shadow correction (2026-10-31)
+
+The 1080p red speckles were reproduced in perf09/perf11. Two independent defects:
+
+- Scanout ignored the guest's packed display gamma table (register 0x1925).
+  perf11 captures the game replacing identity with a nonlinear table: input
+  16/255 maps to 120/1023, 128/255 to 541/1023. Implemented packed-table writes,
+  masks and index advancement in null_gpu.cpp, and table interpolation during
+  final presentation in renderer.cpp/display_gamma.h, before host UI. This
+  restores the game's own shadow lift, not an arbitrary exposure multiplier.
+  PWL/sequence write modes remain unimplemented; this game used packed mode.
+- Resolution scaling incorrectly enlarged the UE3 512x16 color LUT atlas.
+  Its frac(column - 1/32) operation wrapped the first sample below zero at 1.5x.
+  Last-slice readback before the fix: 48x24, first pixel (233,0,255), followed by
+  (255,0,3). Correct native table: 32x16, first pixel (255,0,0), followed by
+  (255,0,9). xenos_backend.cpp now rasterizes and resolves this data atlas at
+  native size, including volume assembly, while scene resolution remains 1.5x.
+  lookup_atlas.h identifies the RGBA8, single-sample, depth-disabled 512x16
+  viewport; this is a narrow UE3 atlas policy, not universal data-pass detection.
+
+Live perf13 explicitly selected YES at 'Start from last checkpoint?' and loaded
+street combat, 0/8 zombies, score 19000. checkpoint-loaded.bmp and bus-angle.bmp
+show normal shadow colors without the prior red speckles; skin stays smooth.
+Resolved table confirms the corrected texels. This is not a full campaign test.
+The bus-fire rectangle remains unverified at this checkpoint camera position.
+
+GPU tests display_gamma.cpp and lookup_atlas.cpp pass on WARP and NVIDIA hardware.
+The LUT regression includes a negative control: old 1.5x rasterization produces
+0.9947917 instead of 0 at the first column; native rasterization produces 0 at
+1x/1.5x/2x. It also rejects ordinary scene, MSAA and depth-enabled passes.
+Build tests with clang-cl /std:c++20 /EHsc and link d3d11.lib d3dcompiler.lib;
+pass 'hardware' to select the physical adapter.
+
+Last 600 perf13 frames during checkpoint camera testing: median 16.667 ms,
+p95 16.760, max 16.925, none above 25 ms. This measures a warmed limited scene,
+not a locked-60 claim for the campaign. Earlier perf11 first-use shader compile
+waits include 403/418/723 ms; some other stalls have no matching compilation.
+Reuse perf11/profile for current saves/cache; do not restart each run from an
+old cache or mistake diagnostic GPU readback stalls for normal gameplay costs.
+
+## 4K performance work (2026-10-31)
+
+Local adapter: RTX 3070 Laptop GPU, 8 GiB. The runtime already selects the
+high-performance DXGI adapter, confirmed by the live adapter log; no MUX/BIOS
+change or reboot was made. Tests use the existing Stage 00 street checkpoint
+(score 19000, eight zombies) and warmed shader cache, rather than New Game.
+
+Completed stationary windows (game-frame intervals, not repeated presents):
+
+| Internal resolution/settings | Average FPS | 1% low FPS | p99 ms | Worst ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1080p, 2x MSAA, uncapped | 101.19 | 70.78 | 13.413 | 18.212 |
+| 1440p, 2x MSAA, uncapped | 106.38 | 71.05 | 13.293 | 19.183 |
+| 4K, 4x MSAA, uncapped | 99.31 | 44.27 | 19.809 | 28.634 |
+| 4K, 2x MSAA, 60 cap, telemetry enabled | 60.00 | 46.56 | 19.282 | 27.545 |
+| 4K, 2x MSAA, 60 cap, final build, no GPU polling | 60.00 | 54.26 | 17.770 | 21.844 |
+
+First three windows are 30 seconds; capped windows are 60 seconds. The final
+window contains 3599 intervals, only one above 20 ms and none above 25 ms.
+Uncapped cases reached 86-87 C and roughly 4.4 GiB GPU usage at 4K. Thermal and
+monitoring differences prevent attributing these differences entirely to code.
+These are internal-resolution workloads presented in a smaller window, not a
+physical 4K monitor certification. Check loaded.bmp in each ignored bench folder.
+The initial bench4k run used different output dimensions and is not a strict
+comparison with this matrix.
+
+A measured CPU cost was buildIndices (5.4% of command-processor samples in the
+initial profile). List and rectangle primitives now swap persistent scratch
+vectors instead of duplicating the decoded index array. This preserves index
+values, reset/conversion handling and uploads; no unsafe cache was added. It
+removes a copy, but no isolated whole-game FPS improvement is claimed.
+
+Final actual enemy-contact run: bench-final/contact, 37.55 seconds, 59.84 average,
+38.78 FPS 1% low, p99 17.991 ms, maximum 42.206 ms, four intervals over 33.33 ms.
+The approach capture shows contact and the final capture shows 1/8 killed,
+score 19500, with Juliet in an enemy grab. Health refill was enabled only in the
+isolated copied profile; one-hit kills were not enabled. No shader compilations
+or device failures appear in this run. This is NOT a locked-60 combat pass.
+The preceding bench-final/run attack-effects pass did not reach enemy contact
+(0/8 remained); do not label it a combat validation.
+
+The benchmark helper snapshots/restores the user's INI, supports resolution,
+MSAA, AO and frame-cap overrides, validates bounded frame windows, records
+optional GPU telemetry, captures outside measurement windows and closes its own
+game process. An extra screenshot-to-quit delay prevents truncated final images.
+The frame analyzer now refuses unfinished windows and reports >20/>25 ms counts.
+Synthetic analyzer boundary/statistics checks and the LUT GPU regression through
+4K pass. Separate display-gamma and LUT tests pass on WARP and the RTX adapter.
+Remaining combat spikes are being profiled with hosttime/gputime; do not claim
+all hitches are shader compilation or that this constitutes AAA release quality.
+
+### Translation cache and final validation
+
+Added a bounded, checksummed local translation cache for HLSL plus binding metadata.
+The exact shader microcode/stage and a CMake-generated SHA256 fingerprint of every
+Xenos decoder/translator source/header must match. The NO_FORWARD_CF diagnostic
+participates in validation; pixel-output overrides still apply after loading.
+DXBC lookup remains keyed by final HLSL and compiler flags. Corrupt/truncated/stale
+entries fall back to translation. Metadata/invalidation/bounds tests pass.
+Local generated translations are ignored cache data, not distributable assets.
+
+Initial startup samples: roughly 0.94 ms median to regenerate/save a translation,
+versus approximately 0.3 ms for observed cache hits. This avoids repeated work,
+but is not an explanation for all 20-30 ms stalls. The old 'shader ready' timer
+excluded translation and disk reads; it now covers the full build, and the renderer
+reports complete shader wait time separately (also within hosttime totals).
+
+Cached enemy-contact pass (cache-warm): 2249 frames over 37.482 seconds, average
+60.00 FPS, 1% low 50.66 FPS, p99 17.863 ms, max 32.276 ms; six frames over 20 ms,
+one over 25 ms, none over 33.33 ms. Screenshot cache-warm/combat.bmp shows 6/8
+kills and score 22000 with attack particles visible. AI outcomes differ between
+passes, so do not attribute the whole improvement solely to caching. The stationary
+portion of cache-warm overlapped an object-file build and is excluded from final
+performance claims; the earlier undisturbed 60-second window remains the reference.
+
+The subsequent cache-profile diagnostic reached a newly encountered effect and
+recorded a 1300.290 ms frame, including 1287.9 ms of shader waits. Vertex shader
+78821BFD5A5EB58D required a 982.69 ms wait during first compilation. Other waits
+included AA611E8A33AC2CFF at 206.84 ms. Explicit guest register/memory waits were
+zero in the inspected frame samples. One additional slow frame spent 20.2 ms in
+resolve submission with zero shader wait. Cold-effect compilation and occasional
+resource/driver stalls remain release blockers; do not claim a universal lock.
+
+Benchmark repeatability was tightened after observing that combat can advance an
+isolated profile's autosave. The helper now clones the source save for EVERY run,
+merges only new shader-cache files back, and restores the original INI bytes.
+Historical run-specific screenshots and timings above describe their actual scene;
+never infer identical AI outcomes or checkpoint state from control timing alone.
+
+Saved local play settings: internal scale 3 (3840x2160), cap 60, 2x MSAA, vsync off,
+16x filtering, optional AO/indirect lighting off (SDR). Prior INI backed up under
+build/astra-audit/settings-before-4k-preset.ini. Added validated generated cache
+files to the normal AppData profile without replacing saves. Discrete RTX selection
+was already active. Testing remains local; no copyrighted assets were uploaded.
+Bus-fire lighting and first-use cinematic/effect compilation still need work before
+calling this release-ready. Tests close their game process automatically.

@@ -536,3 +536,38 @@ for loop 31/count 3. For final gameplay acceptance start New Game and replay bot
 the early car explosion and the rescue followed by the bus crash: the rendered
 action, including Juliet's backflip, must remain visible and normal gameplay
 must resume. A later checkpoint skips these events and cannot validate this fix.
+
+### Resolution / settings benchmark
+
+Use `tools/benchmark_checkpoint.ps1 -Profile <existing-profile> -OutputDir <new-output-dir>`
+with `-Scale 1.5|2|3`, `-Msaa 2|4|8`, `-FrameLimit 60` (0 means uncapped),
+`-Ao`, and `-NoTelemetry`. The tool resumes the existing checkpoint through the
+normal YES prompt, captures the loaded scene, warms for five seconds, records
+30 seconds (override with `-Seconds`), and closes the game. Verify loaded.bmp:
+the timing route alone does not prove the checkpoint loaded. A continuation can
+be supplied with `-Continuation <control-file>`. Each run copies the source profile
+into its output directory, and merges only new shader-cache files back afterwards;
+combat autosaves cannot advance the next run's starting checkpoint.
+
+The runtime accepts diagnostic `LOLLIPOP_VSYNC`, `LOLLIPOP_MSAA` and `LOLLIPOP_AO`
+overrides in addition to resolution/frame-rate overrides. The benchmark restores
+the original INI bytes after exit, because window/UI events can persist effective
+overrides. It records effective overrides in settings.json, and optionally polls
+GPU usage/temperature in gpu.csv. Repeat without telemetry for final pacing checks:
+monitoring tools and profiling can disturb timings. Do not run builds/captures in
+the measured interval. Images are captured outside that interval. The runtime logs
+the selected internal dimensions, host MSAA, frame cap and vsync at initialization.
+
+Analyze with `python tools/frame_times.py <trace.log> --after "[control] clock"
+--before "[control] trainer status"`. The tool rejects an incomplete measurement
+window and retains all slow frames. Internal 3840x2160 rendered into a smaller
+window is a 4K rendering workload, not validation of a physical 4K display path.
+
+The local `.translation` cache stores HLSL and binding metadata. CMake hashes all
+Xenos decoder/translator sources and headers to invalidate it automatically.
+Exact microcode, stage, schema, translation-time diagnostics and payload checksum
+are checked on load; rejected entries are regenerated. The existing DXBC cache
+still uses final HLSL and compile flags as its key. Local game-derived cache files
+must not be distributed. `LOLLIPOP_TRACE=compile` reports translation hit/miss cost
+and complete shader wait time. `-Trace 'frametime,compile,hosttime,gputime'` adds
+CPU submission/synchronization diagnostics; use separate clean runs for final FPS.

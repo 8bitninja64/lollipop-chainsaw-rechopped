@@ -25,7 +25,7 @@ namespace {
 std::atomic<HWND> window{nullptr};
 
 // Full-screen triangle that samples the front buffer.
-const char* kBlitShader = R"(
+const std::string kBlitShader = std::string(kDisplayGammaHlsl) + R"(
 Texture2D source : register(t0);
 SamplerState linearSampler : register(s0);
 struct Output { float4 position : SV_Position; float2 uv : TEXCOORD0; };
@@ -35,8 +35,8 @@ Output vs(uint id : SV_VertexID) {
     o.position = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
     return o;
 }
-float4 ps(Output i) : SV_Target { return float4(source.Sample(linearSampler, i.uv).rgb, 1.0); }
-float4 psSwapped(Output i) : SV_Target { return float4(source.Sample(linearSampler, i.uv).bgr, 1.0); }
+float4 ps(Output i) : SV_Target { return float4(ApplyDisplayGamma(source.Sample(linearSampler, i.uv).rgb), 1.0); }
+float4 psSwapped(Output i) : SV_Target { return float4(ApplyDisplayGamma(source.Sample(linearSampler, i.uv).bgr), 1.0); }
 
 Texture2D sceneOnly : register(t1);
 cbuffer Blit : register(b0) {
@@ -83,7 +83,7 @@ float3 Scaled(float2 uv) {
     else color = source.SampleLevel(linearSampler, uv, 0).rgb;
     return swapRedBlue ? color.bgr : color;
 }
-float4 psScaled(Output i) : SV_Target { return float4(Scaled(i.uv), 1.0); }
+float4 psScaled(Output i) : SV_Target { return float4(ApplyDisplayGamma(Scaled(i.uv)), 1.0); }
 
 // HDR: alpha marks the 3D scene (1: highlights are expanded) apart from the HUD, menus and
 // movies (0: they stay at paper white). Scene pixels still match the copy of the target
@@ -96,7 +96,7 @@ float4 psMasked(Output i) : SV_Target {
         if (swapRedBlue) shown = shown.bgr;  // the front buffer resolve may swap red and blue, the copy does not
         scene = all(abs(shown - sceneOnly.SampleLevel(linearSampler, i.uv, 0).rgb) <= 2.0 / 255.0) ? 1.0 : 0.0;
     }
-    return float4(Scaled(i.uv), scene);
+    return float4(ApplyDisplayGamma(Scaled(i.uv)), scene);
 }
 )";
 
@@ -308,17 +308,17 @@ bool D3D11Renderer::initialize(HWND target) {
         return false;
     }
     host::overlay::initialize(window_, device_, context_);
-    ID3DBlob* vs = compile(kBlitShader, "vs", "vs_5_0");
-    ID3DBlob* ps = compile(kBlitShader, "ps", "ps_5_0");
-    ID3DBlob* swapped = compile(kBlitShader, "psSwapped", "ps_5_0");
+    ID3DBlob* vs = compile(kBlitShader.c_str(), "vs", "vs_5_0");
+    ID3DBlob* ps = compile(kBlitShader.c_str(), "ps", "ps_5_0");
+    ID3DBlob* swapped = compile(kBlitShader.c_str(), "psSwapped", "ps_5_0");
     if (!vs || !ps || !swapped) return false;
     device_->CreatePixelShader(swapped->GetBufferPointer(), swapped->GetBufferSize(), nullptr, &blitSwappedPixelShader_);
     release(swapped);
-    if (ID3DBlob* masked = compile(kBlitShader, "psMasked", "ps_5_0")) {
+    if (ID3DBlob* masked = compile(kBlitShader.c_str(), "psMasked", "ps_5_0")) {
         device_->CreatePixelShader(masked->GetBufferPointer(), masked->GetBufferSize(), nullptr, &blitMaskedPixelShader_);
         release(masked);
     }
-    if (ID3DBlob* scaled = compile(kBlitShader, "psScaled", "ps_5_0")) {
+    if (ID3DBlob* scaled = compile(kBlitShader.c_str(), "psScaled", "ps_5_0")) {
         device_->CreatePixelShader(scaled->GetBufferPointer(), scaled->GetBufferSize(), nullptr, &blitScaledPixelShader_);
         release(scaled);
     }
@@ -343,6 +343,8 @@ bool D3D11Renderer::initialize(HWND target) {
     device_->CreateBuffer(&constants, nullptr, &hdrConstants_);
     constants.ByteWidth = sizeof(BlitConstants);
     device_->CreateBuffer(&constants, nullptr, &blitConstants_);
+    constants.ByteWidth = sizeof(displayGamma_.entries);
+    if (FAILED(device_->CreateBuffer(&constants, nullptr, &displayGammaConstants_))) return false;
     logf("[d3d11] renderer ready");
     return true;
 }
@@ -568,6 +570,11 @@ void D3D11Renderer::present(ID3D11ShaderResourceView* source, bool swapRedBlue, 
 
 void D3D11Renderer::presentAgain() { presentFrame(lastSource_, lastSwapRedBlue_, lastSceneOnly_, true); }
 
+void D3D11Renderer::writeDisplayGamma(uint32_t index, uint32_t packed, uint32_t mask) {
+    std::lock_guard lock(displayGammaMutex_);
+    displayGammaDirty_ |= displayGamma_.write(index, packed, mask);
+}
+
 void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedBlue, ID3D11ShaderResourceView* sceneOnly,
                                  bool repeat) {
     ++frame_;
@@ -632,6 +639,14 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
             context_->PSSetShader(swapRedBlue ? blitSwappedPixelShader_ : blitPixelShader_, nullptr, 0);
         }
         ID3D11ShaderResourceView* views[2] = {source, hdr ? sceneOnly : nullptr};
+        {
+            std::lock_guard lock(displayGammaMutex_);
+            if (displayGammaDirty_) {
+                writeBuffer(context_, displayGammaConstants_, displayGamma_.entries.data(), sizeof(displayGamma_.entries));
+                displayGammaDirty_ = false;
+            }
+        }
+        context_->PSSetConstantBuffers(1, 1, &displayGammaConstants_);
         context_->PSSetShaderResources(0, hdr ? 2 : 1, views);
         context_->PSSetSamplers(0, 1, &linearSampler_);
         context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);

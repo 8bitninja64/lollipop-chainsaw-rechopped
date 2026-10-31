@@ -20,8 +20,8 @@ is emulated instruction by instruction at run time. The runtime started as a cop
 | Boot | Disc image read in place, XEX decrypted and decompressed, module compiled from the disc |
 | Startup | Logo movies skipped by default (`skip_intro`); title screen ~10 s after launch |
 | Menus | Title, Xbox LIVE prompts (answered offline), new save, main menu |
-| Gameplay | Prologue: opening cutscene and stage 00 courtyard fight, ~58-60 fps |
-| **Blocker** | After the courtyard and the street cutscene, the camera collapses onto Juliet (she is hidden), no enemies come and the next sub-levels never stream in. See [ASTRA_HANDOFF.md](ASTRA_HANDOFF.md) |
+| Gameplay | Prologue, courtyard and Stage 00 street combat run locally; car/bus event cinematics render again. See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for evidence and limits. |
+| **Remaining work** | Bus-fire lighting artifacts, occasional frame-time spikes and broader campaign validation. The old courtyard visibility blocker has been repaired; a complete campaign is not certified. |
 | Graphics | Xenos command processor, microcode-to-HLSL translator, EDRAM/resolve emulation on D3D11 |
 | Audio | XAudio render driver to XAudio2, XMA decoding with FFmpeg |
 | Movies | Bink, decoded by the game itself |

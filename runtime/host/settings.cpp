@@ -240,6 +240,13 @@ Settings& instance() {
             apply(result, "display", "resolution_scale", value);
         if (GetEnvironmentVariableA("LOLLIPOP_FRAME_RATE", value, sizeof(value)))
             apply(result, "display", "frame_rate_limit", value);
+        // Reproducible benchmarks without rewriting the player's saved settings.
+        if (GetEnvironmentVariableA("LOLLIPOP_VSYNC", value, sizeof(value)))
+            apply(result, "display", "vsync", value);
+        if (GetEnvironmentVariableA("LOLLIPOP_MSAA", value, sizeof(value)))
+            apply(result, "graphics", "msaa", value);
+        if (GetEnvironmentVariableA("LOLLIPOP_AO", value, sizeof(value)))
+            apply(result, "graphics", "ambient_occlusion", value);
         return result;
     }();
     return instance;

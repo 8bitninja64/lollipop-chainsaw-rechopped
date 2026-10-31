@@ -16,6 +16,7 @@ parser.add_argument("--after", default="[control] profile")
 parser.add_argument("--before", default="[control] trainer status")
 args = parser.parse_args()
 active = False
+complete = False
 frames = []
 for line in args.log.read_text(errors="replace").splitlines():
     if not active:
@@ -23,11 +24,14 @@ for line in args.log.read_text(errors="replace").splitlines():
             active = True
         continue
     if args.before in line:
+        complete = True
         break
     match = re.search(r"\[frametime\] ([0-9.]+) ms", line)
     if match:
         frames.append(float(match[1]))
 frames = frames[1:]
+if not complete:
+    raise SystemExit("Measurement window has not ended; wait for the stop marker before reporting results")
 if len(frames) < 2 or min(frames) <= 0:
     raise SystemExit("Insufficient positive game-frame intervals in the requested window")
 ordered = sorted(frames)
@@ -42,5 +46,7 @@ print(json.dumps({
     "one_percent_low_fps": round(1000 * len(slow) / sum(slow), 2),
     "p50_ms": round(percentile(0.5), 3), "p95_ms": round(percentile(0.95), 3),
     "p99_ms": round(percentile(0.99), 3), "max_ms": max(frames),
+    "over_20_ms": sum(t > 20 for t in frames),
+    "over_25_ms": sum(t > 25 for t in frames),
     "over_33_33_ms": sum(t > 1000 / 30 for t in frames),
 }, indent=2))
