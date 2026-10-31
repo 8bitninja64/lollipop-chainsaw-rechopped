@@ -15,6 +15,12 @@ is emulated instruction by instruction at run time. The runtime started as a cop
 
 ## Status: experimental
 
+The current source includes the later Windows development fixes used in local
+playtesting, including the render-target alias, masked depth/stencil clear and
+partial-resolve corrections. The earlier local `v0.1.0-alpha` ZIP is withdrawn;
+it omitted these renderer changes. Build this revision using [BUILD.md](BUILD.md)
+or use its Windows Actions artifact. This update is not a public alpha release.
+
 | Area | State |
 | --- | --- |
 | Boot | Disc image read in place, XEX decrypted and decompressed, module compiled from the disc |

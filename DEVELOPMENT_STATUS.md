@@ -888,3 +888,105 @@ files to the normal AppData profile without replacing saves. Discrete RTX select
 was already active. Testing remains local; no copyrighted assets were uploaded.
 Bus-fire lighting and first-use cinematic/effect compilation still need work before
 calling this release-ready. Tests close their game process automatically.
+
+## Bus-fire draw isolation (2026-10-31, ongoing)
+
+User clarification: the flickering area stays anchored to the front/engine of the
+bus. Camera movement and moving Juliet through it change which visible surfaces
+show it; this is not evidence that the emitter moves between surfaces.
+
+Local fire-isolate captures isolate smoke DA324215F080E064, additive flame
+6609D3BB5E33BA9F, procedural flame C8C2B6E7A16A2577, glass material
+8CAD8AAF74111CB1 and distortion composite 908FE94828CE9879. Before/after
+captures of procedural flame frame 34759 only change flame-shaped areas. Xenia's
+DXBC scalar ALU implementation uses sincos directly, matching our radians input;
+no sine-unit translation change is justified.
+
+A separate confirmed scene-transfer defect was repaired locally: HDR 7e3 and
+UNORM10 views of the same single-sample EDRAM base/pitch were independent textures.
+The distortion scene input was black (frame 4409); with packed-bit synchronization
+it contains the scene (4483). tests/color_alias.cpp checks all 1024 RGB encodings
+and four alpha codes on D3D11 WARP and hardware. This did NOT establish that the
+reported fire artifact is fixed. Native-size shadow-grid A/B did not establish a
+fix either and remains off by default.
+
+Latest lead: fire-isolate frame 47353 draw 22 (908FE94828CE9879) displaces large
+chunks of the bus windshield. Captured t0 RGB is identically zero, while alpha
+ranges 0..192/255 with a broad rectangular pattern; the shader subtracts this
+alpha from its Y displacement source. Before/after and alpha visualization are
+under build/astra-audit/fire-isolate/distortion-*. The buffer population/clear
+needs tracing; do not infer a final root cause or disable the effect to hide it.
+A new XDK clear trace logs depth, flags, stencil masks, target formats and pitch.
+All images, constants and game-derived shaders remain ignored under build/.
+
+The rectangle-clear investigation confirmed an independent backend bug: the XDK
+4x-alias fast path used ClearDepthStencilView on the whole host surface, ignoring
+the guest rectangle and stencil write mask. runtime/gpu/d3d11/depth_clear.h now
+uses a scissored depth/stencil draw, preserving unrelated atlas cells and masked
+stencil bits. The GPU regression tests/depth_clear.cpp passes with WARP and RTX
+hardware for D24 and D32 formats, combined, depth-only and stencil-only clears.
+A temporary legacy implementation using ClearDepthStencilView fails the test at
+the depth-preservation assertion. Build passes (pre-existing u8path warnings).
+This is a confirmed fix to clear semantics; attribution of the bus-fire flicker
+remains pending visual validation. Do not interpret zero pixel-shader invocations
+in depth/stencil-only traces as proof of missing rasterization or stencil writes.
+
+Added diagnostic `manual` command: relinquishes scripted pad replacement while
+keeping screenshots and tracing active, avoiding another restart to return the
+controller after a checkpoint test. It clears any held synthetic buttons/sticks.
+
+The fire-rectclear build resumed the normal checkpoint and executed `manual`.
+User reports the fire artifact is still present: rectangle-clear correctness is
+NOT the demonstrated fire fix. The 10-second timing window was background-capped
+to exactly 20 FPS and is excluded from performance claims. Foreground activation
+restored approximately 16-19 ms frame intervals; no lock claim follows from that.
+
+Further confirmed defect: resolve() copied a partial source rectangle to (0,0)
+in the destination texture. In fire-isolate frame 47353 the two distortion inputs
+resolve [160,0,1280,704] but are stored at x=0; the shader uses full-screen UVs and
+c7.x=0.125. Xenia GetResolveInfo (draw_util.cc, destination extent/address logic)
+uses the rasterized x0/y0 in destination addressing. Added resolve_region.h to
+preserve those coordinates in addition to any containing-texture base offset.
+The regression tests/resolve_region.cpp verifies the observed x=160 case,
+disjoint partial copies, untouched borders, full copies and clipped atlas copies.
+It passes locally. This is the strongest current bus-distortion lead; live visual
+validation of fire-resolve-origin is still pending, not a claimed fix.
+
+An optional omitps diagnostic now suppresses a selected PS for just 180 frames,
+then restores it automatically. It is never saved as a setting, is off by default,
+and has not been used to hide the reported artifact or as a gameplay fix.
+
+The first live resolve-origin run exposed a regression in the pre-existing volume
+assembly: recordSlice stores native LUT atlas regions as compact 16x16 host slices.
+Applying 2D destination origins to these slices clipped all but slice zero, making
+the postprocessed scene black while the captured pre-composite scene remained
+normal. The second revision preserves compact placement for this existing native
+16x16 volume-slice representation; an explicit slice-15 test now covers it. This
+is not a brightness adjustment or replacement LUT. Revalidate normal scene color
+and the bus effect after the revised build before acceptance.
+
+The second live run still failed color grading: the physical destination pitch
+is 32, although the logical LUT slice is 16 wide. Revised compact-slice detection
+to use the existing native color-lookup source classification, without assuming
+a logical width equals its aligned pitch. Regression fixture now uses width 32.
+Validation run is fire-resolve-lut32; earlier black runs are failed tests.
+
+### GitHub working-build synchronization (2026-10-31)
+
+The remote master was still at dc9aac8, before the subsequent 19 local commits.
+Synchronize that history and the current renderer/control sources, including
+color_alias.h, depth_clear.h and resolve_region.h and their regression tests.
+These are the working development sources, not the isolated d5e4dae alpha build.
+The original local v0.1.0-alpha ZIP is withdrawn. Its warm-cache stationary
+benchmarks do not establish cold-start cinematic correctness or locked 4K60.
+
+The existing development executable restored to the owner's installation has
+SHA256 F5274CD806606DA3FC0F31A3B9F69E7E3A57367CD16A4FF5B4A1EEA61B723ED1.
+Its dependency DLLs match the alpha kit. Settings and saves were preserved.
+The current source passes the color-alias, masked-clear and partial-resolve
+regression tests. Bus-fire flicker remains unresolved and deferred.
+
+The later shader-stall timing experiment is excluded from this update. It is
+saved locally for further investigation and has not been accepted as a fix.
+No game module, generated game code, shader cache, disc content or saves are
+part of this source update. CI produces development artifacts only.

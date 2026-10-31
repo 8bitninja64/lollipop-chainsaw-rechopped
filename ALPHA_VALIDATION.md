@@ -1,6 +1,11 @@
 # Windows alpha candidate validation
 
-Publication status: **HOLD**. Nothing in this report authorizes publication.
+Publication status: **WITHDRAWN — failed owner testing**. The v0.1.0-alpha
+candidate has a reported black first-person bicycle sequence and severe frame-time
+problems. Its stationary warm-cache measurements did not validate that sequence or
+normal cold-cache gameplay. Do not use this report as release acceptance. Recovery
+must compare against the later working renderer, including uncommitted fixes that
+were omitted from this candidate. Nothing in this report authorizes publication.
 
 ## Build selected for testing
 

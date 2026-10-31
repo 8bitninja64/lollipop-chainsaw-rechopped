@@ -1,6 +1,9 @@
 #include "shader_compile.h"
 #include "polygon_offset.h"
 #include "resolve_format.h"
+#include "resolve_region.h"
+#include "color_alias.h"
+#include "depth_clear.h"
 #include "lookup_atlas.h"
 #include "translation_cache.h"
 #include "shader_fingerprint.h"
@@ -484,6 +487,7 @@ struct XenosBackend::Impl {
     ID3D11PixelShader* flatShader = nullptr;
     ID3D11VertexShader* copyVertexShader = nullptr;
     ID3D11PixelShader* copyPixelShader = nullptr;
+    ID3D11PixelShader* colorAliasShader = nullptr;
     ID3D11PixelShader* depthCopyShaders[2] = {};  // single-sample, multisampled source
     ID3D11Buffer* copyConstants = nullptr;
 
@@ -745,6 +749,41 @@ struct XenosBackend::Impl {
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     };
     std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, bool>, RenderTarget> renderTargets;
+    std::map<std::pair<uint32_t, uint32_t>, RenderTarget*> packedColorOwners;
+    bool applyColorAlias = true;
+    bool nativeShadowMaps = false;  // diagnostic experiment; not established as the fire artifact's cause
+    DepthStencilClear rectangleDepthClear;
+
+    void synchronizePackedColor(RenderTarget& target, uint32_t base, uint32_t pitch, uint32_t format) {
+        if (!applyColorAlias || target.samples != 1 || (format != 2 && format != 3) || !colorAliasShader) return;
+        auto& owner = packedColorOwners[{base, pitch}];
+        if (owner && owner != &target && owner->view) {
+            // UE3 resolves the HDR scene through its UNORM10 bit view, then
+            // writes distortion through that view before returning to 7e3.
+            // A numeric copy would clamp HDR; independent textures lose writes.
+            const uint32_t constants[4] = {format == 3 ? 1u : 0u, 0, 0, 0};
+            writeBuffer(copyConstants, constants, sizeof(constants));
+            context->OMSetRenderTargets(1, &target.color, nullptr);
+            const D3D11_VIEWPORT viewport{0, 0, float(scaled(target.width)), float(scaled(target.height)), 0, 1};
+            context->RSSetViewports(1, &viewport);
+            context->RSSetState(nullptr);
+            context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+            context->OMSetDepthStencilState(nullptr, 0);
+            context->IASetInputLayout(nullptr);
+            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context->VSSetShader(copyVertexShader, nullptr, 0);
+            context->GSSetShader(nullptr, nullptr, 0);
+            context->PSSetShader(colorAliasShader, nullptr, 0);
+            context->PSSetShaderResources(0, 1, &owner->view);
+            context->PSSetConstantBuffers(0, 1, &copyConstants);
+            context->Draw(3, 0);
+            ID3D11ShaderResourceView* none = nullptr;
+            context->PSSetShaderResources(0, 1, &none);
+            forgetBoundState();
+            if (traceFrame()) logf("[draw] packed color alias base %u pitch %u -> format %u", base, pitch, format);
+        }
+        owner = &target;
+    }
 
     RenderTarget* renderTarget(uint32_t base, uint32_t pitch, uint32_t format, uint32_t samples, bool isDepth) {
         if (!pitch) return nullptr;
@@ -754,7 +793,10 @@ struct XenosBackend::Impl {
         if (!isDepth && format == 12) format = 3;
         if (!isDepth && format == 10) format = 2;
         auto& target = renderTargets[{base, pitch, format, samples, isDepth}];
-        if (target.texture) return &target;
+        if (target.texture) {
+            if (!isDepth) synchronizePackedColor(target, base, pitch, format);
+            return &target;
+        }
         // EDRAM is 2048 tiles of 80x16 samples. Size every target of a given pitch
         // and sample count alike: D3D11 needs color and depth bindings to match.
         const uint32_t tilesPerRow = (pitch + 79) / 80;
@@ -808,6 +850,7 @@ struct XenosBackend::Impl {
         target.height = guestHeight;
         target.samples = hostSamples;
         target.format = desc.Format;
+        if (!isDepth) synchronizePackedColor(target, base, pitch, format);
         LC_TRACE("rt", "[d3d11] %s target base %u pitch %u format %u samples %u (host %u) -> %ux%u",
                  isDepth ? "depth" : "color", base, pitch, format, samples, hostSamples, desc.Width, desc.Height);
         return &target;
@@ -1110,6 +1153,12 @@ struct XenosBackend::Impl {
         if (SUCCEEDED(D3DCompile(kCopyShader, strlen(kCopyShader), "copy", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &code,
                                  &errors)))
             device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &copyPixelShader);
+        release(code);
+        release(errors);
+        if (SUCCEEDED(D3DCompile(kColorAliasShader, sizeof(kColorAliasShader), "coloralias", nullptr, nullptr,
+                                 "ps", "ps_5_0", 0, 0, &code, &errors)))
+            device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &colorAliasShader);
+        else logf("[d3d11] color alias shader: %s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
         release(code);
         release(errors);
         for (int multisampled = 0; multisampled < 2; ++multisampled) {
@@ -1482,6 +1531,8 @@ struct XenosBackend::Impl {
         const uint32_t primitive = request.initiator & 0x3F;
         const uint32_t count = request.initiator >> 16;
         if (!count) { ++dropped[1]; return; }  // count
+        // Short-lived visual isolation only, never a saved setting or workaround.
+        if (edramMode == 4 && omittedShader && psHash == omittedShader && frames < omitUntilFrame) return;
 
         // LOLLIPOP_SKIP_VS=<hash>: drop that vertex shader's draws (finding which draw is which).
         static const uint64_t skipVertexShader = [] {
@@ -1628,7 +1679,16 @@ struct XenosBackend::Impl {
                                    (depthControl & 1 ? D3D11_CLEAR_STENCIL : 0);
                 const uint32_t stencil = reg(reg::RB_STENCILREFMASK);
                 const float depth = std::clamp(vertex(0, 2), 0.0f, 1.0f);
-                if (flags) context->ClearDepthStencilView(depthView, flags, depth, UINT8(stencil & 0xFF));
+                if (traceFrame())
+                    logf("[draw]   XDK clear payload depth %.9g flags %u stencil %08X depthinfo %08X colorinfo %08X pitch %u",
+                         depth, flags, stencil, reg(reg::RB_DEPTH_INFO), reg(reg::RB_COLOR_INFO), pitch);
+                if (flags) {
+                    const D3D11_RECT hostRect = scaled(rect);
+                    if (!rectangleDepthClear.draw(device, context, depthView,
+                            scaled(firstTarget->width), scaled(firstTarget->height), hostRect,
+                            flags, depth, UINT8(stencil), UINT8(stencil >> 16)))
+                        logf("[d3d11] failed to create rectangle depth/stencil clear pipeline");
+                }
                 // EDRAM is one memory: the depth written here also lands in a 32-bit color
                 // target at the same base (the XDK clears color buffers this way; Lollipop
                 // Chainsaw's bottom strip otherwise kept the previous frame).
@@ -1733,7 +1793,12 @@ struct XenosBackend::Impl {
         // 512x16 atlas. These texels are data, not screen pixels. Upscaling this
         // pass moves its first sample below zero; the shader's frac then wraps
         // into the previous LUT column, turning dark scene pixels bright red.
-        const bool nativeLookup = isColorLookupAtlas(firstTarget->format, firstTarget->samples, depthControl,
+        // D24S8 depth-only targets are shadow lookup data. UE3's manual PCF
+        // uses GET_WEIGHTS and half-texel offsets on the guest texel grid.
+        // Enlarging the depth map without changing those weights mixes grids.
+        const bool nativeShadow = nativeShadowMaps && firstTarget->depth && firstTarget->samples == 1 &&
+                                  firstTarget->format == DXGI_FORMAT_R24G8_TYPELESS;
+        const bool nativeLookup = nativeShadow || isColorLookupAtlas(firstTarget->format, firstTarget->samples, depthControl,
                                                      scale[0], scale[1], offset[0], offset[1]);
         firstTarget->nativeLookup = nativeLookup;
         if ((reg(reg::PA_SU_SC_MODE_CNTL) >> 16) & 1) {
@@ -1904,7 +1969,7 @@ struct XenosBackend::Impl {
             bound.scissor = hostScissor;
         }
         auto* raster = rasterState(reg(reg::PA_SU_SC_MODE_CNTL), (reg(reg::PA_CL_CLIP_CNTL) >> 16) & 1,
-            primitive >= 4 && !rectangles, renderScale * (aliased4x ? 2.0f : 1.0f));
+            primitive >= 4 && !rectangles, (nativeLookup ? 1.0f : renderScale) * (aliased4x ? 2.0f : 1.0f));
         if (!bound.valid || raster != bound.raster) {
             context->RSSetState(raster);
             bound.raster = raster;
@@ -2095,6 +2160,16 @@ struct XenosBackend::Impl {
             release(staging);
             release(target);
         }
+        static uint32_t captureIndex = 0;
+        const bool selectedCapture = frames == liveCaptureFxFrame && captureShader == psHash &&
+                                     firstTarget->color && selectedCaptureCount < 8;
+        if (selectedCapture) {
+            CreateDirectoryA("build/draw-captures", nullptr);
+            char path[160];
+            snprintf(path, sizeof(path), "build/draw-captures/%u_%u_%016llX_before.bmp",
+                     uint32_t(frames), captureIndex, (unsigned long long)psHash);
+            saveTexture(firstTarget->texture, path, 0, 0.125f);
+        }
         context->Draw(UINT(vertexCount), 0);
         // Opt-in pass isolation: capture after matching draws on a traced frame.
         // No render state is changed; game-derived images stay under ignored build/.
@@ -2103,14 +2178,15 @@ struct XenosBackend::Impl {
             return GetEnvironmentVariableA("LOLLIPOP_CAPTURE_DRAW_COUNT", value, sizeof(value))
                        ? uint32_t(strtoul(value, nullptr, 10)) : 0u;
         }();
-        const bool captureFx = frames == liveCaptureFxFrame && (blendControl[0] & 0x1FFF) != 1;
+        const bool captureFx = frames == liveCaptureFxFrame && (captureShader
+            ? selectedCapture : (blendControl[0] & 0x1FFF) != 1);
         if (((captureCount && (count == captureCount || (captureCount == 6 && count == 4)) && traceFrame()) || captureFx) && firstTarget->color) {
             CreateDirectoryA("build/draw-captures", nullptr);
-            static uint32_t captureIndex = 0;
             char path[160];
             snprintf(path, sizeof(path), "build/draw-captures/%u_%u_%016llX.bmp",
                      uint32_t(frames), captureIndex++, (unsigned long long)psHash);
-            saveTexture(firstTarget->texture, path);
+            saveTexture(firstTarget->texture, path, 0, selectedCapture ? 0.125f : 1.0f);
+            if (selectedCapture) ++selectedCaptureCount;
             auto saveConstants = [&](const char* suffix, const void* data, size_t size) {
                 snprintf(path, sizeof(path), "build/draw-captures/%u_%u_%s.bin", uint32_t(frames), captureIndex - 1, suffix);
                 if (FILE* file = fopen(path, "wb")) {
@@ -2198,6 +2274,13 @@ struct XenosBackend::Impl {
     uint64_t draws = 0;
     uint64_t frames = 0;
     uint64_t liveCaptureFxFrame = ~uint64_t(0);
+    uint32_t selectedCaptureCount = 0;
+    uint64_t omittedShader = 0, omitUntilFrame = 0;
+    uint64_t captureShader = [] {
+        char value[32]{};
+        return GetEnvironmentVariableA("LOLLIPOP_CAPTURE_PS", value, sizeof(value))
+            ? strtoull(value, nullptr, 16) : uint64_t(0);
+    }();
     bool applyFloatResolveBias = true;
     uint32_t tileDraws[2] = {}, resolves = 0;  // per frame (swap trace)
     const bool flickerLog = traceEnabled("flickerlog") || traceEnabled("blackwatch");
@@ -2290,9 +2373,14 @@ struct XenosBackend::Impl {
         if (traceFrame())
             logf("[draw] resolve src %u rect %ld,%ld-%ld,%ld -> %08X cmd %u clear %d%d info %08X", sourceSelect, rect.left, rect.top,
                  rect.right, rect.bottom, reg(reg::RB_COPY_DEST_BASE), command, clearColor, clearDepth, reg(reg::RB_COPY_DEST_INFO));
+        if (traceFrame())
+            logf("[draw]   resolve surface %08X colors %08X %08X %08X %08X host format %u -> %u", surfaceInfo,
+                 reg(reg::RB_COLOR_INFO), reg(reg::RB_COLOR1_INFO), reg(reg::RB_COLOR2_INFO), reg(reg::RB_COLOR3_INFO),
+                 source ? uint32_t(source->format) : 0u, uint32_t(destFormat));
 
+        const D3D11_RECT clearRect = rect;
         if (source && command != 3 && rect.right > rect.left && rect.bottom > rect.top) {
-            const bool nativeLookup = !depthSource && source->nativeLookup;
+            const bool nativeLookup = source->nativeLookup;
             auto resolveCoordinate = [&](LONG value) { return nativeLookup ? value : scaled(value); };
             rect.right = (std::min)(LONG(source->width) / step, rect.right);
             rect.bottom = (std::min)(LONG(source->height) / step, rect.bottom);
@@ -2326,91 +2414,103 @@ struct XenosBackend::Impl {
             LC_TRACE("resolve", "[d3d11]   into %08X at %u,%u (%ux%u)", base, destX, destY, target ? target->width : 0,
                      target ? target->height : 0);
             if (target) {
-                // Clip the copy to the destination texture.
-                rect.right = (std::min)(rect.right, LONG(rect.left + (target->width - (std::min)(destX, target->width))));
-                rect.bottom = (std::min)(rect.bottom, LONG(rect.top + (target->height - (std::min)(destY, target->height))));
-                // Multisampled targets are averaged first; the copy shader then
-                // places the rectangle and applies the red/blue swap.
-                ID3D11Texture2D* single = nullptr;
-                ID3D11ShaderResourceView* sourceView = depthSource ? source->depthView : source->view;
-                ID3D11PixelShader* copyShader = depthSource ? depthCopyShaders[source->samples > 1] : copyPixelShader;
-                if (source->samples > 1 && !depthSource) {
-                    if (!source->resolveScratch) return;
-                    context->ResolveSubresource(source->resolveScratch, 0, source->texture, 0, source->format);
-                    single = source->resolveScratch;
-                    sourceView = source->resolveScratchView;
-                }
-                if (!sourceView || !copyShader) return;
-                const bool swap = !depthSource && ((reg(reg::RB_COPY_DEST_INFO) >> 24) & 1);
-                const bool float24 = depthSource && ((reg(reg::RB_DEPTH_INFO) >> 16) & 1);
-                // Exponent bias: a signed 6-bit power of two applied to the copied color.
-                // The adjustment also applies to floating-point color destinations.
-                // The diagnostic resolvebias command toggles the old behavior for A/B tests.
-                const int32_t bias = int32_t(reg(reg::RB_COPY_DEST_INFO) << 10) >> 26;
-                const uint32_t destFormatCode = (reg(reg::RB_COPY_DEST_INFO) >> 7) & 0x3F;
-                const bool floatDest = destFormatCode == 30 || destFormatCode == 31 || destFormatCode == 32 ||
-                                       destFormatCode == 36 || destFormatCode == 37 || destFormatCode == 38;
-                const float scale = depthSource || (floatDest && !applyFloatResolveBias) ? 1.0f : std::ldexp(1.0f, bias);
-                int32_t scaleBits;
-                std::memcpy(&scaleBits, &scale, 4);
-                const int32_t constants[8] = {int32_t(resolveCoordinate(rect.left * step)), int32_t(resolveCoordinate(rect.top * step)),
-                                              int32_t(resolveCoordinate(LONG(destX))), int32_t(resolveCoordinate(LONG(destY))),
-                                              swap || float24 ? 1 : 0, scaleBits, int32_t(step), 0};
-                writeBuffer(copyConstants, constants, sizeof(constants));
-                context->OMSetRenderTargets(1, &target->target, nullptr);
-                const D3D11_VIEWPORT viewport{float(resolveCoordinate(LONG(destX))), float(resolveCoordinate(LONG(destY))),
-                                              float(resolveCoordinate(rect.right) - resolveCoordinate(rect.left)),
-                                              float(resolveCoordinate(rect.bottom) - resolveCoordinate(rect.top)), 0, 1};
-                context->RSSetViewports(1, &viewport);
-                context->RSSetState(nullptr);
-                context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-                context->OMSetDepthStencilState(nullptr, 0);
-                context->IASetInputLayout(nullptr);
-                context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                context->VSSetShader(copyVertexShader, nullptr, 0);
-                context->GSSetShader(nullptr, nullptr, 0);
-                context->PSSetShader(copyShader, nullptr, 0);
-                context->PSSetShaderResources(0, 1, &sourceView);
-                context->PSSetConstantBuffers(0, 1, &copyConstants);
-                context->Draw(3, 0);
-                target->rawDepthValid = false;
-                if (depthSource && float24) {
-                    D3D11_TEXTURE2D_DESC desc{};
-                    target->texture->GetDesc(&desc);
-                    D3D11_TEXTURE2D_DESC existing{};
-                    if (target->rawDepth) target->rawDepth->GetDesc(&existing);
-                    if (!target->rawDepth || existing.Width != desc.Width || existing.Height != desc.Height ||
-                        existing.Format != desc.Format) {
-                        release(target->rawDepthTarget);
-                        release(target->rawDepthView);
-                        release(target->rawDepth);
-                        if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target->rawDepth))) {
-                            device->CreateRenderTargetView(target->rawDepth, nullptr, &target->rawDepthTarget);
-                            device->CreateShaderResourceView(target->rawDepth, nullptr, &target->rawDepthView);
+                // Keep partial resolves in screen/atlas coordinates. Rebasing a
+                // scissored scene to (0,0) makes distortion sample unrelated pixels.
+                // recordSlice represents the native color-grading atlas as
+                // compact 16x16 slices, not as a destination 2D atlas.
+                const bool compactVolumeSlice = nativeLookup && source->color;
+                const auto region = placeResolveRegion(rect.left, rect.top, rect.right, rect.bottom,
+                                                       destX, destY, target->width, target->height, compactVolumeSlice);
+                destX = region.destinationX;
+                destY = region.destinationY;
+                rect.right = region.right;
+                rect.bottom = region.bottom;
+                if (rect.right > rect.left && rect.bottom > rect.top) {
+                    if (traceFrame()) logf("[draw] resolve destination origin %u,%u", destX, destY);
+                    // Multisampled targets are averaged first; the copy shader then
+                    // places the rectangle and applies the red/blue swap.
+                    ID3D11Texture2D* single = nullptr;
+                    ID3D11ShaderResourceView* sourceView = depthSource ? source->depthView : source->view;
+                    ID3D11PixelShader* copyShader = depthSource ? depthCopyShaders[source->samples > 1] : copyPixelShader;
+                    if (source->samples > 1 && !depthSource) {
+                        if (!source->resolveScratch) return;
+                        context->ResolveSubresource(source->resolveScratch, 0, source->texture, 0, source->format);
+                        single = source->resolveScratch;
+                        sourceView = source->resolveScratchView;
+                    }
+                    if (!sourceView || !copyShader) return;
+                    const bool swap = !depthSource && ((reg(reg::RB_COPY_DEST_INFO) >> 24) & 1);
+                    const bool float24 = depthSource && ((reg(reg::RB_DEPTH_INFO) >> 16) & 1);
+                    // Exponent bias: a signed 6-bit power of two applied to the copied color.
+                    // The adjustment also applies to floating-point color destinations.
+                    // The diagnostic resolvebias command toggles the old behavior for A/B tests.
+                    const int32_t bias = int32_t(reg(reg::RB_COPY_DEST_INFO) << 10) >> 26;
+                    const uint32_t destFormatCode = (reg(reg::RB_COPY_DEST_INFO) >> 7) & 0x3F;
+                    const bool floatDest = destFormatCode == 30 || destFormatCode == 31 || destFormatCode == 32 ||
+                                           destFormatCode == 36 || destFormatCode == 37 || destFormatCode == 38;
+                    const float scale = depthSource || (floatDest && !applyFloatResolveBias) ? 1.0f : std::ldexp(1.0f, bias);
+                    int32_t scaleBits;
+                    std::memcpy(&scaleBits, &scale, 4);
+                    const int32_t constants[8] = {int32_t(resolveCoordinate(rect.left * step)), int32_t(resolveCoordinate(rect.top * step)),
+                                                  int32_t(resolveCoordinate(LONG(destX))), int32_t(resolveCoordinate(LONG(destY))),
+                                                  swap || float24 ? 1 : 0, scaleBits, int32_t(step), 0};
+                    writeBuffer(copyConstants, constants, sizeof(constants));
+                    context->OMSetRenderTargets(1, &target->target, nullptr);
+                    const D3D11_VIEWPORT viewport{float(resolveCoordinate(LONG(destX))), float(resolveCoordinate(LONG(destY))),
+                                                  float(resolveCoordinate(rect.right) - resolveCoordinate(rect.left)),
+                                                  float(resolveCoordinate(rect.bottom) - resolveCoordinate(rect.top)), 0, 1};
+                    context->RSSetViewports(1, &viewport);
+                    context->RSSetState(nullptr);
+                    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+                    context->OMSetDepthStencilState(nullptr, 0);
+                    context->IASetInputLayout(nullptr);
+                    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    context->VSSetShader(copyVertexShader, nullptr, 0);
+                    context->GSSetShader(nullptr, nullptr, 0);
+                    context->PSSetShader(copyShader, nullptr, 0);
+                    context->PSSetShaderResources(0, 1, &sourceView);
+                    context->PSSetConstantBuffers(0, 1, &copyConstants);
+                    context->Draw(3, 0);
+                    target->rawDepthValid = false;
+                    if (depthSource && float24) {
+                        D3D11_TEXTURE2D_DESC desc{};
+                        target->texture->GetDesc(&desc);
+                        D3D11_TEXTURE2D_DESC existing{};
+                        if (target->rawDepth) target->rawDepth->GetDesc(&existing);
+                        if (!target->rawDepth || existing.Width != desc.Width || existing.Height != desc.Height ||
+                            existing.Format != desc.Format) {
+                            release(target->rawDepthTarget);
+                            release(target->rawDepthView);
+                            release(target->rawDepth);
+                            if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target->rawDepth))) {
+                                device->CreateRenderTargetView(target->rawDepth, nullptr, &target->rawDepthTarget);
+                                device->CreateShaderResourceView(target->rawDepth, nullptr, &target->rawDepthView);
+                            }
+                        }
+                        if (target->rawDepthTarget) {
+                            int32_t raw[8];
+                            std::memcpy(raw, constants, sizeof(raw));
+                            raw[4] = 0;  // no 20e4 re-encoding
+                            writeBuffer(copyConstants, raw, sizeof(raw));
+                            context->OMSetRenderTargets(1, &target->rawDepthTarget, nullptr);
+                            context->Draw(3, 0);
+                            target->rawDepthValid = true;
                         }
                     }
-                    if (target->rawDepthTarget) {
-                        int32_t raw[8];
-                        std::memcpy(raw, constants, sizeof(raw));
-                        raw[4] = 0;  // no 20e4 re-encoding
-                        writeBuffer(copyConstants, raw, sizeof(raw));
-                        context->OMSetRenderTargets(1, &target->rawDepthTarget, nullptr);
-                        context->Draw(3, 0);
-                        target->rawDepthValid = true;
+                    ID3D11ShaderResourceView* none = nullptr;
+                    context->PSSetShaderResources(0, 1, &none);
+                    target->swapped = swap;
+                    recordSlice(*target);
+                    if (dumpFrame() && single) {
+                        CreateDirectoryA("build/resolved", nullptr);
+                        char path[96];
+                        snprintf(path, sizeof(path), "build/resolved/source_%08X.bmp", destination);
+                        saveTexture(single, path);
                     }
-                }
-                ID3D11ShaderResourceView* none = nullptr;
-                context->PSSetShaderResources(0, 1, &none);
-                target->swapped = swap;
-                recordSlice(*target);
-                if (dumpFrame() && single) {
-                    CreateDirectoryA("build/resolved", nullptr);
-                    char path[96];
-                    snprintf(path, sizeof(path), "build/resolved/source_%08X.bmp", destination);
-                    saveTexture(single, path);
                 }
             }
         }
+        rect = clearRect;  // destination clipping must not shrink the EDRAM clear
         RenderTarget* colorTarget = source;
         if (depthSource) {
             const uint32_t info = reg(reg::RB_COLOR_INFO);
@@ -2442,13 +2542,14 @@ struct XenosBackend::Impl {
     }
 
     // Saves an RGBA8 texture as a 32-bit BMP (debugging).
-    void saveTexture(ID3D11Texture2D* texture, const char* path, UINT mip = 0) {
+    void saveTexture(ID3D11Texture2D* texture, const char* path, UINT mip = 0, float displayScale = 1.0f) {
         D3D11_TEXTURE2D_DESC desc{};
         texture->GetDesc(&desc);
         const bool half = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
         const bool single = desc.Format == DXGI_FORMAT_R32_FLOAT;  // depth resolves: grey, range logged
+        const bool packed10 = desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM;
         const UINT signedChannels = desc.Format == DXGI_FORMAT_R8G8_SNORM ? 2u : desc.Format == DXGI_FORMAT_R8G8B8A8_SNORM ? 4u : 0u;
-        if ((desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && !half && !single && !signedChannels) || desc.SampleDesc.Count != 1) return;
+        if ((desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && !half && !single && !packed10 && !signedChannels) || desc.SampleDesc.Count != 1) return;
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -2497,6 +2598,14 @@ struct XenosBackend::Impl {
                 for (UINT y = desc.Height; y-- > 0;) {
                     const uint8_t* source = static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch;
                     for (UINT x = 0; x < desc.Width; ++x) {
+                        if (packed10) {
+                            uint32_t packed;
+                            std::memcpy(&packed, source + x * 4, sizeof(packed));
+                            for (UINT c = 0; c < 3; ++c)
+                                row[x * 4 + 2 - c] = uint8_t((((packed >> (10 * c)) & 1023) * 255 + 511) / 1023);
+                            row[x * 4 + 3] = uint8_t((packed >> 30) * 85);
+                            continue;
+                        }
                         if (signedChannels) {
                             const auto* texel = reinterpret_cast<const int8_t*>(source) + x * signedChannels;
                             row[x * 4] = 128;
@@ -2525,7 +2634,7 @@ struct XenosBackend::Impl {
                                 highest = (std::max)(highest, v);
                                 channelLow[c] = (std::min)(channelLow[c], v);
                                 channelHigh[c] = (std::max)(channelHigh[c], v);
-                                row[x * 4 + (c == 3 ? 3 : 2 - c)] = uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                row[x * 4 + (c == 3 ? 3 : 2 - c)] = uint8_t(std::clamp(v * (c == 3 ? 1.0f : displayScale), 0.0f, 1.0f) * 255.0f + 0.5f);
                             }
                             continue;
                         }
@@ -2669,14 +2778,38 @@ struct XenosBackend::Impl {
         tileDraws[0] = tileDraws[1] = resolves = 0;
         std::fill(std::begin(dropped), std::end(dropped), 0);
         ++frames;
+        selectedCaptureCount = 0;
         updateHotPages();
         postEffects.endFrame();
         if (control::takeFlag("traceframe")) liveTraceFrame = frames;
+        uint64_t requestedOmission = 0;
+        if (control::takeOmittedShader(requestedOmission)) {
+            omittedShader = requestedOmission;
+            omitUntilFrame = frames + 180;
+            logf("[d3d11] diagnostic omit PS %016llX for 180 frames", (unsigned long long)omittedShader);
+        }
+        if (omittedShader && frames >= omitUntilFrame) {
+            omittedShader = 0;
+            logf("[d3d11] diagnostic shader omission expired; normal rendering restored");
+        }
+        if (control::takeFlag("shadowgrid")) {
+            nativeShadowMaps = !nativeShadowMaps;
+            logf("[d3d11] native shadow lookup grid %s", nativeShadowMaps ? "enabled" : "disabled (diagnostic)");
+        }
+        if (control::takeFlag("coloralias")) {
+            applyColorAlias = !applyColorAlias;
+            packedColorOwners.clear();
+            logf("[d3d11] packed color alias synchronization %s", applyColorAlias ? "enabled" : "disabled (diagnostic)");
+        }
         if (control::takeFlag("resolvebias")) {
             applyFloatResolveBias = !applyFloatResolveBias;
             logf("[resolve] float destination exponent bias %s", applyFloatResolveBias ? "enabled" : "disabled (legacy diagnostic)");
         }
         if (control::takeFlag("capturefx")) liveCaptureFxFrame = liveTraceFrame = frames;
+        if (const uint64_t requested = control::takeCaptureShader()) {
+            captureShader = requested;
+            liveCaptureFxFrame = liveTraceFrame = frames;
+        }
         if (control::takeFlag("dumpframe")) liveDumpFrame = frames;
         textures.beginFrame();
     }

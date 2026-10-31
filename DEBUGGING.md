@@ -571,3 +571,71 @@ still uses final HLSL and compile flags as its key. Local game-derived cache fil
 must not be distributed. `LOLLIPOP_TRACE=compile` reports translation hit/miss cost
 and complete shader wait time. `-Trace 'frametime,compile,hosttime,gputime'` adds
 CPU submission/synchronization diagnostics; use separate clean runs for final FPS.
+
+### Packed-color alias / bus distortion diagnostics
+
+`LOLLIPOP_CAPTURE_PS=<hex pixel shader hash>` restricts `capturefx` to that shader,
+including opaque draws. For the Stage 00 distortion composite use
+`908FE94828CE9879`. Prefer this bounded capture over all blended draws at 4K:
+full-frame readbacks pause gameplay and can consume gigabytes. Packed UNORM10
+targets are now supported by the BMP dumper. Trace resolves include all color
+surface registers and source/destination DXGI formats.
+
+`captureps <hex pixel shader hash>` selects and captures a shader live, without a
+restart. Selected captures include `_before.bmp` and the normal after-draw BMP,
+with FP16 RGB displayed at 1/8 exposure (alpha and range logging unchanged).
+At most eight selected draws are saved per frame. This is for pass isolation;
+it does not suppress the draw or change rendering. `shadowgrid` toggles the
+experimental native D24S8 shadow lookup grid; it defaults **off** because the
+bus-fire artifact was not resolved by the A/B test.
+
+The debug-only `coloralias` control command toggles synchronization of the
+single-sample UNORM10 / 7e3 views of the same EDRAM base and pitch. It defaults
+on; toggling off is only for comparisons, not a graphics option. Allow several
+frames after toggling before comparing. This does not implement arbitrary EDRAM
+overlaps, different pitches, or multisampled format reinterpretation.
+
+GPU regression (Visual Studio developer environment):
+```
+clang-cl /nologo /std:c++20 /EHsc tests/color_alias.cpp /Fe:build/astra-audit/color_alias.exe /Fo:build/astra-audit/color_alias.obj /link d3d11.lib d3dcompiler.lib
+build/astra-audit/color_alias.exe
+build/astra-audit/color_alias.exe hardware
+```
+The test checks every 7e3 code against an independent mathematical reference,
+then checks an exact packed RGB/alpha round trip on WARP and the hardware device.
+
+### Rectangle depth/stencil clear regression
+
+The XDK clear fast path used ClearDepthStencilView, which ignores rectangles and
+stencil write masks. tests/depth_clear.cpp exercises the replacement draw on D24
+and D32 depth/stencil surfaces: disjoint partial clears, protected stencil bits,
+depth-only and stencil-only writes. Run after tools/vsenv.ps1:
+
+```powershell
+clang-cl /std:c++20 /EHsc tests/depth_clear.cpp /Fe:build/astra-audit/depth_clear.exe /Fo:build/astra-audit/depth_clear.obj /link d3d11.lib d3dcompiler.lib
+& build/astra-audit/depth_clear.exe
+& build/astra-audit/depth_clear.exe hardware
+```
+
+XDK clear traceframe records include the depth, flags, stencil reference/masks,
+formats and pitch. A zero pixel-shader invocation count on depth/stencil-only
+passes does not establish that rasterization or stencil writes failed.
+
+`manual` hands input back to the physical controller/keyboard while leaving the
+control-file diagnostic commands active. Use it after a checkpoint boot route;
+subsequent queued `press`/`stick` commands no longer replace player input.
+
+`omitps <hex hash>` is a bounded diagnostic: suppress that pixel shader's color
+draws for 180 presented frames, then automatically restore normal rendering.
+`omitps 0` restores immediately. It is not persisted and must not be used as a
+fix or in final visual/performance acceptance.
+
+Partial-resolve placement regression (after tools/vsenv.ps1):
+```powershell
+clang-cl /std:c++20 /EHsc tests/resolve_region.cpp /Fe:build/astra-audit/resolve_region.exe /Fo:build/astra-audit/resolve_region.obj
+& build/astra-audit/resolve_region.exe
+```
+Destination texture coordinates retain the rasterized rectangle origin; only
+copying from the origin maps to destination (0,0). A containing atlas contributes
+its own base offset as well. See Xenia's GetResolveInfo destination addressing:
+https://github.com/xenia-project/xenia/blob/master/src/xenia/gpu/draw_util.cc

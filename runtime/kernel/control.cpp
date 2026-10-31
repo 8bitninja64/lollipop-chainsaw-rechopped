@@ -40,6 +40,9 @@ struct Controller {
     int burstRemaining = 0, burstIndex = 0;  // consecutive frames still to save
     std::string burstDirectory;
     std::set<std::string> flags;
+    uint64_t captureShader = 0;
+    bool manualInput = false;
+    uint64_t omittedShader = 0;
 };
 
 void poll();
@@ -213,10 +216,22 @@ void execute(Controller& c, Clock::time_point now) {
         } else if (command == "shot") {
             // The rest of the line: paths may contain spaces.
             std::getline(stream >> std::ws, c.screenshot);
+        } else if (command == "captureps") {
+            stream >> std::hex >> c.captureShader;
+        } else if (command == "omitps") {
+            uint64_t shader = 0;
+            if (stream >> std::hex >> shader) {
+                c.omittedShader = shader;
+                c.flags.insert("omitps");
+            }
         } else if (command == "burst") {
             stream >> c.burstRemaining >> c.burstDirectory;
             c.burstIndex = 0;
-        } else if (command == "traceframe" || command == "dumpframe" || command == "profile" || command == "blackwatch" || command == "capturefx" || command == "resolvebias") {
+        } else if (command == "manual") {
+            c.manualInput = true;
+            c.held = c.tapped = 0;
+            std::fill(std::begin(c.thumbs), std::end(c.thumbs), 0);
+        } else if (command == "traceframe" || command == "dumpframe" || command == "profile" || command == "blackwatch" || command == "capturefx" || command == "resolvebias" || command == "coloralias" || command == "shadowgrid") {
             c.flags.insert(command);
         } else if (command == "peek") {
             // peek [*]<hex address>[+<hex offset>] [words]: logs guest words; '*' reads a pointer first.
@@ -386,6 +401,12 @@ void poll() {
 
 bool active() { return !controller().path.empty(); }
 
+bool overridesPad() {
+    auto& c = controller();
+    std::lock_guard lock(c.mutex);
+    return !c.path.empty() && !c.manualInput;
+}
+
 PadState pad() {
     poll();
     auto& c = controller();
@@ -418,6 +439,20 @@ bool takeFlag(const std::string& name) {
     auto& c = controller();
     std::lock_guard lock(c.mutex);
     return c.flags.erase(name) != 0;
+}
+
+uint64_t takeCaptureShader() {
+    auto& c = controller();
+    std::lock_guard lock(c.mutex);
+    return std::exchange(c.captureShader, uint64_t(0));
+}
+
+bool takeOmittedShader(uint64_t& shader) {
+    auto& c = controller();
+    std::lock_guard lock(c.mutex);
+    if (!c.flags.erase("omitps")) return false;
+    shader = c.omittedShader;
+    return true;
 }
 
 }  // namespace lc::control

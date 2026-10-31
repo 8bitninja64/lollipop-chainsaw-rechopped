@@ -38,10 +38,15 @@ struct PadState {
 
 // True when LOLLIPOP_CONTROL is set; the pad state then replaces controller 0.
 bool active();
+// Diagnostic commands remain active after handing input back to the player.
+bool overridesPad();
 PadState pad();
 // Returns the path of a pending screenshot request and clears it.
 std::string takeScreenshotRequest();
 // True once after a command of that name (traceframe, dumpframe).
 bool takeFlag(const std::string& name);
+// Pixel shader selected by captureps <hex>; zero means no pending request.
+uint64_t takeCaptureShader();
+bool takeOmittedShader(uint64_t& shader);
 
 }  // namespace lc::control
