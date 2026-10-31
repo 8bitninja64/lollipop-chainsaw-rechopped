@@ -5,17 +5,31 @@
 param(
   [string]$BuildDir = "build/windows-clang",
   [string]$Out = "dist/LollipopChainsaw",
+  [string]$BuildReceipt = "",
   [switch]$Zip
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
+# Never recursively delete an arbitrary caller-supplied directory or traverse a junction.
+$dist = [IO.Path]::GetFullPath((Join-Path $root "dist"))
+$Out = [IO.Path]::GetFullPath((Join-Path $root $Out))
+if (-not $Out.StartsWith($dist + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+  throw "Package output must be a child of $dist"
+}
+$check = $Out
+while ($check -and $check -ne $root) {
+  if ((Test-Path -LiteralPath $check) -and ((Get-Item -LiteralPath $check).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "Package output must not traverse a reparse point: $check"
+  }
+  $check = Split-Path -Parent $check
+}
 if (-not (Test-Path "$BuildDir/LollipopChainsaw.exe")) { throw "Build the runtime first: tools/build.ps1 (-SkipRecomp is enough)." }
 $tools = (Resolve-Path "..\_Tools\XenonRecomp").Path
 $generator = Join-Path $tools "build-lollipop\XenonRecomp\XenonRecomp.exe"
 if (-not (Test-Path $generator)) { throw "The generator is missing: run tools/build.ps1 first." }
 
-if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force }
 New-Item -ItemType Directory -Force $Out | Out-Null
 function Copy-To([string]$destination, [string[]]$sources) {
   New-Item -ItemType Directory -Force (Join-Path $Out $destination) | Out-Null
@@ -23,8 +37,11 @@ function Copy-To([string]$destination, [string[]]$sources) {
 }
 
 # The runtime and the libraries it loads (the game module is built on the player's PC).
-Copy-To "." (@("$BuildDir/LollipopChainsaw.exe", "assets/gamecontrollerdb.txt", "README.md", "COPYING") +
-  @(Get-ChildItem "$BuildDir/*.dll" | Where-Object { $_.Name -ne "lollipop_game.dll" } | ForEach-Object FullName))
+Copy-To "." @("$BuildDir/LollipopChainsaw.exe", "assets/gamecontrollerdb.txt", "README.md", "COPYING",
+  "WINDOWS_ALPHA.md", "KNOWN_ISSUES.md", "RELEASE_READINESS.md", "ALPHA_VALIDATION.md")
+# Explicit runtime dependencies: never sweep arbitrary local DLLs into a release.
+Copy-To "." @("SDL3.dll", "avcodec-tenchu-62.dll", "avformat-tenchu-62.dll",
+  "avutil-tenchu-60.dll", "libwinpthread-1.dll" | ForEach-Object { Join-Path $BuildDir $_ })
 # The Visual C++ runtime, app-local, for PCs without the redistributable.
 . "$PSScriptRoot\vsenv.ps1"
 $redist = Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT" -Directory | Select-Object -First 1
@@ -59,6 +76,7 @@ Copy-Item -Force "$tools/thirdparty/xxHash/LICENSE" "$Out/$licenses/xenonrecomp/
 Copy-Item -Force "$tools/thirdparty/tomlplusplus/LICENSE" "$Out/$licenses/xenonrecomp/tomlplusplus-LICENSE"
 Copy-Item -Force "$tools/thirdparty/fmt/LICENSE" "$Out/$licenses/xenonrecomp/fmt-LICENSE"
 Copy-Item -Force "$tools/thirdparty/libmspack/libmspack/COPYING.LIB" "$Out/$licenses/xenonrecomp/libmspack-COPYING.LIB"
+Copy-Item -Force "$tools/thirdparty/tiny-AES-c/unlicense.txt" "$Out/$licenses/xenonrecomp/tiny-AES-c-UNLICENSE.txt"
 Get-Content -LiteralPath "$tools/thirdparty/TinySHA1/TinySHA1.hpp" -TotalCount 30 |
   Set-Content -LiteralPath "$Out/$licenses/xenonrecomp/TinySHA1-NOTICE.txt" -Encoding ascii
 Set-Content -LiteralPath "$Out/$licenses/xenonrecomp/README.txt" -Encoding ascii -Value @(
@@ -66,14 +84,53 @@ Set-Content -LiteralPath "$Out/$licenses/xenonrecomp/README.txt" -Encoding ascii
   "tools/setup_generator.py with the patches in tools/patches (GPLv3, from The Darkness Recomp),",
   "built with MSVC. It links binutils' PowerPC disassembler (GPL-2.0-or-later; see COPYING at the",
   "top of this release), xxHash (BSD-2-Clause), toml++ (MIT), fmt (MIT), libmspack (LGPL-2.1)",
-  "and TinySHA1 (ISC-style notice). Source: https://github.com/hedge-dev/XenonRecomp plus the",
+  "TinySHA1 (ISC-style notice), and tiny-AES-c (Unlicense). Source: https://github.com/hedge-dev/XenonRecomp plus the",
   "patches; tools/setup_generator.py reproduces the tree.")
 Copy-To "$licenses/simde" @("$simde/COPYING")
+Copy-To "$licenses" @("third_party_licenses/GPL-2.0.txt", "third_party_licenses/LGPL-2.1.txt", "third_party_licenses/Linux-syscall-note.txt")
+
+# This records the packaging workspace, not a claim that an existing EXE was built
+# from it. Release approval must separately establish binary/source provenance.
+$sourceCommit = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE) { throw "Cannot record source commit." }
+$sourceChanges = @(git status --porcelain)
+if ($LASTEXITCODE) { throw "Cannot record workspace state." }
+$buildInfo = @{
+  schema = 1
+  publicationApproved = $false
+  packagingCommit = $sourceCommit
+  packagingWorkspaceDirty = ($sourceChanges.Count -ne 0)
+  binarySourceVerified = $false
+  executableSha256 = (Get-FileHash -LiteralPath "$Out/LollipopChainsaw.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+  note = "Unapproved packaging artifact. Complete RELEASE_READINESS.md gates before publication."
+}
+if ($BuildReceipt) {
+  $receipt = Get-Content -LiteralPath $BuildReceipt -Raw | ConvertFrom-Json
+  if ($receipt.runtime_sha256 -ne $buildInfo.executableSha256 -or
+      $receipt.runtime_commit -notmatch '^[0-9a-f]{40}$' -or
+      $receipt.source_archive_sha256 -notmatch '^[0-9a-f]{64}$' -or
+      @($receipt.source_changes).Count -ne 0) {
+    throw "Build receipt does not match this executable or a clean source export."
+  }
+  # A maintainer-generated receipt records an observed build; it is not a signature
+  # or independent proof of reproducibility, and it never approves publication.
+  $buildInfo.runtimeCommit = $receipt.runtime_commit
+  $buildInfo.sourceArchiveSha256 = $receipt.source_archive_sha256
+  $buildInfo.buildReceiptMatchesExecutable = $true
+  Copy-To "." @($BuildReceipt)
+}
+$buildInfo | ConvertTo-Json | Set-Content -LiteralPath "$Out/build-info.json" -Encoding UTF8
 
 # Never ship anything derived from the game.
 $forbidden = '^(lollipop_game\.(dll|lib|exp|pdb)|ppc_recomp\.\d+\.cpp|ppc_func_mapping\.cpp|ppc_module\.cpp|ppc_recomp_shared\.h|default\.xex|LollipopChainsaw\.ini)$'
 $bad = Get-ChildItem -Recurse -File $Out | Where-Object { $_.Name -match $forbidden -or $_.Extension -in ".iso", ".xex", ".obj", ".pdb" }
 if ($bad) { throw "Refusing to package game-derived files: $($bad.FullName -join ', ')" }
+
+. "$PSScriptRoot\python.ps1"
+Invoke-Python tools/verify_package.py $Out --write-manifest
+if ($LASTEXITCODE) { throw "Package verification failed." }
+Invoke-Python tools/verify_package.py $Out
+if ($LASTEXITCODE) { throw "Manifest verification failed." }
 
 $size = (Get-ChildItem -Recurse -File $Out | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Packaged {0} ({1:N1} MB)" -f $Out, $size)
@@ -81,5 +138,7 @@ if ($Zip) {
   $archive = "dist/LollipopChainsaw-windows-x64.zip"
   if (Test-Path $archive) { Remove-Item -Force $archive }
   Compress-Archive -Path "$Out\*" -DestinationPath $archive
+  $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+  "$hash  $([IO.Path]::GetFileName($archive))" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
   Write-Host ("Wrote {0} ({1:N1} MB)" -f $archive, ((Get-Item $archive).Length / 1MB))
 }

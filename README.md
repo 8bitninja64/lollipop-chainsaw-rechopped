@@ -48,6 +48,11 @@ Other regions and releases are not supported: the build refuses a `default.xex` 
 
 ## Quick start (development build, Windows)
 
+Windows alpha preparation: [installation guide](WINDOWS_ALPHA.md),
+[known issues](KNOWN_ISSUES.md), and [release readiness](RELEASE_READINESS.md).
+Local candidate tests are recorded in [ALPHA_VALIDATION.md](ALPHA_VALIDATION.md).
+No release candidate is approved for publication yet; publication remains on hold.
+
 Requirements: Windows 10/11 x64, Git, Python 3.11+, Visual Studio 2022 (Build Tools are enough) with
 *Desktop development with C++* and *C++ Clang tools for Windows*, a Direct3D 11 GPU, and your own disc
 image.
@@ -85,10 +90,12 @@ are not a guarantee of a locked rate. See [DEBUGGING.md](DEBUGGING.md) for timin
 ### Cheats
 
 Open **F1 / Esc / Back + Start → Cheats** for unlimited health (continuous refill while alive),
-an always-full special meter, individual health/special refills, and **Disable all cheats**.
+an always-full special meter, medals, Nick tickets, one-hit kills, upgrades, technique/shop/cosmetic
+unlocks, level-select controls, individual refills, and **Disable all cheats**.
 Switches start off on every launch and are not saved to the INI. Refills apply when gameplay
 resumes. Scripted deaths are not bypassed; the special-meter option does not unlock abilities
 early or extend the active Star Soul timer. Normal autosaves still record gameplay progress.
+Money, purchases and unlocks can persist; disabling cheats does not undo them. Back up saves first.
 
 ## License and credits
 

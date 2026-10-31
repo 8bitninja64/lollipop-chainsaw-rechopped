@@ -8,7 +8,10 @@ param(
     [switch]$NoTelemetry,
     [string]$Continuation = '',
     [string]$Trace = 'frametime,compile,window',
-    [int]$Seconds = 30
+    [int]$Seconds = 30,
+    [string]$Executable = 'build/windows-clang/LollipopChainsaw.exe',
+    [switch]$NoCacheMerge,
+    [ValidateRange(20,600)][int]$LoadWaitSeconds = 20
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -27,7 +30,8 @@ if (Test-Path -LiteralPath $runProfile) { throw 'Use a new output directory for 
 # back afterwards; kills/autosaves in a continuation cannot move the next run.
 Copy-Item -LiteralPath $profilePath -Destination $runProfile -Recurse
 $profilePath = $runProfile
-$settingsPath = Join-Path $root 'build/windows-clang/LollipopChainsaw.ini'
+$executablePath = (Resolve-Path -LiteralPath $Executable).Path
+$settingsPath = Join-Path (Split-Path -Parent $executablePath) 'LollipopChainsaw.ini'
 $settingsBytes = [IO.File]::ReadAllBytes($settingsPath)
 [IO.File]::WriteAllBytes((Join-Path $outputPath 'settings-before.ini'), $settingsBytes)
 $disc = Get-ChildItem -LiteralPath $root -Filter '*.iso' | Select-Object -First 1
@@ -44,7 +48,7 @@ press a 250
 wait 14000
 shot $outputPath/checkpoint-prompt.bmp
 press a 250
-wait 20000
+wait $($LoadWaitSeconds * 1000)
 shot $outputPath/loaded.bmp
 wait 5000
 clock
@@ -66,8 +70,8 @@ $process = $null
 try {
     foreach ($key in $overrides.Keys) { $previous[$key]=[Environment]::GetEnvironmentVariable($key); [Environment]::SetEnvironmentVariable($key,$overrides[$key]) }
     $overrides | ConvertTo-Json | Set-Content (Join-Path $outputPath 'settings.json')
-    $process = Start-Process (Join-Path $root 'build/windows-clang/LollipopChainsaw.exe') -WorkingDirectory $root -WindowStyle Normal -PassThru -RedirectStandardOutput (Join-Path $outputPath 'stdout.log') -RedirectStandardError (Join-Path $outputPath 'trace.log')
-    $deadline = (Get-Date).AddSeconds(180+$Seconds+$(if ($Continuation) {300} else {0}))
+    $process = Start-Process $executablePath -WorkingDirectory (Split-Path -Parent $executablePath) -WindowStyle Normal -PassThru -RedirectStandardOutput (Join-Path $outputPath 'stdout.log') -RedirectStandardError (Join-Path $outputPath 'trace.log')
+    $deadline = (Get-Date).AddSeconds(180+$LoadWaitSeconds+$Seconds+$(if ($Continuation) {300} else {0}))
     while (!$process.HasExited -and (Get-Date) -lt $deadline) {
         if (!$NoTelemetry) {
             & nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used,clocks.gr,power.draw,temperature.gpu --format=csv,noheader | Add-Content (Join-Path $outputPath 'gpu.csv')
@@ -87,7 +91,7 @@ try {
     # Window/UI events may save the effective environment overrides to the INI.
     [IO.File]::WriteAllBytes($settingsPath, $settingsBytes)
     $runCache = Join-Path $runProfile 'shadercache'
-    if (Test-Path -LiteralPath $runCache) {
+    if (!$NoCacheMerge -and (Test-Path -LiteralPath $runCache)) {
         New-Item -ItemType Directory -Force -Path $sourceCache | Out-Null
         Get-ChildItem -LiteralPath $runCache -File | Where-Object { $_.Extension -in '.dxbc','.translation' } | ForEach-Object {
             $destination = Join-Path $sourceCache $_.Name

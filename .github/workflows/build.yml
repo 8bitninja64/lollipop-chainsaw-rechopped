@@ -1,20 +1,24 @@
 # Builds the runtime (no game code: the game module is compiled from each player's own disc on
-# its first start) and packages it for Windows and Linux; tags v* publish both as a release.
+# its first start). Artifact builds only; publication is deliberately disabled.
 name: build
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_linux:
+        description: Also build the untested Linux artifact
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
-# The version the F1 menu's updater compares with the latest release: the tag for releases.
+# CI artifacts remain development builds until a candidate revision is approved.
 env:
-  LOLLIPOP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+  LOLLIPOP_VERSION: dev
 
 jobs:
   windows:
@@ -29,20 +33,22 @@ jobs:
       - name: Build runtime
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File tools/build.ps1 -SkipRecomp -Target LollipopChainsaw
+      - name: Test package guards
+        shell: pwsh
+        run: python -m unittest discover -s tests -p test_release_package.py -v
       - name: Package
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File tools/package.ps1 -Zip
       - uses: actions/upload-artifact@v5
         with:
           name: LollipopChainsaw-windows-x64
-          path: dist/LollipopChainsaw-windows-x64.zip
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/LollipopChainsaw-windows-x64.zip
+          path: |
+            dist/LollipopChainsaw-windows-x64.zip
+            dist/LollipopChainsaw-windows-x64.zip.sha256
+          if-no-files-found: error
 
   linux:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_linux
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -81,8 +87,3 @@ jobs:
         with:
           name: LollipopChainsaw-linux-x64
           path: dist/LollipopChainsaw-linux-x64.tar.xz
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/LollipopChainsaw-linux-x64.tar.xz
