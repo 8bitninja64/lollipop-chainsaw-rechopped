@@ -24,6 +24,7 @@ cbuffer SharedConstants : register(b1) {
     float4 g_textureScale[8];  // per texture binding (xy even, zw odd): fetch size / host texture size
     uint4 g_draw;              // x: index list byte offset (0xFFFFFFFF: auto), y: index offset,
                                // z: bit 0 guest indices in guestMemory, bit 1 32-bit, bits 2-3 endian
+    float4 g_colorExponent;    // signed RB_COLOR*_INFO exponent bias, applied after alpha test
 };
 static const float kFltMax = 3.402823466e+38;
 // Xenos multiplies follow the D3D9 rule 0 * x = 0, even for infinities and NaN
@@ -123,6 +124,7 @@ struct Emitter {
     // emitted; lowest CF index any jump, call or loop can transfer to.
     bool r0xWritten = false;
     bool lastFetchDirect = false;
+    uint32_t lastVertexStride = 0;
     uint32_t currentCf = 0;
     uint32_t firstBranchTarget = ~0u;
 
@@ -253,15 +255,9 @@ struct Emitter {
         const auto op = alu.scalarOpcode();
         const uint32_t swizzle = alu.swizzle(3);
         const char componentA = kComponents[((swizzle >> 6) + 3) & 3];
-        // Operand b is src3's Z slot when the vector op reads three operands (it shares src3),
-        // otherwise its X slot (Xenia's rule); the constant/temp forms always use X.
-        const auto vop = alu.vectorOpcode();
-        const bool threeOperandVector = vop == VectorOpcode::MulAdd || vop == VectorOpcode::CndEq ||
-                                        vop == VectorOpcode::CndGe || vop == VectorOpcode::CndGt ||
-                                        vop == VectorOpcode::Dot2Add;
-        const char componentB = alu.isScalarConstantOp() || !threeOperandVector
-                                    ? kComponents[swizzle & 3]
-                                    : kComponents[((swizzle >> 4) + 2) & 3];
+        // Scalar a/b read the W/X swizzle slots of src3, including when src3
+        // is shared with a three-operand vector instruction.
+        const char componentB = kComponents[swizzle & 3];
         std::string a, b;
         if (alu.isScalarConstantOp()) {
             // src3 is a constant; the second operand is a temporary.
@@ -458,12 +454,13 @@ struct Emitter {
             constant = lastVertexFetchConstant;
         } else {
             lastVertexFetchConstant = constant;
+            lastVertexStride = fetch.vertexStride();
             // The index is the raw vertex index when it comes from an unwritten r0.x and
             // no branch can reach this clause after r0 changes.
             lastFetchDirect = !fetch.sourceRelative() && fetch.sourceRegister() == 0 &&
                               fetch.vertexSourceComponent() == 0 && !r0xWritten && currentCf < firstBranchTarget;
             line("vfIndex = int(floor(" + tempRegister(fetch.sourceRegister(), fetch.sourceRelative()) + "." +
-                 kComponents[fetch.vertexSourceComponent()] + " + 0.5));");
+                 kComponents[fetch.vertexSourceComponent()] + (fetch.vertexIndexRounded() ? " + 0.5" : "") + "));");
         }
         auto [it, inserted] = vertexBindings.emplace(constant, uint32_t(vertexBindings.size()));
         if (inserted) {
@@ -474,15 +471,15 @@ struct Emitter {
         {
             auto& stream = result.info.vertexStreams[slot];
             stream.direct = stream.direct && lastFetchDirect;
-            stream.minStride = (std::min)(stream.minStride, fetch.vertexStride());
-            stream.maxStride = (std::max)(stream.maxStride, fetch.vertexStride());
+            stream.minStride = (std::min)(stream.minStride, lastVertexStride);
+            stream.maxStride = (std::max)(stream.maxStride, lastVertexStride);
             stream.minOffset = (std::min)(stream.minOffset, fetch.vertexOffset());
             stream.maxEnd = (std::max)(stream.maxEnd, fetch.vertexOffset() + vertexFormatDwords(fetch.vertexFormat()));
         }
         const std::string element = "[" + std::to_string(slot / 4) + "][" + std::to_string(slot % 4) + "]";
         line("{");
         ++indent;
-        line("uint address = g_vertexBase" + element + " + uint(vfIndex * " + std::to_string(fetch.vertexStride()) +
+        line("uint address = g_vertexBase" + element + " + uint(vfIndex * " + std::to_string(lastVertexStride) +
              " + " + std::to_string(fetch.vertexOffset()) + ") * 4;");
         auto word = [&](int n) {
             return "SwapEndian(VertexLoad(address + " + std::to_string(n * 4) + ", g_vertexEndian" + element +
@@ -747,7 +744,9 @@ struct Emitter {
             const std::string next = cf.isEnd() ? "-1" : std::to_string(i + 1);
             switch (cf.opcode()) {
             case CfOpcode::LoopStart: {
-                const uint32_t loop = cf.loopId() + (pixel ? 16 : 0);
+                // The instruction addresses the shared 32-entry loop register bank.
+                // Unlike float constants, pixel loops have no stage-relative base.
+                const uint32_t loop = cf.loopId();
                 line("uint loopConstant = LoopConstant(" + std::to_string(loop) + ");");
                 line("loopDepth = min(loopDepth + 1, 3);");
                 line("loopCounter[loopDepth] = int(loopConstant & 0xFF);");
@@ -951,6 +950,7 @@ struct Emitter {
                     "        (alphaFunction == 4 && alpha > reference) || (alphaFunction == 5 && alpha != reference) ||\n"
                     "        (alphaFunction == 6 && alpha >= reference);\n";
             hlsl += "    if (!alphaPass) discard;\n";
+            hlsl += "    [unroll] for (uint target = 0; target < 4; ++target) oC[target] *= exp2(g_colorExponent[target]);\n";
             // EDRAM 2_10_10_10_FLOAT (7e3) targets hold 0..31.875 color and 0..1 alpha.
             hlsl += "    if (g_alphaTest.z > 0.0) oC[0] = float4(clamp(oC[0].xyz, 0.0, g_alphaTest.z), saturate(oC[0].w));\n";
             hlsl += "    PixelOutput output;\n    output.color = oC;\n";

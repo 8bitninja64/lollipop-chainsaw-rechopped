@@ -3,6 +3,7 @@
 #include "host/gamepad.h"
 #include "host/input.h"
 #include "host/settings.h"
+#include "host/trainer.h"
 #include "host/update_check.h"
 #include "kernel/kernel.h"
 #include "kernel/control.h"
@@ -63,8 +64,8 @@ bool g_padCaptureArmed = false;
 ULONGLONG g_padCaptureSince = 0;
 std::atomic<bool> g_popupOpen{false};
 
-enum Section { kDisplay, kGraphics, kAudio, kControls, kUpdate, kAbout, kSectionCount };
-const char* kSectionNames[kSectionCount] = {"Display", "Graphics", "Audio", "Controls", "Update", "About"};
+enum Section { kDisplay, kGraphics, kAudio, kControls, kTrainer, kUpdate, kAbout, kSectionCount };
+const char* kSectionNames[kSectionCount] = {"Display", "Graphics", "Audio", "Controls", "Cheats", "Update", "About"};
 int g_section = 0;
 // Two panes: choosing a section moves the highlight into its options; B
 // (Backspace) moves it back to the list. Only Esc or Back+Start close the menu.
@@ -546,7 +547,7 @@ bool drawControls(Settings& st) {
     }
     changed |= ImGui::SliderFloat("Mouse sensitivity", &st.mouseSensitivity, 0.2f, 3.0f, "%.2f");
     changed |= ImGui::Checkbox("Invert mouse Y", &st.invertMouseY);
-    ImGui::TextDisabled("Esc: this menu   Alt+Enter / F11: fullscreen   Controller: Back + Start");
+    ImGui::TextDisabled("F1 / Esc: menu   Alt+Enter / F11: fullscreen   Controller: Back + Start");
     ImGui::TextDisabled("The menu itself always uses the controller's own buttons.");
     return changed;
 }
@@ -717,6 +718,57 @@ void drawMenu() {
     case kGraphics: changed |= drawGraphics(st); break;
     case kAudio: changed |= drawAudio(st); break;
     case kControls: changed |= drawControls(st); break;
+    case kTrainer: {
+        ImGui::TextWrapped("Cheat switches start OFF. Money, purchases and unlocks can persist through autosave.");
+        focusFirstOption();
+        auto toggle = [](const char* label, std::atomic<bool>& flag) {
+            bool value = flag.load();
+            if (ImGui::Checkbox(label, &value)) flag = value;
+        };
+        toggle("Unlimited health (refill)", trainer::health);
+        toggle("Always full special meter", trainer::special);
+        toggle("Unlimited gold & platinum medals", trainer::money);
+        toggle("Unlimited Nick tickets", trainer::tickets);
+        toggle("One-hit kills (player damage)", trainer::oneHit);
+        ImGui::TextDisabled("Invulnerable enemies and scripted boss phases still apply.");
+        toggle("All stages available in level select", trainer::stages);
+        const auto state = trainer::status();
+        if (state.ready) ImGui::Text("Health %d/%d   Special %d/%d   Nick tickets %d", state.health, state.healthMax, state.special, state.specialMax, state.nick);
+        else ImGui::TextDisabled("Waiting for active gameplay...");
+        if (state.economy) ImGui::Text("Gold %d   Platinum %d", state.gold, state.platinum);
+        ImGui::BeginDisabled(!state.ready);
+        if (ImGui::Button("Refill health")) trainer::request(trainer::Heal);
+        ImGui::SameLine();
+        if (ImGui::Button("Fill special")) trainer::request(trainer::Special);
+        ImGui::SameLine();
+        if (ImGui::Button("Refill Nick tickets")) trainer::request(trainer::Tickets);
+        ImGui::BeginDisabled(!state.economy);
+        if (ImGui::Button("Max gold & platinum")) trainer::request(trainer::Funds);
+        if (ImGui::Button("Max stat upgrades")) trainer::request(trainer::Upgrades);
+        ImGui::SameLine();
+        if (ImGui::Button("Unlock all techniques")) trainer::request(trainer::Techniques);
+        if (ImGui::Button("Make all shop items available")) trainer::request(trainer::Shop);
+        if (ImGui::Button("Unlock outfits, music & artwork")) trainer::request(trainer::Cosmetics);
+        if (ImGui::Button("Grant resources, upgrades & unlocks")) trainer::request(trainer::Funds | trainer::Upgrades | trainer::Techniques | trainer::Shop | trainer::Cosmetics | trainer::Tickets);
+        ImGui::TextWrapped("Upgrades use medals; there is no separate upgrade-point balance. Select unlocked outfits through the game's costume menu.");
+        if (ImGui::Button("Go to level select...")) ImGui::OpenPopup("Return to level select?");
+        if (ImGui::BeginPopupModal("Return to level select?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("Retire from the current stage using the game's normal menu flow?");
+            if (ImGui::Button("Return to level select")) {
+                trainer::request(trainer::StageSelect);
+                ImGui::CloseCurrentPopup();
+                setOpen(false);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (ImGui::Button("Disable all cheats")) trainer::disable();
+        ImGui::TextWrapped("Actions apply when gameplay resumes. Disable all stops switches; it does not undo money, purchases or unlocks.");
+        break;
+    }
     case kUpdate: changed |= drawUpdate(st); break;
     case kAbout: drawAbout(); break;
     }
@@ -728,7 +780,7 @@ void drawMenu() {
     hint("A", ImVec4(0.3f, 0.85f, 0.4f, 1), "select");
     hint("B", kCrimson, "back");
     hint("LB / RB", kSteel, "section");
-    hint("Esc / Back+Start", kGold, "close");
+    hint("F1 / Esc / Back+Start", kGold, "close");
     const ImGuiStyle& style = ImGui::GetStyle();
     auto width = [&](const char* text) { return ImGui::CalcTextSize(text).x + style.FramePadding.x * 2; };
     ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - width("Resume") - width("Quit game") - style.ItemSpacing.x);
@@ -797,7 +849,13 @@ bool handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
         return true;
     }
     const bool keyDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-    const bool repeat = keyDown && (lParam & (1 << 30));    // Esc opens the menu (and frees a captured mouse cursor with it).
+    const bool repeat = keyDown && (lParam & (1 << 30));
+    // Reserve F1 for the native menu, including while rebinding a game control.
+    if (wParam == VK_F1 && (keyDown || message == WM_KEYUP || message == WM_SYSKEYUP)) {
+        if (keyDown && !repeat && !g_popupOpen) setOpen(!g_open.load());
+        return true;
+    }
+    // Esc also opens the menu and frees the captured mouse cursor.
     if (keyDown && wParam == VK_ESCAPE && !g_open) {
         if (!repeat) setOpen(true);
         return true;

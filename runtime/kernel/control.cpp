@@ -19,6 +19,7 @@
 
 #include "kernel.h"
 #include "script_trace.h"
+#include "host/trainer.h"
 
 namespace lc::control {
 namespace {
@@ -39,6 +40,9 @@ struct Controller {
     int burstRemaining = 0, burstIndex = 0;  // consecutive frames still to save
     std::string burstDirectory;
     std::set<std::string> flags;
+    uint64_t captureShader = 0;
+    bool manualInput = false;
+    uint64_t omittedShader = 0;
 };
 
 void poll();
@@ -212,10 +216,22 @@ void execute(Controller& c, Clock::time_point now) {
         } else if (command == "shot") {
             // The rest of the line: paths may contain spaces.
             std::getline(stream >> std::ws, c.screenshot);
+        } else if (command == "captureps") {
+            stream >> std::hex >> c.captureShader;
+        } else if (command == "omitps") {
+            uint64_t shader = 0;
+            if (stream >> std::hex >> shader) {
+                c.omittedShader = shader;
+                c.flags.insert("omitps");
+            }
         } else if (command == "burst") {
             stream >> c.burstRemaining >> c.burstDirectory;
             c.burstIndex = 0;
-        } else if (command == "traceframe" || command == "dumpframe" || command == "profile") {
+        } else if (command == "manual") {
+            c.manualInput = true;
+            c.held = c.tapped = 0;
+            std::fill(std::begin(c.thumbs), std::end(c.thumbs), 0);
+        } else if (command == "traceframe" || command == "dumpframe" || command == "profile" || command == "blackwatch" || command == "capturefx" || command == "resolvebias" || command == "coloralias" || command == "shadowgrid") {
             c.flags.insert(command);
         } else if (command == "peek") {
             // peek [*]<hex address>[+<hex offset>] [words]: logs guest words; '*' reads a pointer first.
@@ -279,6 +295,28 @@ void execute(Controller& c, Clock::time_point now) {
             lc::protectGuestWrites(guestAddress(where));
         } else if (command == "scriptcount") {
             lc::script::startCounting();
+        } else if (command == "trainer") {
+            std::string option; int enabled = 0;
+            stream >> option >> enabled;
+            if (option == "health") trainer::health = enabled != 0;
+            else if (option == "special") trainer::special = enabled != 0;
+            else if (option == "heal") trainer::request(trainer::Heal);
+            else if (option == "fill") trainer::request(trainer::Special);
+            else if (option == "money") trainer::money = enabled != 0;
+            else if (option == "tickets") trainer::tickets = enabled != 0;
+            else if (option == "onehit") trainer::oneHit = enabled != 0;
+            else if (option == "stages") trainer::stages = enabled != 0;
+            else if (option == "funds") trainer::request(trainer::Funds);
+            else if (option == "upgrades") trainer::request(trainer::Upgrades);
+            else if (option == "techniques") trainer::request(trainer::Techniques);
+            else if (option == "shop") trainer::request(trainer::Shop);
+            else if (option == "cosmetics") trainer::request(trainer::Cosmetics);
+            else if (option == "select") trainer::request(trainer::StageSelect);
+            else if (option == "off") trainer::disable();
+            const auto state = trainer::status();
+            logf("[trainer] status ready=%d health=%d/%d special=%d/%d switches=%d,%d", state.ready,
+                 state.health, state.healthMax, state.special, state.specialMax, int(trainer::health.load()), int(trainer::special.load()));
+            logf("[trainer] inventory gold=%d platinum=%d tickets=%d economy=%d", state.gold, state.platinum, state.nick, state.economy);
         } else if (command == "scriptstop") {
             std::string path;
             std::getline(stream >> std::ws, path);
@@ -363,6 +401,12 @@ void poll() {
 
 bool active() { return !controller().path.empty(); }
 
+bool overridesPad() {
+    auto& c = controller();
+    std::lock_guard lock(c.mutex);
+    return !c.path.empty() && !c.manualInput;
+}
+
 PadState pad() {
     poll();
     auto& c = controller();
@@ -395,6 +439,20 @@ bool takeFlag(const std::string& name) {
     auto& c = controller();
     std::lock_guard lock(c.mutex);
     return c.flags.erase(name) != 0;
+}
+
+uint64_t takeCaptureShader() {
+    auto& c = controller();
+    std::lock_guard lock(c.mutex);
+    return std::exchange(c.captureShader, uint64_t(0));
+}
+
+bool takeOmittedShader(uint64_t& shader) {
+    auto& c = controller();
+    std::lock_guard lock(c.mutex);
+    if (!c.flags.erase("omitps")) return false;
+    shader = c.omittedShader;
+    return true;
 }
 
 }  // namespace lc::control

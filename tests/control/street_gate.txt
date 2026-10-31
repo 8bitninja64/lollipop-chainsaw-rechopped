@@ -1,0 +1,16 @@
+# Continuation after street_blocker.txt, with the player at the starting gate approach.
+# Only normal controller input: approach, Y to cut, left stick down, X to kick.
+# Verify the resulting dump with tools/verify_street_progress.py; timing alone is not a pass.
+stick 0 1
+wait 3000
+release
+wait 500
+press y
+wait 2500
+stick 0 -1
+wait 6000
+release
+wait 1500
+press x
+wait 16000
+shot shots/street_progress.bmp

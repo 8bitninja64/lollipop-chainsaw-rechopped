@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "trace_filter.h"
 #include "xex.h"
 #include "guest/host.h"
 #include "module_loader.h"
@@ -275,7 +276,7 @@ bool traceEnabled(const char* category) {
     thread_local int knownCount = 0;
     for (int i = 0; i < knownCount; ++i)
         if (known[i].first == category) return known[i].second;
-    const bool enabled = filter.find(category) != std::string::npos;
+    const bool enabled = traceFilterMatches(filter, category);
     if (knownCount < 64) known[knownCount++] = {category, enabled};
     return enabled;
 }
@@ -696,6 +697,9 @@ void installDataImports(const XexImage& xex);
 void startTimeStampBundle(uint32_t bundle);
 
 std::filesystem::path userDataDirectory() {
+    // Isolated profiles for repeatable tests without changing the player's saves.
+    if (const char* path = getenv("LOLLIPOP_USER_DIR"); path && *path)
+        return std::filesystem::absolute(path);
 #ifdef _WIN32
     wchar_t* appData = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appData))) {

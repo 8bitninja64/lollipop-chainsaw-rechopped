@@ -7,6 +7,7 @@
 #include "host/overlay.h"
 #include "gpu/d3d11/renderer.h"
 #include "gpu/d3d11/xenos_backend.h"
+#include "gpu/query_counts.h"
 #include <map>
 #include <unordered_map>
 #include "guest/host.h"
@@ -239,12 +240,20 @@ void dispatchInterrupt(uint32_t source, uint32_t processor) {
 
 void writeRegister(uint32_t index, uint32_t value) {
     index &= 0xFFFF;
+    if (index >= 0x1921 && index <= 0x1930)
+        LC_TRACE("gamma", "[gamma] reg %04X = %08X index %u mode %u mask %X", index, value,
+                 gs.registers[0x1922].load(), gs.registers[0x1921].load(), gs.registers[0x1927].load());
     if (index == kRegScratchUmsk || index == kRegScratchAddr || (index >= kRegScratch0 && index < kRegScratch0 + 8))
         LC_TRACE("scratch", "[cp] reg %04X = %08X (packet %08X depth %d, IBs %08X %08X)", index, value, packetAddress,
                  packetDepth, ibStack[0], ibStack[1]);
     // Relaxed: a plain store; seq_cst would be a locked xchg for each of the tens of
     // thousands of register and constant writes per frame.
     gs.registers[index].store(value, std::memory_order_relaxed);
+    if (index == 0x1925 && !(gs.registers[0x1921].load(std::memory_order_relaxed) & 1)) {
+        const uint32_t lutIndex = gs.registers[0x1922].load(std::memory_order_relaxed);
+        renderer.writeDisplayGamma(lutIndex, value, gs.registers[0x1927].load(std::memory_order_relaxed));
+        gs.registers[0x1922].store((lutIndex & ~255u) | ((lutIndex + 1) & 255u), std::memory_order_relaxed);
+    }
     if ((index & 0xF800) == 0x4000) gpu::constantsWritten[(index >> 10) & 1].store(true, std::memory_order_relaxed);
     if (index >= kRegScratch0 && index < kRegScratch0 + 8) {
         const uint32_t slot = index - kRegScratch0;
@@ -298,7 +307,7 @@ bool plainRegisterRun(uint32_t index, uint32_t count) {
     const uint32_t end = index + count;
     auto inside = [&](uint32_t reg) { return reg >= index && reg < end; };
     return end <= 0x10000 && !inside(kRegScratchUmsk) && !inside(kRegScratchAddr) && !inside(kRegCoherStatusHost) &&
-           !(index < kRegScratch0 + 8 && end > kRegScratch0);
+           !(index < kRegScratch0 + 8 && end > kRegScratch0) && !(index <= 0x1930 && end > 0x1921);
 }
 
 void writeRegisterRun(Reader& reader, uint32_t index, uint32_t count) {
@@ -469,19 +478,26 @@ void executeType3(Reader& reader, uint32_t header, int depth) {
         reader.skip(count - 1);
         // RB_SAMPLE_COUNT_ADDR points at {Total, ZFail, ZPass, StencilFail} x {A, B}, little-endian
         // u32s. D3D writes 0xFFFFFEED into ZPass (older versions ZFail) at query end and waits
-        // until the GPU replaces it. Without rasterizer counts report a fixed number of passed
+        // until the GPU replaces it. The sentinel is CPU big-endian (stw), unlike
+        // the little-endian GPU counts. load32 already converts CPU byte order.
+        // Without rasterizer counts report a fixed number of passed
         // samples so every query completes and objects count as visible (Xenia's approach).
         const uint32_t counts = Memory::fromPhysical(gs.registers[0x2325] & ~3u);
-        constexpr uint32_t kFinished = 0xEDFEFFFF;  // 0xFFFFFEED as the guest stored it (LE)
-        const bool end = (load32(counts + 16) == kFinished && load32(counts + 20) == kFinished) ||
-                         (load32(counts + 8) == kFinished && load32(counts + 12) == kFinished);
-        for (int i = 0; i < 8; ++i) store32(counts + i * 4, 0);
-        if (end) {
-            constexpr uint32_t kPassed = 0xE8030000;  // 1000, little-endian
-            store32(counts + 0, kPassed);
-            store32(counts + 16, kPassed);
+        std::array<uint32_t, 4> before{};
+        if (traceEnabled("zpd"))
+            for (unsigned i = 0; i < 4; ++i) before[i] = load32(counts + 8 + i * 4);
+        const bool end = lc::gpu::completeSampleCountEvent(
+            [&](uint32_t offset) { return load32(counts + offset); },
+            [&](uint32_t offset, uint32_t value) { store32(counts + offset, value); });
+        if (traceEnabled("zpd")) {
+            static uint64_t writes = 0, ends = 0;
+            ++writes;
+            ends += end;
+            if (writes <= 32 || (writes & 16383) == 0)
+                logf("[zpd] writes=%llu ends=%llu target=%08X before=%08X/%08X/%08X/%08X end=%u",
+                     (unsigned long long)writes, (unsigned long long)ends, counts,
+                     before[0], before[1], before[2], before[3], end);
         }
-        LC_TRACE("zpd", "[cp] EVENT_WRITE_ZPD %08X counts %08X (2324 %08X 2325 %08X)%s", initiator, counts, uint32_t(gs.registers[0x2324]), uint32_t(gs.registers[0x2325]), end ? " (end)" : "");
         break;
     }
     case 0x3D: {  // MEM_WRITE
@@ -533,26 +549,29 @@ void executeType3(Reader& reader, uint32_t header, int depth) {
         const uint32_t size = startSize & 0xFFFF;
         const uint32_t source = Memory::fromPhysical(addressType & ~3u);
         // Shaders are reloaded from the same addresses every draw: reuse the hash of
-        // microcode whose pages were not written since it was read (write watching),
-        // or that compares equal, instead of rehashing.
+        // microcode that compares equal instead of rehashing. A page watch is not
+        // an entry version: refreshing shader A can re-arm a shared page while
+        // shader B still contains bytes cached before a write to that page.
         static std::unordered_map<uint64_t, std::pair<std::vector<uint32_t>, uint64_t>> loaded;
         auto& known = loaded[(uint64_t(source) << 16) | size];
         const uint8_t* bytes = memory->host(source);
         const uint32_t firstPage = (addressType & 0x1FFFFFFCu) >> 12;
         const uint32_t lastPage = ((addressType & 0x1FFFFFFCu) + (std::max)(size, 1u) * 4 - 1) >> 12;
         ++cpStats.imLoads;
-        if (known.first.size() == size && size && memory->rangeWatched(Memory::kWatchShaders, firstPage, lastPage)) {
-            ++cpStats.imWatched;
-            std::lock_guard lock(shaders.mutex);
-            shaders.current[addressType & 1] = known.second;
-            break;
-        }
+        const bool wasWatched = size && memory->rangeWatched(Memory::kWatchShaders, firstPage, lastPage);
         if (size) memory->watchPages(Memory::kWatchShaders, firstPage, lastPage - firstPage + 1);
         if (known.first.size() == size && std::memcmp(known.first.data(), bytes, size_t(size) * 4) == 0) {
             ++cpStats.imCompared;
             std::lock_guard lock(shaders.mutex);
             shaders.current[addressType & 1] = known.second;
             break;
+        }
+        if (wasWatched && known.first.size() == size) {
+            static uint64_t stale = 0;
+            ++stale;
+            if (stale <= 16 || (stale & (stale - 1)) == 0)
+                logf("[gpu] stale shared-page shader at %08X size %u old %016llX occurrences %llu",
+                     source, size, (unsigned long long)known.second, (unsigned long long)stale);
         }
         std::vector<uint32_t> words(size);
         for (size_t i = 0; i < words.size(); ++i) words[i] = load32(source + uint32_t(i) * 4);

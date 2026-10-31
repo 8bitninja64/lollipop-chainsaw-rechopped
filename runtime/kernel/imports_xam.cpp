@@ -531,7 +531,7 @@ LC_IMPORT(XamInputGetState) {
         char value[8]{};
         return GetEnvironmentVariableA("LOLLIPOP_CONTROL_USER", value, sizeof(value)) ? uint32_t(atoi(value)) : 0u;
     }();
-    if (ctx.r3.u32 == controlUser && control::active()) {
+    if (ctx.r3.u32 == controlUser && control::overridesPad()) {
         const auto pad = control::pad();
         state.Gamepad.wButtons = pad.buttons;
         state.Gamepad.bLeftTrigger = pad.leftTrigger;

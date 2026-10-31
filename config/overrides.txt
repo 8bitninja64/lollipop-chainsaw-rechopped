@@ -3,3 +3,5 @@
 8227D538  # UObject::CallFunction (script_trace.cpp)
 8227DC30  # UObject::ProcessEvent (script_trace.cpp)
 82572130  # UWorld::SingleLineCheck (script_trace.cpp)
+8253A7C0  # ASH_GameEngine GetMaxTickRate: native PC pacing (frame_pacing.cpp)
+8227DA48  # UObject::ProcessInternal: evaluated script damage arguments (trainer)

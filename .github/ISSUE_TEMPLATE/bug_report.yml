@@ -1,0 +1,36 @@
+name: Windows alpha bug report
+description: Report a reproducible runtime, rendering or installation problem
+body:
+  - type: markdown
+    attributes:
+      value: Read KNOWN_ISSUES.md first. Do not attach game data, compiled game DLLs, saves or memory dumps. Review logs for personal information.
+  - type: input
+    id: build
+    attributes:
+      label: Build version and commit
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Windows, CPU, GPU and driver version
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Resolution, frame limit, graphics settings and active cheats
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Stage, checkpoint and reproduction steps
+      description: Include expected behavior and what happened. For installation failures, include the failed step.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Attach reviewed logs or a short video for flickering. Include frame-time evidence for performance issues.

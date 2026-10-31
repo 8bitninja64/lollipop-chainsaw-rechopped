@@ -15,13 +15,19 @@ is emulated instruction by instruction at run time. The runtime started as a cop
 
 ## Status: experimental
 
+The current source includes the later Windows development fixes used in local
+playtesting, including the render-target alias, masked depth/stencil clear and
+partial-resolve corrections. The earlier local `v0.1.0-alpha` ZIP is withdrawn;
+it omitted these renderer changes. Build this revision using [BUILD.md](BUILD.md)
+or use its Windows Actions artifact. This update is not a public alpha release.
+
 | Area | State |
 | --- | --- |
 | Boot | Disc image read in place, XEX decrypted and decompressed, module compiled from the disc |
 | Startup | Logo movies skipped by default (`skip_intro`); title screen ~10 s after launch |
 | Menus | Title, Xbox LIVE prompts (answered offline), new save, main menu |
-| Gameplay | Prologue: opening cutscene and stage 00 courtyard fight, ~58-60 fps |
-| **Blocker** | After the courtyard and the street cutscene, the camera collapses onto Juliet (she is hidden), no enemies come and the next sub-levels never stream in. See [ASTRA_HANDOFF.md](ASTRA_HANDOFF.md) |
+| Gameplay | Prologue, courtyard and Stage 00 street combat run locally; car/bus event cinematics render again. See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for evidence and limits. |
+| **Remaining work** | Bus-fire lighting artifacts, occasional frame-time spikes and broader campaign validation. The old courtyard visibility blocker has been repaired; a complete campaign is not certified. |
 | Graphics | Xenos command processor, microcode-to-HLSL translator, EDRAM/resolve emulation on D3D11 |
 | Audio | XAudio render driver to XAudio2, XMA decoding with FFmpeg |
 | Movies | Bink, decoded by the game itself |
@@ -48,6 +54,11 @@ Other regions and releases are not supported: the build refuses a `default.xex` 
 
 ## Quick start (development build, Windows)
 
+Windows alpha preparation: [installation guide](WINDOWS_ALPHA.md),
+[known issues](KNOWN_ISSUES.md), and [release readiness](RELEASE_READINESS.md).
+Local candidate tests are recorded in [ALPHA_VALIDATION.md](ALPHA_VALIDATION.md).
+No release candidate is approved for publication yet; publication remains on hold.
+
 Requirements: Windows 10/11 x64, Git, Python 3.11+, Visual Studio 2022 (Build Tools are enough) with
 *Desktop development with C++* and *C++ Clang tools for Windows*, a Direct3D 11 GPU, and your own disc
 image.
@@ -73,9 +84,24 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 
 `LollipopChainsaw.ini` next to the executable is written with comments on first run: disc image,
 `skip_intro`, fullscreen, window size, vsync, `resolution_scale` (1 = 720p, 1.5 = 1080p, 2 = 1440p,
-3 = 4K), `frame_rate_limit`, audio, mouse and key bindings. **Esc** (or **Back + Start**) opens the
+3 = 4K), `frame_rate_limit`, audio, mouse and key bindings. **F1 / Esc** (or **Back + Start**) opens the
 settings menu and pauses the game; **Alt+Enter** / **F11** toggles borderless fullscreen. Keyboard and
 mouse act as controller 1. Saves and the compiled game module live in `%APPDATA%\LollipopChainsawRecomp`.
+
+PC frame-rate modes now replace the game's internal 58 FPS limiter with native display pacing.
+The original 30 FPS mode keeps the original engine limiter. A short local street-combat test
+held 60 FPS; the 120 FPS setting averaged 106 FPS on an RTX 3070 Laptop GPU, so higher settings
+are not a guarantee of a locked rate. See [DEBUGGING.md](DEBUGGING.md) for timings and test limits.
+
+### Cheats
+
+Open **F1 / Esc / Back + Start → Cheats** for unlimited health (continuous refill while alive),
+an always-full special meter, medals, Nick tickets, one-hit kills, upgrades, technique/shop/cosmetic
+unlocks, level-select controls, individual refills, and **Disable all cheats**.
+Switches start off on every launch and are not saved to the INI. Refills apply when gameplay
+resumes. Scripted deaths are not bypassed; the special-meter option does not unlock abilities
+early or extend the active Star Soul timer. Normal autosaves still record gameplay progress.
+Money, purchases and unlocks can persist; disabling cheats does not undo them. Back up saves first.
 
 ## License and credits
 

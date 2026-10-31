@@ -25,7 +25,7 @@ namespace {
 std::atomic<HWND> window{nullptr};
 
 // Full-screen triangle that samples the front buffer.
-const char* kBlitShader = R"(
+const std::string kBlitShader = std::string(kDisplayGammaHlsl) + R"(
 Texture2D source : register(t0);
 SamplerState linearSampler : register(s0);
 struct Output { float4 position : SV_Position; float2 uv : TEXCOORD0; };
@@ -35,8 +35,8 @@ Output vs(uint id : SV_VertexID) {
     o.position = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
     return o;
 }
-float4 ps(Output i) : SV_Target { return float4(source.Sample(linearSampler, i.uv).rgb, 1.0); }
-float4 psSwapped(Output i) : SV_Target { return float4(source.Sample(linearSampler, i.uv).bgr, 1.0); }
+float4 ps(Output i) : SV_Target { return float4(ApplyDisplayGamma(source.Sample(linearSampler, i.uv).rgb), 1.0); }
+float4 psSwapped(Output i) : SV_Target { return float4(ApplyDisplayGamma(source.Sample(linearSampler, i.uv).bgr), 1.0); }
 
 Texture2D sceneOnly : register(t1);
 cbuffer Blit : register(b0) {
@@ -83,7 +83,7 @@ float3 Scaled(float2 uv) {
     else color = source.SampleLevel(linearSampler, uv, 0).rgb;
     return swapRedBlue ? color.bgr : color;
 }
-float4 psScaled(Output i) : SV_Target { return float4(Scaled(i.uv), 1.0); }
+float4 psScaled(Output i) : SV_Target { return float4(ApplyDisplayGamma(Scaled(i.uv)), 1.0); }
 
 // HDR: alpha marks the 3D scene (1: highlights are expanded) apart from the HUD, menus and
 // movies (0: they stay at paper white). Scene pixels still match the copy of the target
@@ -96,7 +96,7 @@ float4 psMasked(Output i) : SV_Target {
         if (swapRedBlue) shown = shown.bgr;  // the front buffer resolve may swap red and blue, the copy does not
         scene = all(abs(shown - sceneOnly.SampleLevel(linearSampler, i.uv, 0).rgb) <= 2.0 / 255.0) ? 1.0 : 0.0;
     }
-    return float4(Scaled(i.uv), scene);
+    return float4(ApplyDisplayGamma(Scaled(i.uv)), scene);
 }
 )";
 
@@ -308,17 +308,17 @@ bool D3D11Renderer::initialize(HWND target) {
         return false;
     }
     host::overlay::initialize(window_, device_, context_);
-    ID3DBlob* vs = compile(kBlitShader, "vs", "vs_5_0");
-    ID3DBlob* ps = compile(kBlitShader, "ps", "ps_5_0");
-    ID3DBlob* swapped = compile(kBlitShader, "psSwapped", "ps_5_0");
+    ID3DBlob* vs = compile(kBlitShader.c_str(), "vs", "vs_5_0");
+    ID3DBlob* ps = compile(kBlitShader.c_str(), "ps", "ps_5_0");
+    ID3DBlob* swapped = compile(kBlitShader.c_str(), "psSwapped", "ps_5_0");
     if (!vs || !ps || !swapped) return false;
     device_->CreatePixelShader(swapped->GetBufferPointer(), swapped->GetBufferSize(), nullptr, &blitSwappedPixelShader_);
     release(swapped);
-    if (ID3DBlob* masked = compile(kBlitShader, "psMasked", "ps_5_0")) {
+    if (ID3DBlob* masked = compile(kBlitShader.c_str(), "psMasked", "ps_5_0")) {
         device_->CreatePixelShader(masked->GetBufferPointer(), masked->GetBufferSize(), nullptr, &blitMaskedPixelShader_);
         release(masked);
     }
-    if (ID3DBlob* scaled = compile(kBlitShader, "psScaled", "ps_5_0")) {
+    if (ID3DBlob* scaled = compile(kBlitShader.c_str(), "psScaled", "ps_5_0")) {
         device_->CreatePixelShader(scaled->GetBufferPointer(), scaled->GetBufferSize(), nullptr, &blitScaledPixelShader_);
         release(scaled);
     }
@@ -343,6 +343,8 @@ bool D3D11Renderer::initialize(HWND target) {
     device_->CreateBuffer(&constants, nullptr, &hdrConstants_);
     constants.ByteWidth = sizeof(BlitConstants);
     device_->CreateBuffer(&constants, nullptr, &blitConstants_);
+    constants.ByteWidth = sizeof(displayGamma_.entries);
+    if (FAILED(device_->CreateBuffer(&constants, nullptr, &displayGammaConstants_))) return false;
     logf("[d3d11] renderer ready");
     return true;
 }
@@ -568,6 +570,11 @@ void D3D11Renderer::present(ID3D11ShaderResourceView* source, bool swapRedBlue, 
 
 void D3D11Renderer::presentAgain() { presentFrame(lastSource_, lastSwapRedBlue_, lastSceneOnly_, true); }
 
+void D3D11Renderer::writeDisplayGamma(uint32_t index, uint32_t packed, uint32_t mask) {
+    std::lock_guard lock(displayGammaMutex_);
+    displayGammaDirty_ |= displayGamma_.write(index, packed, mask);
+}
+
 void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedBlue, ID3D11ShaderResourceView* sceneOnly,
                                  bool repeat) {
     ++frame_;
@@ -632,6 +639,14 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
             context_->PSSetShader(swapRedBlue ? blitSwappedPixelShader_ : blitPixelShader_, nullptr, 0);
         }
         ID3D11ShaderResourceView* views[2] = {source, hdr ? sceneOnly : nullptr};
+        {
+            std::lock_guard lock(displayGammaMutex_);
+            if (displayGammaDirty_) {
+                writeBuffer(context_, displayGammaConstants_, displayGamma_.entries.data(), sizeof(displayGamma_.entries));
+                displayGammaDirty_ = false;
+            }
+        }
+        context_->PSSetConstantBuffers(1, 1, &displayGammaConstants_);
         context_->PSSetShaderResources(0, hdr ? 2 : 1, views);
         context_->PSSetSamplers(0, 1, &linearSampler_);
         context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
@@ -679,6 +694,14 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
         host::overlay::render(backBufferView_, fps_);
     }
     const HRESULT presented = swapChain_->Present(syncInterval(), 0);
+    if (FAILED(presented)) {
+        static HRESULT lastFailure = S_OK;
+        if (presented != lastFailure) {
+            lastFailure = presented;
+            logf("[present] failed %08X device reason %08X", unsigned(presented),
+                 unsigned(device_->GetDeviceRemovedReason()));
+        }
+    }
 #ifdef _WIN32
     if (frame_ % 300 == 0)
         LC_TRACE("window", "[window] foreground %d iconic %d present %08X", GetForegroundWindow() == window_,
@@ -691,6 +714,16 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
         const auto now = std::chrono::steady_clock::now();
         logf("[present] %.2f ms", std::chrono::duration<double, std::milli>(now - last).count());
         last = now;
+    }
+    // Benchmark completed game frames, excluding menu/idle re-presents.
+    if (traceEnabled("frametime")) {
+        static auto lastGameFrame = std::chrono::steady_clock::now();
+        static bool consecutive = false;
+        const auto now = std::chrono::steady_clock::now();
+        if (!repeat && consecutive)
+            logf("[frametime] %.3f ms", std::chrono::duration<double, std::milli>(now - lastGameFrame).count());
+        consecutive = !repeat; // Don't report the entire menu pause as a game-frame hitch.
+        lastGameFrame = now;
     }
 }
 
@@ -706,6 +739,8 @@ void D3D11Renderer::captureIfRequested() {
         std::filesystem::create_directories(result.first);
         return result;
     }();
+    static bool blackWatch = false;
+    if (control::takeFlag("blackwatch")) blackWatch = true;
     std::filesystem::path target;
     if (std::string requested = control::takeScreenshotRequest(); !requested.empty()) {
         target = requested;
@@ -722,7 +757,12 @@ void D3D11Renderer::captureIfRequested() {
         backBuffer = sdr_;
         backBuffer->AddRef();
     } else {
-        swapChain_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuffer));
+        const HRESULT result = swapChain_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuffer));
+        if (FAILED(result) || !backBuffer) {
+            logf("[capture] GetBuffer failed %08X device reason %08X", unsigned(result),
+                 unsigned(device_->GetDeviceRemovedReason()));
+            return;
+        }
     }
     D3D11_TEXTURE2D_DESC desc{};
     backBuffer->GetDesc(&desc);
@@ -731,7 +771,13 @@ void D3D11Renderer::captureIfRequested() {
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     desc.MiscFlags = 0;
     ID3D11Texture2D* staging = nullptr;
-    device_->CreateTexture2D(&desc, nullptr, &staging);
+    const HRESULT created = device_->CreateTexture2D(&desc, nullptr, &staging);
+    if (FAILED(created) || !staging) {
+        logf("[capture] staging texture failed %08X device reason %08X", unsigned(created),
+             unsigned(device_->GetDeviceRemovedReason()));
+        release(backBuffer);
+        return;
+    }
     context_->CopyResource(staging, backBuffer);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (SUCCEEDED(context_->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
@@ -749,16 +795,27 @@ void D3D11Renderer::captureIfRequested() {
         file.bfSize = file.bfOffBits + imageSize;
         // Flicker hunting (trace 'flickerlog'): a right half that is almost all
         // black while the left half is not marks a suspicious frame.
-        if (traceEnabled("flickerlog") && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
-            uint32_t dark[2] = {}, total[2] = {};
+        if ((traceEnabled("flickerlog") || traceEnabled("blackwatch")) && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+            uint32_t dark[2] = {}, total[2] = {}, nearBlack = 0, sceneSamples = 0;
             for (UINT y = desc.Height / 8; y < desc.Height * 7 / 8; y += 4)
                 for (UINT x = 0; x < desc.Width; x += 4) {
                     const uint8_t* p = static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch + x * 4;
                     const int half = x >= desc.Width / 2;
                     ++total[half];
                     if (p[0] + p[1] + p[2] < 9) ++dark[half];
+                    // Exclude HUD corners: the scene can be black while the HUD remains visible.
+                    if (x >= desc.Width / 5 && x < desc.Width * 4 / 5 &&
+                        y >= desc.Height / 4 && y < desc.Height * 3 / 4) {
+                        ++sceneSamples;
+                        if (p[0] < 12 && p[1] < 12 && p[2] < 12) ++nearBlack;
+                    }
                 }
-            lastCaptureSuspicious_ = dark[1] * 100 > total[1] * 85 && dark[0] * 100 < total[0] * 60;
+            lastCaptureSuspicious_ = traceEnabled("flickerlog") && dark[1] * 100 > total[1] * 85 && dark[0] * 100 < total[0] * 60;
+            if (blackWatch && sceneSamples && nearBlack * 100 > sceneSamples * 97) {
+                lastCaptureSuspicious_ = true;
+                blackWatch = false;
+                logf("[blackwatch] dark presented frame %llu capture=%s", (unsigned long long)frame_, target.string().c_str());
+            }
         }
         // LOLLIPOP_TRACE=hudmask: in HDR mode, the scene mask (alpha) instead of the image:
         // white for the 3D scene, black for the HUD, menus and movies.

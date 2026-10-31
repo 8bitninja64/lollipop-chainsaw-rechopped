@@ -170,6 +170,8 @@ bool Memory::unwatchForWrite(uint32_t physicalPage) {
     }
     std::lock_guard lock(watchMutex_);
     if (pageProtected(physicalPage)) {
+        // Entry-specific cache stamps survive another client's re-arming of a page.
+        writeVersions_[physicalPage].fetch_add(1, std::memory_order_acq_rel);
         const uint64_t clear = ~(1ull << (physicalPage & 63));
         for (auto& valid : valid_) valid[physicalPage >> 6].fetch_and(clear, std::memory_order_acq_rel);
         protected_[physicalPage >> 6].fetch_and(clear, std::memory_order_acq_rel);

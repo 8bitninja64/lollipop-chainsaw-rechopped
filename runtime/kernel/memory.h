@@ -95,6 +95,9 @@ public:
     }
     // True when every page in [firstPage, lastPage] is valid for the client.
     bool rangeWatched(WatchClient client, uint32_t firstPage, uint32_t lastPage) const;
+    uint64_t pageWriteVersion(uint32_t page) const {
+        return writeVersions_[page].load(std::memory_order_acquire);
+    }
     void prepareHostWrite(uint32_t address, uint32_t size);
     // Debugging (LOLLIPOP_FIND_WRITER): logs the guest function that next writes these pages.
     void probeWrites(uint32_t firstPage, uint32_t count);
@@ -112,6 +115,7 @@ private:
         std::unique_ptr<std::atomic<uint64_t>[]>(new std::atomic<uint64_t>[kPhysicalPages / 64]())};
     std::unique_ptr<std::atomic<uint64_t>[]> protected_{new std::atomic<uint64_t>[kPhysicalPages / 64]()};
     std::mutex watchMutex_;
+    std::unique_ptr<std::atomic<uint64_t>[]> writeVersions_{new std::atomic<uint64_t>[kPhysicalPages]()};
     std::unique_ptr<std::atomic<uint64_t>[]> probed_{new std::atomic<uint64_t>[kPhysicalPages / 64]()};
 
     static bool firstFit(std::map<uint32_t, uint32_t>& used, uint64_t begin, uint64_t end,

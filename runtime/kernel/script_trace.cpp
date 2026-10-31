@@ -7,9 +7,11 @@
 //   control: scriptcount / scriptstop <file>   count calls in between, write them sorted
 //            scriptlog <n>                    log the next n calls in order
 #include "script_trace.h"
+#include "host/trainer.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,7 +37,17 @@ int g_logRemaining = 0;
 std::unordered_map<std::string, uint64_t> g_counts;
 std::vector<std::string> g_filters;
 std::string g_lineCheckFunction;
+// Opt-in scalar results only; these functions return a four-byte float or UBOOL.
+const bool g_results = [] {
+    const char* value = getenv("LOLLIPOP_SCRIPT_RESULTS");
+    return value && strcmp(value, "1") == 0;
+}();
 thread_local int t_inWatchedFunction = 0;
+
+uint64_t traceTime() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 
 std::string nameText(uint32_t index, uint32_t number) {
     const uint32_t names = load32(kNames), count = load32(kNames + 4);
@@ -77,8 +89,8 @@ void record(const char* kind, uint32_t object, uint32_t function, uint32_t calle
     for (const auto& filter : g_filters)
         if (text.find(filter) != std::string::npos) log = true;
     if (log)
-        logf("[script] %s %s on %s%s%s", kind, text.c_str(), objectName(object).c_str(), caller ? " from " : "",
-             caller ? functionName(caller).c_str() : "");
+        logf("[script] %s %s on %s%s%s [ms=%llu object=%08X function=%08X]", kind, text.c_str(), objectName(object).c_str(), caller ? " from " : "",
+             caller ? functionName(caller).c_str() : "", (unsigned long long)traceTime(), object, function);
     if (!g_counting && g_logRemaining <= 0 && g_filters.empty()) g_active = false;
 }
 
@@ -157,16 +169,60 @@ void logNext(int count) {
 
 using namespace lc;
 
+namespace {
+const bool tracePrimitives = [] {
+    const char* value = getenv("LOLLIPOP_PRIMITIVE_TRACE");
+    return value && strcmp(value, "1") == 0;
+}();
+
+// Scene-info +8 is the component. Sample each skeletal component once per second
+// at each point, retaining a rendered mesh as a control for the player's mesh.
+void primitiveTrace(const char* stage, uint32_t scene, uint32_t value) {
+    if (!scene) return;
+    const uint32_t component = load32(scene + 8);
+    if (!component || script::objectName(load32(component + 0x34)) != "SkeletalMeshComponent") return;
+    thread_local std::unordered_map<std::string, uint64_t> last;
+    const auto key = std::string(stage) + std::to_string(component);
+    const uint64_t now = script::traceTime();
+    if (last[key] && now - last[key] < 1000) return;
+    last[key] = now;
+    logf("[primitive] %s ms=%llu scene=%08X component=%08X owner=%s mesh=%s value=%08X submit=%.4f render=%.4f",
+         stage, (unsigned long long)now, scene, component,
+         script::objectName(load32(component + 0x28)).c_str(), script::objectName(component).c_str(),
+         value, script::loadFloat(component + 0x1CC), script::loadFloat(component + 0x1D0));
+}
+void TracePrimitiveEntry(PPCRegister& primitive, PPCRegister& flag) {
+    if (tracePrimitives) primitiveTrace("entry", load32(primitive.u32), flag.u32);
+}
+void TracePrimitiveRelevance(PPCRegister& primitive, PPCRegister& relevance) {
+    if (tracePrimitives) primitiveTrace("relevance", load32(primitive.u32), load32(relevance.u32));
+}
+void TracePrimitiveVisible(PPCRegister& scene, PPCRegister& stack) {
+    if (tracePrimitives) primitiveTrace("visible", scene.u32, load32(stack.u32 + 380));
+}
+LC_MIDASM_HOOK2(TracePrimitiveEntry);
+LC_MIDASM_HOOK2(TracePrimitiveRelevance);
+LC_MIDASM_HOOK2(TracePrimitiveVisible);
+} // namespace
+
 // UObject::CallFunction(FFrame& stack, void* result, UFunction* function)
 LC_OVERRIDE(8227D538) {
+    const uint32_t object = ctx.r3.u32, function = ctx.r6.u32, result = ctx.r5.u32;
+    const std::string resultName = script::g_results && function && result ? script::functionName(function) : "";
+    const bool scalarResult = resultName == "AudioComponent.IsPlaying" ||
+        resultName == "ASH_CameraModeOverShoulder.CalcCameraDist" ||
+        resultName == "ASH_CameraModeOverShoulder.UpdateAndGetParams";
+    const uint32_t caller = scalarResult && ctx.r4.u32 ? load32(ctx.r4.u32 + 0x10) : 0;
     if (script::g_active.load(std::memory_order_relaxed)) script::record("call", ctx.r3.u32, ctx.r6.u32, ctx.r4.u32 ? load32(ctx.r4.u32 + 0x10) : 0);
-    if (script::watchesLineChecks() && script::isWatchedFunction(ctx.r6.u32)) {
-        ++script::watchDepth();
-        __imp__sub_8227D538(ctx, base);
-        --script::watchDepth();
-        return;
-    }
+    const bool watched = script::watchesLineChecks() && script::isWatchedFunction(ctx.r6.u32);
+    if (watched) ++script::watchDepth();
     __imp__sub_8227D538(ctx, base);
+    if (watched) --script::watchDepth();
+    trainer::afterScript(object, function, result);
+    if (scalarResult)
+        logf("[script-result] ms=%llu object=%08X function=%08X %s caller=%08X result=%08X bits=%08X float=%.9g",
+             (unsigned long long)script::traceTime(), object, function, resultName.c_str(), caller, result,
+             load32(result), script::loadFloat(result));
 }
 
 // UWorld::SingleLineCheck(FCheckResult& hit, AActor* source, const FVector& end, const FVector& start,
@@ -184,6 +240,38 @@ LC_OVERRIDE(82572130) {
 
 // UObject::ProcessEvent(UFunction* function, void* parameters, void* result)
 LC_OVERRIDE(8227DC30) {
+    trainer::beforeScript(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
+    const uint32_t trainerObject = ctx.r3.u32, trainerFunction = ctx.r4.u32, trainerParams = ctx.r5.u32;
     if (script::g_active.load(std::memory_order_relaxed)) script::record("event", ctx.r3.u32, ctx.r4.u32, 0);
     __imp__sub_8227DC30(ctx, base);
+    trainer::afterScript(trainerObject, trainerFunction, trainerParams);
+    // Native -> script PlayerTick runs on the game thread, after the pawn exists.
+    // Match state overrides too; never cache a pawn across travel or respawn.
+    static std::atomic<uint32_t> playerTickName{UINT32_MAX};
+    const uint32_t functionNameIndex = trainerFunction ? load32(trainerFunction + 0x2C) : UINT32_MAX;
+    if (trainerFunction && playerTickName.load(std::memory_order_relaxed) == UINT32_MAX &&
+        script::objectName(trainerFunction) == "PlayerTick") playerTickName = functionNameIndex;
+    if (trainerObject && trainerFunction && functionNameIndex == playerTickName.load(std::memory_order_relaxed)) {
+        auto isA = [](uint32_t object, const char* name) {
+            uint32_t cls = load32(object + 0x34);
+            for (int depth = 0; cls && depth < 32; ++depth, cls = load32(cls + 0x40))
+                if (script::objectName(cls) == name) return true;
+            return false;
+        };
+        if (isA(trainerObject, "ASH_PlayerController") && load32(trainerObject + 0x380)) {
+            const uint32_t pawn = load32(trainerObject + 0x1DC);
+            if (pawn && load32(pawn + 0x1F8) == trainerObject && isA(pawn, "ASH_JulietPawn"))
+                trainer::tick(pawn);
+        }
+    }
+}
+
+// UObject::ProcessInternal: script-call parameters have been evaluated into
+// FFrame.Locals (+0x1C). This covers damage dispatched entirely inside the VM.
+LC_OVERRIDE(8227DA48) {
+    if (trainer::oneHit.load(std::memory_order_relaxed) && ctx.r4.u32) {
+        const uint32_t fn = load32(ctx.r4.u32 + 0x10), locals = load32(ctx.r4.u32 + 0x1C);
+        trainer::beforeScript(ctx.r3.u32, fn, locals);
+    }
+    __imp__sub_8227DA48(ctx, base);
 }
