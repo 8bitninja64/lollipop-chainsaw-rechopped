@@ -78,5 +78,5 @@ See `CLAUDE.md` (section "Linux") for the platform layer and packaging scripts.
 ## Continuous integration
 
 `.github/workflows/build.yml` builds and packages the runtime (no disc, no game code) on pushes to
-`main`, on pull requests and on `v*` tags. The development branch is `master`, so pushes there do not
-trigger it; run it manually (`workflow_dispatch`) when needed.
+`master`, on pull requests and on manual dispatch. It uploads development artifacts;
+tag-triggered publication is disabled. Linux builds are optional manual runs.

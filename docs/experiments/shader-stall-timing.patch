@@ -1,0 +1,146 @@
+--- a/runtime/host/frame_pacing.cpp
++++ b/runtime/host/frame_pacing.cpp
+@@ -1,6 +1,9 @@
+ #include "host/settings.h"
+ #include "guest/host.h"
+ #include "kernel/kernel.h"
++#include "host/shader_stall.h"
++#include <algorithm>
++#include <cmath>
+ 
+ using namespace lc;
+ 
+@@ -10,6 +13,33 @@
+ // PC modes already pace the command processor via vsync / limitFrameRate().
+ // Remove this second limiter, keeping the game's time measurement and all ticks intact.
+ LC_OVERRIDE(8253A7C0) {
++    // This call site has sampled GCurrentTime and will next subtract LastTime
++    // to obtain GDeltaTime. Exclude host shader preparation from that interval;
++    // otherwise a cold frame advances Matinee by seconds before it is visible.
++    // Preserve absolute guest clocks and all normal frame-rate measurements.
++    if (ctx.lr == 0x829BB600) {
++        static double previousStall = host::shaderStallClock.seconds();
++        const double stall = host::shaderStallClock.seconds();
++        const double elapsedStall = stall - previousStall;
++        previousStall = stall;
++        PPCRegister current{}, last{};
++        current.u64 = PPC_LOAD_U64(0x83349800);
++        last.u64 = PPC_LOAD_U64(0x8337DBB8);
++        const double delta = current.f64 - last.f64;
++        static const bool compensate = [] {
++            char value[8]{};
++            return GetEnvironmentVariableA("LOLLIPOP_PAUSE_SHADER_STALLS", value, sizeof(value)) && value[0] == '1';
++        }();
++        if (std::isfinite(delta) && delta > 0 && elapsedStall > 0) {
++            const double excluded = std::clamp(elapsedStall, 0.0, delta);
++            LC_TRACE("compile", "[pacing] tick %.3f ms shader stalls %.3f ms compensation %d",
++                     delta * 1000, excluded * 1000, compensate);
++            if (compensate) {
++                last.f64 += excluded;
++                PPC_STORE_U64(0x8337DBB8, last.u64);
++            }
++        }
++    }
+     __imp__sub_8253A7C0(ctx, base);
+     if (host::settings().frameRateLimit != 30 && ctx.f1.f64 > 0.0) {
+         static bool reported = false;
+--- a/runtime/audio/audio_driver.cpp
++++ b/runtime/audio/audio_driver.cpp
+@@ -6,6 +6,7 @@
+ #include "kernel/kernel.h"
+ #include "host/settings.h"
+ #include "host/overlay.h"
++#include "host/shader_stall.h"
+ #include "guest/host.h"
+ #ifdef _WIN32
+ #include <windows.h>
+@@ -228,8 +229,13 @@
+     bool paused = false;
+     for (;;) {
+         // The menu pauses the game: no mixing and no sound until it closes.
+-        if (host::overlay::isOpen() != paused) {
+-            paused = !paused;
++        static const bool pauseShaders = [] {
++            char value[8]{};
++            return GetEnvironmentVariableA("LOLLIPOP_PAUSE_SHADER_STALLS", value, sizeof(value)) && value[0] == '1';
++        }();
++        const bool shouldPause = host::overlay::isOpen() || (pauseShaders && host::shaderStallClock.active());
++        if (shouldPause != paused) {
++            paused = shouldPause;
+             if (outputReady) output.pause(paused);
+         }
+         if (paused) {
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -97,6 +97,12 @@
+                                       windowClass.hInstance, nullptr);
+         lc::host::initializeInput(window);
+         ShowWindow(window, SW_SHOW);
++        // Request activation for player launches too, especially after the
++        // first-start compiler console closes. Otherwise controller input can
++        // reach an unfocused game while the driver caps it to background FPS.
++        // Respect Windows' foreground restrictions; the automated fallback below
++        // remains restricted to explicitly controlled test runs.
++        SetForegroundWindow(window);
+         // Automated runs (LOLLIPOP_CONTROL) start from a background shell, which may not
+         // take the foreground, and drivers throttle background windows (NVIDIA: 20 fps
+         // by default). A synthetic Alt press lets SetForegroundWindow through.
+--- /dev/null
++++ b/runtime/host/shader_stall.h
+@@ -0,0 +1,36 @@
++#pragma once
++#include <chrono>
++#include <mutex>
++
++namespace lc::host {
++// Only time spent waiting for a required host shader, not GPU execution or
++// ordinary slow frames. Snapshot includes an in-progress wait so ticks cannot
++// charge the same interval again after the command processor resumes.
++class ShaderStallClock {
++    using Clock = std::chrono::steady_clock;
++    std::mutex mutex_;
++    Clock::duration total_{};
++    Clock::time_point start_{};
++    bool active_ = false;
++public:
++    void begin() {
++        std::lock_guard lock(mutex_);
++        start_ = Clock::now();
++        active_ = true;
++    }
++    void end() {
++        std::lock_guard lock(mutex_);
++        total_ += Clock::now() - start_;
++        active_ = false;
++    }
++    double seconds() {
++        std::lock_guard lock(mutex_);
++        return std::chrono::duration<double>(total_ + (active_ ? Clock::now() - start_ : Clock::duration{})).count();
++    }
++    bool active() {
++        std::lock_guard lock(mutex_);
++        return active_;
++    }
++};
++inline ShaderStallClock shaderStallClock;
++}
+--- a/runtime/gpu/d3d11/xenos_backend.cpp
++++ b/runtime/gpu/d3d11/xenos_backend.cpp
+@@ -14,6 +14,7 @@
+ #include "kernel/kernel.h"
+ #include "kernel/control.h"
+ #include "host/settings.h"
++#include "host/shader_stall.h"
+ #include <d3d11_1.h>
+ #include <d3dcompiler.h>
+ #include <algorithm>
+@@ -543,7 +544,9 @@
+         if (!entry.done.load(std::memory_order_acquire)) {
+             const auto waitStart = std::chrono::steady_clock::now();
+             LC_TRACE("compile", "[d3d11] waiting for required shader %016llX", (unsigned long long)hash);
++            host::shaderStallClock.begin();
+             entry.done.wait(false, std::memory_order_acquire);
++            host::shaderStallClock.end();
+             addTime(hostTime[6], waitStart);
+             LC_TRACE("compile", "[d3d11] shader wait %016llX %.2f ms", (unsigned long long)hash,
+                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waitStart).count());

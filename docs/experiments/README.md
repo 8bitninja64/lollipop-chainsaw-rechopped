@@ -1,0 +1,25 @@
+# Deferred experiments
+
+These files preserve research, not accepted runtime changes. CMake and packaging
+do not consume this directory.
+
+`shader-stall-timing.patch` records the opt-in `LOLLIPOP_PAUSE_SHADER_STALLS=1`
+experiment described in [the project handoff](../PROJECT_HANDOFF.md). Inspect it
+and use a separate checkout before applying it. `git apply --check` checks its
+applicability; it does not establish correctness. It changes engine time accounting,
+audio pause behavior and the normal foreground request. Audio sync, fixed-step
+behavior, partial waits crossing a time sample and clock consumers still require
+validation. It does not eliminate compilation stalls or precompile level shaders.
+
+`compile_latency.cpp` compares FXC flags against a caller-supplied local pixel
+shader. It contains no game shader. Build from a VS developer shell:
+
+```powershell
+clang-cl /nologo /std:c++20 /EHsc docs/experiments/compile_latency.cpp /Fe:build/compile_latency.exe /Fo:build/compile_latency.obj /link d3dcompiler.lib
+build/compile_latency.exe <local-shader.hlsl>
+```
+
+One local sample measured approximately 1828 ms at optimization level 1, 1277 ms
+at level 0 and 376 ms with optimization skipped. The skipped-optimization bytecode
+was larger (88,004 versus 34,568 bytes); GPU execution cost was not validated.
+This is not justification to change the shipping compiler flags.

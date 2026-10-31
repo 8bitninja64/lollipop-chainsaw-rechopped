@@ -5,7 +5,12 @@ Do not create a release/tag, change visibility or upload binaries until explicit
 
 ## Baseline and scope
 
-The current branch is `codex/astra-transition-audit`. At preparation start its HEAD
+**Current update (2026-10-31):** PR #2 synchronized the working development source
+to master, including the previously uncommitted renderer changes. The earlier
+local alpha candidate is withdrawn. See [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md).
+The paragraph below records preparation history, not the current branch.
+
+At preparation start the branch was `codex/astra-transition-audit`. Its HEAD
 was `d5e4dae`; the working tree additionally contained uncommitted renderer and
 control diagnostics. Neither that HEAD nor the current experimental executable has
 passed the final candidate tests. Preserve the experiments separately; do not

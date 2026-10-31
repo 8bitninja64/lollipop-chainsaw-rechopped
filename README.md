@@ -15,6 +15,8 @@ is emulated instruction by instruction at run time. The runtime started as a cop
 
 ## Status: experimental
 
+Current project record and continuation instructions: [Project handoff](docs/PROJECT_HANDOFF.md).
+
 The current source includes the later Windows development fixes used in local
 playtesting, including the render-target alias, masked depth/stencil clear and
 partial-resolve corrections. The earlier local `v0.1.0-alpha` ZIP is withdrawn;
