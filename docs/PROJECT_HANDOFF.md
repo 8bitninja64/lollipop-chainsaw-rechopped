@@ -1,0 +1,95 @@
+# Project handoff — 2026-10-31
+
+## Authoritative working version
+
+GitHub `master` was synchronized through PR #2, merge commit
+`7f8d8a41b393c2bd9c27b2fa76b256a99622b49a`. This brought across 20 commits
+since the original `dc9aac8` handoff, including the latest renderer helpers and
+tests. Its source tree matches local `1faea97`. The PR Windows workflow
+[run 41195960278](https://github.com/8bitninja64/lollipop-chainsaw-recomp-xd/actions/runs/41195960278)
+completed successfully. This is development-build evidence, not release acceptance.
+
+The current working source includes primitive visibility/query completion,
+shader and texture cache invalidation, signed texture filtering, particle fetch,
+cube reflections, cinematic loop constants, HDR/resolve scaling, color grading,
+masked depth/stencil clears, partial resolves, F1 Cheats and frame-pacing work.
+See DEVELOPMENT_STATUS.md for individual evidence and limitations, DEBUGGING.md
+for diagnostics, and tests/ for regression fixtures.
+
+## Alpha recovery
+
+The local `v0.1.0-alpha` ZIP used the older `d5e4dae` runtime and omitted later
+uncommitted renderer changes. Its acceptance report is withdrawn. The owner
+reported a black first-person bicycle cinematic and poor frame pacing.
+Omitted fixes alone have NOT been proven to explain every reported symptom:
+both old and restored renderer builds displayed the bicycle scene with warm caches.
+
+The existing later development executable was restored to the owner's named
+installation with settings and saves preserved. Its SHA-256 is
+`F5274CD806606DA3FC0F31A3B9F69E7E3A57367CD16A4FF5B4A1EEA61B723ED1`.
+Five runtime dependency DLLs matched the earlier kit byte-for-byte. The old
+executable and metadata were backed up; local-recovery.json records the change.
+The original package manifest does not describe this replacement executable.
+Normal launch loaded 51,612 functions, initialized XAudio2 and used the RTX 3070
+Laptop GPU at the owner's 720p, 2x MSAA, VSync-on settings. This launch check does
+not certify a new ZIP or complete gameplay performance.
+
+A subsequent rebuild of the synchronized source passed locally, producing
+SHA-256 `410DB1E4AABCC2E54D5F6896B2522A6EB4C86BD0594372C75895D3FA336D7116`.
+Executable hashes identify these local artifacts, not reproducible binary hashes
+across toolchains. The restored installation retained the earlier tested binary.
+
+## Measured cold-cache problem and deferred experiment
+
+Required shader compilation blocks the renderer. In the uncompensated diagnostic
+run, an engine time sample was 32,219.004 ms, including 31,924.785 ms of shader waits.
+This establishes that host compilation delay enters the engine time calculation;
+its complete causal contribution to each black-screen symptom is still under test.
+
+An opt-in experiment excluded those waits at the existing GetMaxTickRate hook
+and paused host audio during required-shader waits. Its comparison sample was
+32,167.809 ms before compensation, including 31,881.604 ms of shader waits.
+The cold-level run rendered the bicycle sequence and later bus explosion/flip.
+This does not prove correct audio synchronization, all engine clocks, or acceptable
+first-run performance. Long compilation stalls remain even when time is excluded.
+
+The exact handwritten experiment is archived in
+[experiments/shader-stall-timing.patch](experiments/shader-stall-timing.patch).
+It is not applied, built, packaged or enabled by normal builds. The foreground
+activation experiment is included in the patch; Windows can reject that request,
+so it is not an established cure for background frame-rate caps.
+
+Private evidence remains locally under build/alpha-recovery: old-warm,
+restored-warm, live-cold, stall-control, stall-fixed, restored-install, and build
+logs. Screenshots and game-derived shader sources/caches are not repository inputs.
+The restored-cold timed route missed Game Start and is not a valid bicycle test.
+Repeated screenshots also introduce stalls and are not FPS benchmark samples.
+
+## Validation and unresolved work
+
+- Local runtime rebuild passed. Color-alias round trip, masked depth/stencil
+  clears and partial-resolve tests passed. All four package guard tests passed.
+- All 201 freshly regenerated translated C++ units matched the existing generated
+  units byte-for-byte. No missing manual edits to those units were found.
+- Foreground state matters: background runs showed a 20 FPS cap. Do not interpret
+  those results as the foreground engine's performance.
+- Bus-front fire flicker is unresolved and explicitly on hold.
+- Cold-cache stalls, cinematic/audio synchronization, occasional frame-time spikes,
+  and complete release-installation validation remain open. Locked 4K60 is not certified.
+- The owner will test levels. Developer testing should focus on engine correctness,
+  installation, representative transitions, controls, saves and measured frame pacing.
+
+## Next work and publication boundary
+
+Start from current master. Preserve the existing rendering fixes and diagnostic
+tools. Do not replace it with the withdrawn alpha baseline or enable the archived
+timing experiment without a controlled comparison and regression checks.
+
+For a new distributable, build the exact selected revision, record its provenance,
+package it using tools/package.ps1, verify the extracted manifest, and test the
+actual ZIP with both cold and warm caches. Keep ALPHA_VALIDATION.md historical;
+write a separate acceptance record for the next candidate.
+
+No release/tag or visibility change was made. Repository synchronization is not
+approval to publish a public alpha. Game data, generated game code/modules, saves,
+captures, shader caches, credentials and local dependencies remain excluded.

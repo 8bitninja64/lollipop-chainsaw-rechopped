@@ -1,5 +1,9 @@
 # Lollipop Chainsaw Recomp: working notes
 
+Current status and continuation instructions: [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md)
+(2026-10-31). GitHub master now includes the later working renderer fixes. The old
+local alpha ZIP is withdrawn. Archived timing experiments are not active fixes.
+
 Xbox 360 static recomp (XenonRecomp) to a native Windows port, following The
 Darkness Recomp (reference clone: `../_Tools/DarknessRecomp_ref`, GPLv3, so this
 project is GPLv3 too and may reuse its code with credit).

@@ -1,5 +1,10 @@
 # Astra handoff: Lollipop Chainsaw Recomp XD
 
+**Current handoff (2026-10-31):** start from GitHub `master`, updated through PR #2.
+Read [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) for the working build,
+alpha withdrawal, recovery findings and deferred experiments. The branch and next
+steps in the earlier investigation below are historical, not the current task.
+
 **Follow-up investigation:** [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) records new
 local runs and reflected state. In those reproductions the camera distance is nonzero,
 Juliet's mesh is not script-hidden, and the missing street level has no pending load request.
@@ -8,7 +13,7 @@ sentinel byte order; Juliet and surrounding geometry render again. See the statu
 for reproduction evidence and current progression validation. The earlier camera/audio
 explanations below remain historical hypotheses, not established causes.
 
-**Implementation handoff for Claude Code:** Continue from branch
+**Historical implementation handoff for Claude Code:** Continue from branch
 `codex/astra-transition-audit` and PR #1. Keep the EVENT_WRITE_ZPD CPU sentinel
 `0xFFFFFEED` fix in `runtime/gpu/query_counts.h`; GPU count bytes remain little-endian.
 Keep IM_LOAD's byte comparison in `runtime/gpu/null_gpu.cpp`: a shared page watch
