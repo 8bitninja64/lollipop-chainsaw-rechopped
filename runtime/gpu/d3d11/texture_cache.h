@@ -3,6 +3,7 @@
 #include <d3d11.h>
 #include <cstdint>
 #include <map>
+#include <unordered_map>
 #include <tuple>
 #include "../page_stamp.h"
 #include "texture_sign.h"
@@ -75,6 +76,31 @@ private:
         Entry* entry = nullptr;
     };
     Recent recent_[256];
+    // Uploads by content: the title re-creates the same texture data at other or the
+    // same addresses (streaming and texture pool moves; ~90% of uploads in Stage 00).
+    // A match shares the earlier D3D objects instead of untiling, creating and
+    // mip-mapping again. The key is two independent 64-bit hashes of the guest bytes
+    // plus every fetch field the decoded result depends on. Least recently used
+    // results are dropped past kContentBudget (estimated host bytes); entries that
+    // use them keep their own references.
+    struct ContentKey {
+        uint64_t hash, hash2;
+        uint32_t format, width, height, layout, mips;
+        bool operator==(const ContentKey&) const = default;
+    };
+    struct ContentKeyHash {
+        size_t operator()(const ContentKey& k) const { return size_t(k.hash ^ (k.hash2 * 31) ^ k.layout); }
+    };
+    struct Content {
+        ID3D11Texture2D* texture = nullptr;
+        ID3D11ShaderResourceView* view = nullptr;
+        uint64_t bytes = 0;
+        uint64_t lastUse = 0;
+    };
+    static constexpr uint64_t kContentBudget = 512ull << 20;
+    std::unordered_map<ContentKey, Content, ContentKeyHash> content_;
+    uint64_t contentBytes_ = 0;
+    void trimContent();
     std::map<uint32_t, ID3D11SamplerState*> samplers_;
     uint64_t frame_ = 1;
     uint64_t pipelineChanges_ = 0;

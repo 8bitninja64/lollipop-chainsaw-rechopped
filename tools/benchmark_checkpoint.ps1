@@ -11,6 +11,8 @@ param(
     [int]$Seconds = 30,
     [string]$Executable = 'build/windows-clang/LollipopChainsaw.exe',
     [switch]$NoCacheMerge,
+    # With LOLLIPOP_TRACE hostprof: sample the CP and title frame threads over the window (LOLLIPOP_PROF=0,<seconds>).
+    [switch]$Sample,
     [ValidateRange(20,600)][int]$LoadWaitSeconds = 20
 )
 $ErrorActionPreference = 'Stop'
@@ -52,6 +54,7 @@ wait $($LoadWaitSeconds * 1000)
 shot $outputPath/loaded.bmp
 wait 5000
 clock
+$(if ($Sample) {'profile'})
 wait $($Seconds * 1000)
 trainer status
 shot $outputPath/final.bmp
@@ -63,7 +66,8 @@ $overrides = @{
     LOLLIPOP_DISC=$disc.FullName; LOLLIPOP_USER_DIR=$profilePath; LOLLIPOP_CONTROL=$control;
     LOLLIPOP_CONTROL_USER='0'; LOLLIPOP_RESOLUTION_SCALE=$Scale.ToString([cultureinfo]::InvariantCulture);
     LOLLIPOP_FRAME_RATE="$FrameLimit"; LOLLIPOP_VSYNC='false'; LOLLIPOP_MSAA="$Msaa";
-    LOLLIPOP_AO=([bool]$Ao).ToString().ToLowerInvariant(); LOLLIPOP_TRACE=$Trace
+    LOLLIPOP_AO=([bool]$Ao).ToString().ToLowerInvariant(); LOLLIPOP_TRACE=$Trace;
+    LOLLIPOP_PROF=$(if ($Sample) {"0,$Seconds"} else {[Environment]::GetEnvironmentVariable('LOLLIPOP_PROF')})
 }
 $previous = @{}
 $process = $null

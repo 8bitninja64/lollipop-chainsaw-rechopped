@@ -357,6 +357,26 @@ uint32_t callGuest(uint32_t function, std::initializer_list<uint64_t> arguments)
     return result;
 }
 
+// Guest GPRs as last stored in the context (diagnostics). With the generator's register
+// locals (PPC_CONFIG_NON_ARGUMENT_AS_LOCAL / NON_VOLATILE_AS_LOCAL) those registers
+// live in the translated functions and read as 0 here.
+static void contextRegisters(const PPCContext& ctx, uint32_t (&out)[32]) {
+    for (auto& value : out) value = 0;
+    out[1] = ctx.r1.u32;
+    out[3] = ctx.r3.u32; out[4] = ctx.r4.u32; out[5] = ctx.r5.u32; out[6] = ctx.r6.u32;
+    out[7] = ctx.r7.u32; out[8] = ctx.r8.u32; out[9] = ctx.r9.u32; out[10] = ctx.r10.u32;
+    out[13] = ctx.r13.u32;
+#ifndef PPC_CONFIG_NON_ARGUMENT_AS_LOCAL
+    out[0] = ctx.r0.u32; out[2] = ctx.r2.u32; out[11] = ctx.r11.u32; out[12] = ctx.r12.u32;
+#endif
+#ifndef PPC_CONFIG_NON_VOLATILE_AS_LOCAL
+    const PPCRegister* saved[18] = {&ctx.r14, &ctx.r15, &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21,
+                                    &ctx.r22, &ctx.r23, &ctx.r24, &ctx.r25, &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29,
+                                    &ctx.r30, &ctx.r31};
+    for (int r = 14; r < 32; ++r) out[r] = saved[r - 14]->u32;
+#endif
+}
+
 void dumpThreads() {
     std::vector<std::shared_ptr<GuestThread>> threads;
     {
@@ -372,8 +392,12 @@ void dumpThreads() {
             snprintf(text, sizeof(text), " %08X", ctx.trace[(ctx.traceIndex - i) & 63]);
             recent += text;
         }
-        logf("[threads] %s id %u fn %08X lr %08X recent%s |%s", thread->name.c_str(), thread->id, ctx.lastFunction,
-             uint32_t(ctx.lr), recent.c_str(), guestBacktrace(ctx, 12).c_str());
+        unsigned hostId = 0;
+#ifdef _WIN32
+        if (thread->host) hostId = GetThreadId(thread->host);
+#endif
+        logf("[threads] %s id %u host %u fn %08X lr %08X recent%s |%s", thread->name.c_str(), thread->id, hostId,
+             ctx.lastFunction, uint32_t(ctx.lr), recent.c_str(), guestBacktrace(ctx, 12).c_str());
     }
 }
 
@@ -418,6 +442,14 @@ void* guestThreadMain(void* parameter) {
     suspensionPoint();
 #endif
     auto& ctx = tlsThread->context;
+    // LOLLIPOP_PROF_GUEST=<id>: LOLLIPOP_TRACE=hostprof also samples that guest thread
+    // (ids as the control command 'threads' lists them).
+    if (char wanted[16]{}; GetEnvironmentVariableA("LOLLIPOP_PROF_GUEST", wanted, sizeof(wanted)) &&
+                           strtoul(wanted, nullptr, 10) == tlsThread->id) {
+        static char name[32];
+        snprintf(name, sizeof(name), "guest-thread-%u", tlsThread->id);
+        startHostProfiler(name);
+    }
     uint32_t code = 0;
     try {
         if (object->startup)
@@ -790,12 +822,10 @@ void startWatchdog() {
                 logf("[watch]   backtrace:%s", guestBacktrace(ctx, 24).c_str());
                 if (traceEnabled("watchregs")) {  // registers as last stored (racy, for hangs)
                     std::string regs;
-                    const PPCRegister* gpr[32] = {&ctx.r0, &ctx.r1, &ctx.r2, &ctx.r3, &ctx.r4, &ctx.r5, &ctx.r6,
-                        &ctx.r7, &ctx.r8, &ctx.r9, &ctx.r10, &ctx.r11, &ctx.r12, &ctx.r13, &ctx.r14, &ctx.r15,
-                        &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21, &ctx.r22, &ctx.r23, &ctx.r24,
-                        &ctx.r25, &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31};
+                    uint32_t gpr[32];
+                    contextRegisters(ctx, gpr);
                     for (int r = 0; r < 32; ++r) {
-                        snprintf(cell, sizeof(cell), " %08X", gpr[r]->u32);
+                        snprintf(cell, sizeof(cell), " %08X", gpr[r]);
                         regs += (r % 8 == 0 ? " |" : "") + std::string(cell);
                     }
                     logf("[watch]   registers:%s", regs.c_str());
@@ -1033,19 +1063,17 @@ void runTitle() {
 
 [[noreturn]] void PPCRecompFailure(const PPCContext& ctx, uint32_t address, const char* reason) {
     // The guest registers at the failure (the volatile ones may be function locals).
-    const PPCRegister* gpr[32] = {&ctx.r0, &ctx.r1, &ctx.r2, &ctx.r3, &ctx.r4, &ctx.r5, &ctx.r6, &ctx.r7,
-        &ctx.r8, &ctx.r9, &ctx.r10, &ctx.r11, &ctx.r12, &ctx.r13, &ctx.r14, &ctx.r15, &ctx.r16, &ctx.r17,
-        &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21, &ctx.r22, &ctx.r23, &ctx.r24, &ctx.r25, &ctx.r26, &ctx.r27,
-        &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31};
+    uint32_t gpr[32];
+    lc::contextRegisters(ctx, gpr);
     std::string regs;
     char cell[16];
     for (int r = 0; r < 32; ++r) {
-        snprintf(cell, sizeof(cell), "%s%08X", r % 8 ? " " : " | ", gpr[r]->u32);
+        snprintf(cell, sizeof(cell), "%s%08X", r % 8 ? " " : " | ", gpr[r]);
         regs += cell;
     }
     lc::logf("[failure] registers r0-r31:%s", regs.c_str());
     lc::logf("[failure] backtrace:%s", lc::guestBacktrace(ctx, 16).c_str());
-    for (uint32_t address : {ctx.r3.u32, ctx.r11.u32, ctx.r30.u32}) {  // often the object, its vtable, a container
+    for (uint32_t address : {gpr[3], gpr[11], gpr[30]}) {  // often the object, its vtable, a container
         if (address < 0x10000 || address >= 0xA0000000) continue;
         std::string words;
         for (uint32_t i = 0; i < 16; ++i) {

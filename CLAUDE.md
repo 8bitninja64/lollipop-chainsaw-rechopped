@@ -132,6 +132,8 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   on <= 2 lowest-priority workers and is swapped in at next use (readyShader); only
   optimized code is disk-cached. LOLLIPOP_QUICK_SHADERS=0 disables. Disc prefetch of
   package shaders was measured useless without usage data: docs/experiments.
+- The disk cache is preloaded at start (startPreload, half the workers below normal
+  priority); a draw that asks first takes the job over. LOLLIPOP_PRELOAD_SHADERS=0.
 - Translator emits r0..r63 variables unless aL-relative addressing occurs. Never index
   r, v or other arrays with draw constants: FXC then spills the whole array to an
   indexable temp (check with D3DDisassemble for dcl_indexableTemp).
@@ -221,6 +223,11 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 - Shader exports: with export_data set, the scalar op also writes the vector destination;
   a component in both write masks is 1.0, in neither (scalar_dest_rel set) 0.0 (Xenia's
   rule). Writing the scalar to scalar_dest left water's projected w unset: no reflection.
+- Texture uploads are shared by content (texture_cache.cpp content_, two hashes + fetch
+  fields incl. mip setting): the title re-creates identical textures constantly.
+  LOLLIPOP_TRACE=nosharetex / texslow. Note entries_ keys ignore the mip setting.
+- 120 fps at 1x is bound by the engine main thread (translated code, no hot spot);
+  register locals crash (split functions), PGO +2-3%: docs/PROJECT_HANDOFF.md.
 - Resolved textures are allocated padded (resolve widths round up): fetches scale UVs by
   fetch size / host size (g_textureScale), or blur chains drift (lantern bloom offset).
 - Graphics extras ([graphics], F1 > Graphics, gpu/d3d11/post_effects.*): the scene composite

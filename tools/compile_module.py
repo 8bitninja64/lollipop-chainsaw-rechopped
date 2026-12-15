@@ -28,6 +28,14 @@ FLAGS = ["/nologo", "/O2", "/Ob2", "/DNDEBUG", "-MD", "-std:c++20", "/EHsc", "/f
 LINUX_FLAGS = ["-std=c++20", "-O2", "-fPIC", "-DNDEBUG", "-ffp-model=strict", "-mssse3", "-msse4.1",
                "-fvisibility=hidden", "-w"]
 WINDOWS = sys.platform == "win32"
+# Extra compiler / linker arguments, "|"-separated (experiments such as profile-guided
+# optimization). Compiler flags are part of the module's content stamp.
+EXTRA_FLAGS = [flag for flag in os.environ.get("LOLLIPOP_MODULE_FLAGS", "").split("|") if flag]
+EXTRA_LINK = [flag for flag in os.environ.get("LOLLIPOP_MODULE_LINK", "").split("|") if flag]
+if WINDOWS:
+    FLAGS += EXTRA_FLAGS
+else:
+    LINUX_FLAGS += EXTRA_FLAGS
 
 
 def physical_memory_gb() -> float:
@@ -137,7 +145,8 @@ def main() -> int:
         response.write_text("\n".join(shlex.quote(str(args.obj / (source.stem + suffix))) for source in sources),
                             encoding="utf-8")
         # Its own symbols bind inside it (the runtime defines some of the same names).
-        result = subprocess.run([*compiler, "-shared", "-s", "-Wl,-Bsymbolic", "-o", str(temporary), f"@{response}"],
+        result = subprocess.run([*compiler, "-shared", "-s", "-Wl,-Bsymbolic", "-o", str(temporary), f"@{response}",
+                                 *EXTRA_LINK],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if result.returncode:
             sys.stdout.write(result.stdout.decode(errors="replace"))
@@ -152,7 +161,7 @@ def main() -> int:
     # lld-link reads response files as UTF-8 (the user folder may have any characters).
     response.write_text("\n".join(f'"{args.obj / (source.stem + ".obj")}"' for source in sources), encoding="utf-8")
     result = subprocess.run(["lld-link", "/nologo", "/DLL", "/OPT:REF", "/OPT:NOICF", f"/OUT:{temporary}",
-                             f"@{response}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                             f"@{response}", *EXTRA_LINK], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if result.returncode:
         sys.stdout.write(result.stdout.decode(errors="replace"))
         print("linking lollipop_game.dll failed", flush=True)

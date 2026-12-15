@@ -1,5 +1,38 @@
 # Project handoff — 2026-10-31 (updated 2026-12-15)
 
+## 2026-12-15 (later): frame pacing toward locked 60 / 120 (branch `frame-pacing-120`)
+
+Warm cache, Stage 00 checkpoint route, i7-10750H + RTX 3070 Laptop, VSync off,
+60 s windows (`tools/benchmark_checkpoint.ps1 -FrameLimit N`):
+
+| Setting | Before | After |
+|---|---|---|
+| 1x, cap 60 | max 27.3 ms, 2 frames > 20 ms | max 17.8 ms, none > 20 ms (locked) |
+| 1x, cap 120 | 119.2 fps, 1% low 79, max 30.1 ms | 119.3 fps, 1% low 85, max 20.9 ms |
+| 3x, cap 60 | not measured | max 23.4 ms, 1 frame > 20 ms |
+| 3x, cap 120 | not measured | 109 fps: the GPU is at 100% (GPU limit) |
+
+- Shader cache preload (xenos_backend.cpp startPreload): every cached translation
+  of this translator version loads at start (382 in 1.3 s). Warm first-use waits
+  went from 100 (1.2 s, up to 54 ms each; CreateShader alone is 10-50 ms) to 3.
+  `LOLLIPOP_PRELOAD_SHADERS=0` disables it.
+- Texture uploads shared by content (texture_cache.cpp content_): 89% of uploads
+  re-created data already decoded (streaming / pool moves). Matching bytes (two
+  64-bit hashes + every fetch field the result depends on) reuse the texture and
+  its mip chain; LRU past ~512 MB; volatile (movie) textures excluded.
+  `LOLLIPOP_TRACE=nosharetex` disables, `texslow` logs upload costs per frame.
+  Untiling reads guest memory directly (tests/texture_untile.cpp, texture_share.cpp).
+- What limits 120 at 1x: the engine's main thread (game logic + frame submission,
+  98% busy; the CP idles ~4 of 6.6 ms). Its time is spread over translated game code
+  (top function 2%). Tried: PGO of the game module +2-3% (not adopted;
+  `LOLLIPOP_MODULE_FLAGS` reproduces it); generator register locals crash at start
+  (analyzer-split functions read registers live from the code that jumps into them,
+  as in Tenchu Z); threaded rendering is already on (0x832B5B30 = 1, ONETHREAD off).
+  A faster CPU or merging the split functions so register locals become safe are the
+  remaining routes. Remaining 1x spikes: texture bursts of new (unshared) content.
+- Profiling: `-Sample` with `-Trace frametime,hostprof` samples the CP, the main
+  thread and (`LOLLIPOP_PROF_GUEST=<id>`) any guest thread.
+
 ## 2026-12-15: cold-cache shader stalls reduced (branch `shader-stall-lookahead`)
 
 Cause found: compiles were queued only by the draw that needed them, so a cold
