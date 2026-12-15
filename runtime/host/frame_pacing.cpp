@@ -10,6 +10,9 @@ using namespace lc;
 // PC modes already pace the command processor via vsync / limitFrameRate().
 // Remove this second limiter, keeping the game's time measurement and all ticks intact.
 LC_OVERRIDE(8253A7C0) {
+    // The engine's main (game) thread asks every tick (LOLLIPOP_TRACE=hostprof samples it).
+    static const bool profiled = (startHostProfiler("guest-game-thread"), true);
+    (void)profiled;
     __imp__sub_8253A7C0(ctx, base);
     if (host::settings().frameRateLimit != 30 && ctx.f1.f64 > 0.0) {
         static bool reported = false;
