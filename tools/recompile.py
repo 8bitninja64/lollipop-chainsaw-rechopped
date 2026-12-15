@@ -57,14 +57,33 @@ def sha256(path: Path) -> str:
 
 def load_toml(text: str) -> dict:
     """tomllib.loads, or on Python 3.10 a reader for the TOML config/lollipop.toml uses: [table],
-    [[array of tables]], key = string / integer (hex too) / boolean / array of those, comments."""
+    [[array of tables]], key = string / integer (hex too) / boolean / array (multi-line too) / inline
+    table of those, comments."""
     if tomllib:
         return tomllib.loads(text)
+    def split(inner: str) -> list[str]:
+        """Top-level comma-separated items of an array or inline table body."""
+        items, depth, current, quoted = [], 0, "", False
+        for char in inner:
+            if char == '"':
+                quoted = not quoted
+            elif not quoted and char in "[{":
+                depth += 1
+            elif not quoted and char in "]}":
+                depth -= 1
+            if char == "," and depth == 0 and not quoted:
+                items.append(current)
+                current = ""
+            else:
+                current += char
+        items.append(current)
+        return [item.strip() for item in items if item.strip()]
     def value(token: str):
         token = token.strip()
         if token.startswith("["):
-            inner = token[1:-1].strip()
-            return [value(part) for part in re.findall(r'"[^"]*"|[^,\s][^,]*', inner)] if inner else []
+            return [value(part) for part in split(token[1:-1])]
+        if token.startswith("{"):
+            return {key.strip(): value(item) for key, _, item in (part.partition("=") for part in split(token[1:-1]))}
         if token.startswith('"'):
             return json.loads(token)
         if token in ("true", "false"):
@@ -72,10 +91,16 @@ def load_toml(text: str) -> dict:
         return int(token.replace("_", ""), 0)
     root: dict = {}
     table = root
+    pending = ""  # a multi-line array value, until its brackets close
     for raw in text.splitlines():
         line = re.sub(r'\s*#[^"]*$', "", raw).strip()
         if not line:
             continue
+        if pending:
+            pending += " " + line
+            if pending.count("[") > pending.count("]"):
+                continue
+            line, pending = pending, ""
         if line.startswith("[["):
             table = {}
             root.setdefault(line[2:-2].strip(), []).append(table)
@@ -83,8 +108,20 @@ def load_toml(text: str) -> dict:
             table = root.setdefault(line[1:-1].strip(), {})
         else:
             key, _, rest = line.partition("=")
+            if rest.count("[") > rest.count("]"):
+                pending = line
+                continue
             table[key.strip()] = value(rest)
     return root
+
+
+def toml_value(value) -> str:
+    """A TOML value for the generator's config (JSON's syntax differs for inline tables)."""
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{key} = {toml_value(item)}" for key, item in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(item) for item in value) + "]"
+    return json.dumps(value)  # strings, integers and booleans read the same in TOML
 
 
 def write_run_config(out: Path) -> tuple[Path, list[dict]]:
@@ -98,10 +135,10 @@ def write_run_config(out: Path) -> tuple[Path, list[dict]]:
     config["switch_table_file_path"] = "switch_tables.toml"
     config["file_path"] = "default.xex"
     config["out_directory_path"] = "."
-    text = "[main]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in config.items())
+    text = "[main]\n" + "".join(f"{key} = {toml_value(value)}\n" for key, value in config.items())
     hooks = source.get("midasm_hook", [])
     for hook in hooks:
-        text += "\n[[midasm_hook]]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in hook.items())
+        text += "\n[[midasm_hook]]\n" + "".join(f"{key} = {toml_value(value)}\n" for key, value in hook.items())
     path = out / "generation.toml"
     path.write_text(text)
     return path, hooks
