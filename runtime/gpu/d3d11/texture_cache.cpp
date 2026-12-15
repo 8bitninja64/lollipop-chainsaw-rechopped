@@ -3,6 +3,7 @@
 #include "kernel/kernel.h"
 #include <d3dcompiler.h>
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <vector>
 
@@ -67,18 +68,68 @@ uint32_t tiledOffset(uint32_t x, uint32_t y, uint32_t widthInBlocks, uint32_t lo
             (((((y & 8) >> 2) + (x >> 3)) & 3) << 6)) >> logBpp;
 }
 
-void swapEndian(uint8_t* data, size_t size, uint32_t endian) {
+template <typename Swap>
+void swapWords(uint8_t* data, size_t size, Swap swap) {
     for (size_t i = 0; i + 3 < size; i += 4) {
         uint32_t v;
         std::memcpy(&v, data + i, 4);
-        switch (endian) {
-        case 1: v = ((v << 8) & 0xFF00FF00) | ((v >> 8) & 0x00FF00FF); break;
-        case 2: v = _byteswap_ulong(v); break;
-        case 3: v = (v << 16) | (v >> 16); break;
-        default: break;
-        }
+        v = swap(v);
         std::memcpy(data + i, &v, 4);
     }
+}
+
+void swapEndian(uint8_t* data, size_t size, uint32_t endian) {
+    // One loop per mode (the compiler vectorizes each).
+    switch (endian) {
+    case 1: swapWords(data, size, [](uint32_t v) { return ((v << 8) & 0xFF00FF00) | ((v >> 8) & 0x00FF00FF); }); break;
+    case 2: swapWords(data, size, [](uint32_t v) { return _byteswap_ulong(v); }); break;
+    case 3: swapWords(data, size, [](uint32_t v) { return (v << 16) | (v >> 16); }); break;
+    default: break;
+    }
+}
+
+// Linear host-order blocks of a guest surface (faces at faceStride, rows padded to
+// pitchBlocks; tiled surfaces in 32x32-block tiles). Blocks past guestSize stay zero.
+std::vector<uint8_t> untileBlocks(const uint8_t* guest, size_t guestSize, uint32_t faces, size_t faceStride,
+                                  uint32_t blocksWide, uint32_t blocksHigh, uint32_t pitchBlocks, uint32_t bpb,
+                                  bool tiled, uint32_t endian) {
+    // Blocks of whole 32-bit words keep their word alignment when untiled, so their
+    // endian swap runs once over the linear result instead of over a full guest copy.
+    const bool swapAfter = bpb >= 4 && bpb % 4 == 0;
+    std::vector<uint8_t> raw;
+    const uint8_t* source = guest;
+    if (!swapAfter) {
+        raw.assign(guest, guest + guestSize);
+        swapEndian(raw.data(), raw.size(), endian);
+        source = raw.data();
+    }
+    const size_t faceBytes = size_t(blocksWide) * blocksHigh * bpb;
+    std::vector<uint8_t> blocks(faceBytes * faces);
+    const uint32_t logBpp = log2Bytes(bpb);
+    for (uint32_t face = 0; face < faces; ++face)
+    for (uint32_t y = 0; y < blocksHigh; ++y) {
+        uint8_t* row = &blocks[face * faceBytes + size_t(y) * blocksWide * bpb];
+        const size_t faceBase = face * faceStride;
+        if (!tiled) {
+            const size_t start = faceBase + size_t(y) * pitchBlocks * bpb;
+            const size_t available = start < guestSize ? (guestSize - start) / bpb * bpb : 0;  // whole blocks only
+            const size_t bytes = (std::min)(size_t(blocksWide) * bpb, available);
+            if (bytes) std::memcpy(row, source + start, bytes);
+            continue;
+        }
+        for (uint32_t x = 0; x < blocksWide; ++x) {
+            const size_t offset = faceBase + size_t(tiledOffset(x, y, pitchBlocks, logBpp)) * bpb;
+            if (offset + bpb > guestSize) continue;
+            switch (bpb) {  // constant-size copies
+            case 4: std::memcpy(row + x * 4, source + offset, 4); break;
+            case 8: std::memcpy(row + x * 8, source + offset, 8); break;
+            case 16: std::memcpy(row + size_t(x) * 16, source + offset, 16); break;
+            default: std::memcpy(row + size_t(x) * bpb, source + offset, bpb); break;
+            }
+        }
+    }
+    if (swapAfter) swapEndian(blocks.data(), blocks.size(), endian);
+    return blocks;
 }
 
 uint64_t hashBytes(const uint8_t* data, size_t size) {
@@ -88,6 +139,20 @@ uint64_t hashBytes(const uint8_t* data, size_t size) {
         std::memcpy(&word, data + i, 8);
         hash = (hash ^ word) * 1099511628211ull;
     }
+    return hash;
+}
+
+// Independent of hashBytes (another multiplier, rotated words): content sharing
+// needs both to match.
+uint64_t hashBytes2(const uint8_t* data, size_t size) {
+    uint64_t hash = 0x9E3779B97F4A7C15ull ^ size;
+    for (size_t i = 0; i + 8 <= size; i += 8) {
+        uint64_t word;
+        std::memcpy(&word, data + i, 8);
+        hash = (hash ^ ((word << 29) | (word >> 35))) * 0xBF58476D1CE4E5B9ull;
+        hash ^= hash >> 31;
+    }
+    for (size_t i = size & ~size_t(7); i < size; ++i) hash = (hash ^ data[i]) * 0x100000001B3ull;
     return hash;
 }
 
@@ -254,6 +319,22 @@ ID3D11ShaderResourceView* TextureCache::withMips(ID3D11Texture2D* base, ID3D11Sh
     return view;
 }
 
+void TextureCache::trimContent() {
+    // Oldest first down to 3/4 of the budget (amortizes the scan).
+    std::vector<std::pair<uint64_t, ContentKey>> order;
+    order.reserve(content_.size());
+    for (const auto& [key, value] : content_) order.push_back({value.lastUse, key});
+    std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [lastUse, key] : order) {
+        if (contentBytes_ <= kContentBudget / 4 * 3) break;
+        auto it = content_.find(key);
+        contentBytes_ -= it->second.bytes;
+        release(it->second.view);
+        release(it->second.texture);
+        content_.erase(it);
+    }
+}
+
 void TextureCache::invalidate(uint32_t physicalAddress) {
     for (auto& recent : recent_) recent = {};
     // Keys start with the address: its entries are adjacent.
@@ -265,7 +346,31 @@ void TextureCache::invalidate(uint32_t physicalAddress) {
     }
 }
 
+namespace {
+struct TexStats {
+    uint64_t frame = 0;
+    double watch = 0, sample = 0, rehash = 0, upload = 0, untile = 0, create = 0, mips = 0;
+    unsigned watchCount = 0, rehashCount = 0, rehashHit = 0, uploads = 0, calls = 0, shared = 0;
+    double rehashMB = 0;
+} texStats;
+double msSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+}
+
 ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
+    static const bool statsOn = traceEnabled("texslow");
+    if (statsOn && texStats.frame != frame_) {
+        auto& t = texStats;
+        if (t.watch + t.sample + t.rehash + t.upload > 3.0)
+            logf("[texstats] calls %u watch %u/%.2f ms, rehash %u (%u same, %.1f MB)/%.2f ms, sampled %.2f ms, uploads %u/%.2f ms "
+                 "(untile %.2f create %.2f mips %.2f) shared %u",
+                 t.calls, t.watchCount, t.watch, t.rehashCount, t.rehashHit, t.rehashMB, t.rehash, t.sample, t.uploads, t.upload,
+                 t.untile, t.create, t.mips, t.shared);
+        t = {};
+        t.frame = frame_;
+    }
+    ++texStats.calls;
     if (fetch.type() != 2 || (fetch.dimension() != 1 && fetch.dimension() != 3)) return nullptr;
     const bool cube = fetch.dimension() == 3;
     const uint32_t faces = cube ? 6 : 1;
@@ -315,7 +420,9 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     entry.lastCheckFrame = frame_;
     // Protect before reading, so a write during the upload is caught next time.
     if (watch && !entry.volatileData) {
+        const auto watchStart = std::chrono::steady_clock::now();
         memory->watchPages(Memory::kWatchTextures, firstPage, lastPage - firstPage + 1);
+        if (statsOn) { texStats.watch += msSince(watchStart); ++texStats.watchCount; }
         // Stamp before reading: a concurrent later write must invalidate this copy.
         entry.pages.capture(firstPage, lastPage, version);
     }
@@ -323,13 +430,48 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     if (!watch || entry.volatileData) {
         // A sampled checksum every frame catches whole-texture updates (movie frames);
         // a full hash every 64th frame (staggered per texture) catches small edits.
+        const auto sampleStart = std::chrono::steady_clock::now();
         const uint64_t sample = sampledHash(guest, guestSize);
+        if (statsOn) texStats.sample += msSince(sampleStart);
         const bool fullCheck = ((frame_ + address / 4096) & 63) == 0;
         if (entry.view && entry.sample == sample && !fullCheck) return entry.view;
         entry.sample = sample;
     }
+    const auto t0 = std::chrono::steady_clock::now();
     const uint64_t hash = hashBytes(guest, guestSize);
-    if (entry.view && entry.hash == hash) return entry.view;
+    if (statsOn) {
+        texStats.rehash += msSince(t0);
+        ++texStats.rehashCount;
+        texStats.rehashMB += guestSize / 1048576.0;
+    }
+    if (entry.view && entry.hash == hash) {
+        if (statsOn) ++texStats.rehashHit;
+        return entry.view;
+    }
+    // Mip chain choice (as below) is part of the decoded result.
+    const uint32_t maxLevel = (fetch.words[4] >> 6) & 15;
+    const bool diagnosticNoMips = traceEnabled("nomips") ||
+        (traceEnabled("nomipssigned") && fetch.signedFormat() != DXGI_FORMAT_UNKNOWN);
+    const bool wantMips = maxLevel && fetch.mipFilter() != 2 && !diagnosticNoMips;
+    static const bool shareContent = !traceEnabled("nosharetex");
+    const bool shareable = shareContent && !entry.volatileData;
+    ContentKey contentKey{};
+    if (shareable) {
+        contentKey = {hash, hashBytes2(guest, guestSize), fetch.format(), width, height, layout,
+                      wantMips ? maxLevel : 0u};
+        if (auto found = content_.find(contentKey); found != content_.end()) {
+            release(entry.view);
+            release(entry.texture);
+            entry.view = found->second.view;
+            entry.view->AddRef();
+            entry.texture = found->second.texture;
+            if (entry.texture) entry.texture->AddRef();
+            entry.hash = hash;
+            found->second.lastUse = frame_;
+            if (statsOn) ++texStats.shared;
+            return entry.view;
+        }
+    }
     if (rearmedPage) {
         static uint64_t stale = 0;
         ++stale;
@@ -338,21 +480,10 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
                  address, width, height, fetch.format(), (unsigned long long)stale);
     }
 
-    std::vector<uint8_t> raw(guest, guest + guestSize);
-    swapEndian(raw.data(), raw.size(), fetch.endian());
-    // Linear blocks in host order.
     const size_t faceBytes = size_t(blocksWide) * blocksHigh * info.bytesPerBlock;
-    std::vector<uint8_t> blocks(faceBytes * faces);
-    const uint32_t logBpp = log2Bytes(info.bytesPerBlock);
-    for (uint32_t face = 0; face < faces; ++face)
-    for (uint32_t y = 0; y < blocksHigh; ++y) {
-        for (uint32_t x = 0; x < blocksWide; ++x) {
-            const size_t source = face * faceStride + (fetch.tiled() ? size_t(tiledOffset(x, y, pitchBlocks, logBpp)) * info.bytesPerBlock
-                                                : (size_t(y) * pitchBlocks + x) * info.bytesPerBlock);
-            if (source + info.bytesPerBlock > raw.size()) continue;
-            std::memcpy(&blocks[face * faceBytes + (size_t(y) * blocksWide + x) * info.bytesPerBlock], &raw[source], info.bytesPerBlock);
-        }
-    }
+    const std::vector<uint8_t> blocks = untileBlocks(guest, guestSize, faces, faceStride, blocksWide, blocksHigh,
+                                                     pitchBlocks, info.bytesPerBlock, fetch.tiled(), fetch.endian());
+    const auto t1 = std::chrono::steady_clock::now();
     // LOLLIPOP_TRACE=texdump: each upload's linear blocks, for offline decoding
     // (build/textures/<address>_<format>_<width>x<height>[_tiled].bin).
     if (traceEnabled("texdump")) {
@@ -426,20 +557,46 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
         return nullptr;
     }
     device_->CreateShaderResourceView(entry.texture, nullptr, &entry.view);
+    const auto t2 = std::chrono::steady_clock::now();
     // Mipmapped textures (max level in fetch word 4, bits 6-9) get a host mip chain.
-    const uint32_t maxLevel = (fetch.words[4] >> 6) & 15;
-    const bool diagnosticNoMips = traceEnabled("nomips") ||
-        (traceEnabled("nomipssigned") && fetch.signedFormat() != DXGI_FORMAT_UNKNOWN);
-    if (maxLevel && fetch.mipFilter() != 2 && !diagnosticNoMips) {
+    bool mipped = false;
+    if (wantMips) {
         uint32_t levels = 1;
         while (levels <= maxLevel && ((std::max)(desc.Width, desc.Height) >> levels)) ++levels;
         if (levels > 1)
-            if (auto* mipped = withMips(entry.texture, entry.view, levels)) {
+            if (auto* mippedView = withMips(entry.texture, entry.view, levels)) {
                 release(entry.view);
-                entry.view = mipped;
+                entry.view = mippedView;
+                mipped = true;
             }
     }
     entry.hash = hash;
+    if (shareable && entry.view) {
+        Content& shared = content_[contentKey];
+        shared.view = entry.view;
+        shared.view->AddRef();
+        shared.texture = entry.texture;
+        if (shared.texture) shared.texture->AddRef();
+        shared.bytes = guestSize + (mipped ? uint64_t(desc.Width) * desc.Height * faces * 16 / 3 : 0);
+        shared.lastUse = frame_;
+        contentBytes_ += shared.bytes;
+        if (contentBytes_ > kContentBudget) trimContent();
+    }
+    {
+        const auto t3 = std::chrono::steady_clock::now();
+        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        if (statsOn) {
+            texStats.upload += ms(t0, t3);
+            ++texStats.uploads;
+            texStats.untile += ms(t0, t1);
+            texStats.create += ms(t1, t2);
+            texStats.mips += ms(t2, t3);
+        }
+        if (ms(t0, t3) > 1.0)
+            LC_TRACE("texslow", "[texslow] %08X %ux%u fmt %u %s mips %u: untile %.2f create %.2f mips %.2f ms",
+                     address, width, height, fetch.format(), fetch.tiled() ? "tiled" : "linear", maxLevel, ms(t0, t1),
+                     ms(t1, t2), ms(t2, t3));
+    }
     LC_TRACE("texture", "[texture] %08X %ux%u format %u %s endian %u mips %u-%u filter %u/%u/%u mipaddr %08X", address,
              width, height, fetch.format(), fetch.tiled() ? "tiled" : "linear", fetch.endian(),
              (fetch.words[4] >> 2) & 15, (fetch.words[4] >> 6) & 15, fetch.magFilter(), fetch.minFilter(),
