@@ -3,8 +3,11 @@
 - **Bus engine fire:** a flickering rectangular effect remains around the front of
   the Stage 00 bus, affecting nearby surfaces and Juliet. Investigation is on hold.
   Camera position changes where the effect is visible. No confirmed fix is claimed.
-- **Performance:** intermittent frame-time spikes remain. High resolution and high
-  frame-rate modes vary by hardware; a locked 4K60 has not been verified.
+- **Performance:** with a warm shader cache the Stage 00 checkpoint route holds 60 FPS
+  at 1x (worst frame 17.8 ms over 60 s) on an i7-10750H / RTX 3070 Laptop; 120 FPS
+  averages 119 with occasional drops (CPU-bound on the engine's main thread at 1x,
+  GPU-bound at 3x). Other levels and hardware are not measured; a locked 4K60 has
+  not been verified.
   A fresh shader cache can cause long black loading periods and multi-second
   first-use stalls (reduced in December 2026 from ~98 s to 14-19 s of blocking
   compiles on the Stage 00 checkpoint route; not eliminated). A warm-cache FPS result does not represent first-run performance.
