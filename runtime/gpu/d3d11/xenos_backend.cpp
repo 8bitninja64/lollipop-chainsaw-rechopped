@@ -501,7 +501,23 @@ struct XenosBackend::Impl {
         return directory;
     }
 
-    CompiledShader* shader(uint64_t hash, xenos::ShaderType type) {
+    // Called on the command processor thread when a draw needs a shader that has
+    // never been requested: the command processor queues the shaders of the
+    // commands still ahead of it, so first-use compiles run in parallel instead
+    // of one draw at a time.
+    std::function<void()> shaderMissHandler;
+    uint64_t prefetchedShaders = 0;
+
+    static unsigned shaderWorkerCount() {
+        // LOLLIPOP_SHADER_THREADS overrides the pool size (diagnostics/benchmarks).
+        char value[8]{};
+        if (GetEnvironmentVariableA("LOLLIPOP_SHADER_THREADS", value, sizeof(value)) && atoi(value) > 0)
+            return unsigned(std::clamp(atoi(value), 1, 32));
+        const unsigned cores = (std::max)(std::thread::hardware_concurrency(), 2u);
+        return std::clamp(cores * 3 / 4, 2u, 12u);
+    }
+
+    CompiledShader* shader(uint64_t hash, xenos::ShaderType type, bool prefetch = false) {
         auto& slot = shaderCache[hash];
         if (!slot) {
             slot = std::make_unique<CompiledShader>();
@@ -520,7 +536,8 @@ struct XenosBackend::Impl {
                 slot->done = true;
             } else {
                 if (shaderWorkers.empty()) {
-                    const unsigned count = std::clamp(std::thread::hardware_concurrency() / 2, 2u, 6u);
+                    const unsigned count = shaderWorkerCount();
+                    logf("[d3d11] %u shader compiler threads", count);
                     for (unsigned i = 0; i < count; ++i) shaderWorkers.emplace_back([this] { shaderWorker(); });
                     for (auto& worker : shaderWorkers) worker.detach();
                 }
@@ -529,9 +546,29 @@ struct XenosBackend::Impl {
                     shaderJobs.push_back({hash, type, *words, slot.get()});
                 }
                 shaderJobReady.notify_one();
+                if (prefetch) {
+                    ++prefetchedShaders;
+                    LC_TRACE("compile", "[d3d11] prefetching %s shader %016llX",
+                             type == xenos::ShaderType::Pixel ? "pixel" : "vertex", (unsigned long long)hash);
+                } else if (shaderMissHandler) {
+                    shaderMissHandler();
+                }
             }
         }
         return slot.get();
+    }
+
+    // Takes entry's job off the queue if no worker has started it, so a draw that
+    // needs a shader never waits behind prefetched ones.
+    bool stealShaderJob(CompiledShader& entry, ShaderJob& job) {
+        std::lock_guard lock(shaderJobMutex);
+        for (auto it = shaderJobs.begin(); it != shaderJobs.end(); ++it) {
+            if (it->entry != &entry) continue;
+            job = std::move(*it);
+            shaderJobs.erase(it);
+            return true;
+        }
+        return false;
     }
 
     CompiledShader* readyShader(CompiledShader* pending, uint64_t hash) {
@@ -543,6 +580,11 @@ struct XenosBackend::Impl {
         if (!entry.done.load(std::memory_order_acquire)) {
             const auto waitStart = std::chrono::steady_clock::now();
             LC_TRACE("compile", "[d3d11] waiting for required shader %016llX", (unsigned long long)hash);
+            if (ShaderJob job; stealShaderJob(entry, job)) {
+                build(job.hash, job.type, job.words, entry);
+                entry.done.store(true, std::memory_order_release);
+                entry.done.notify_all();
+            }
             entry.done.wait(false, std::memory_order_acquire);
             addTime(hostTime[6], waitStart);
             LC_TRACE("compile", "[d3d11] shader wait %016llX %.2f ms", (unsigned long long)hash,
@@ -2818,6 +2860,11 @@ struct XenosBackend::Impl {
 XenosBackend::XenosBackend(D3D11Renderer& renderer, const std::atomic<uint32_t>* registers, ShaderSource shaders)
     : impl_(std::make_unique<Impl>(renderer, registers, std::move(shaders))) {}
 XenosBackend::~XenosBackend() = default;
+void XenosBackend::setShaderMissHandler(std::function<void()> handler) { impl_->shaderMissHandler = std::move(handler); }
+void XenosBackend::prefetchShader(uint64_t hash, bool pixel) {
+    impl_->shader(hash, pixel ? xenos::ShaderType::Pixel : xenos::ShaderType::Vertex, true);
+}
+bool XenosBackend::hasShader(uint64_t hash) const { return impl_->shaderCache.count(hash) != 0; }
 void XenosBackend::draw(const DrawRequest& request, uint64_t vs, uint64_t ps) { impl_->draw(request, vs, ps); }
 void XenosBackend::swap(uint32_t frontBuffer) { impl_->swap(frontBuffer); }
 void XenosBackend::presentAgain() {
