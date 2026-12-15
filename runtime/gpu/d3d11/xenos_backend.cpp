@@ -3333,14 +3333,15 @@ void XenosBackend::presentAgain() {
 
 
 XenosBackend::PrepareResult XenosBackend::preparePixelShaders(
-    const std::vector<std::vector<uint32_t>>& programs, unsigned threads,
-    const std::function<void(size_t done, size_t total)>& progress) {
+    const std::vector<std::vector<uint32_t>>& programs, unsigned threads, bool lowPriority,
+    const std::atomic<bool>& cancel, const std::function<void(size_t done, size_t total)>& progress) {
     PrepareResult result;
     result.total = programs.size();
     std::atomic<size_t> next{0}, done{0}, compiled{0}, cached{0}, failed{0};
     std::mutex progressMutex;
     auto work = [&] {
-        for (size_t i; (i = next.fetch_add(1)) < programs.size();) {
+        if (lowPriority) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        for (size_t i; !cancel && (i = next.fetch_add(1)) < programs.size();) {
             const auto translated = xenos::translate(xenos::decode(xenos::ShaderType::Pixel, programs[i]));
             const UINT flags = Impl::compileFlags();
             const auto path = Impl::compiledCachePath(translated.hlsl, "ps_5_0", flags);

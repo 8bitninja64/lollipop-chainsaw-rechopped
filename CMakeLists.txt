@@ -95,6 +95,7 @@ add_library(LollipopRuntime OBJECT
     runtime/kernel/xdvdfs.cpp
     runtime/gpu/null_gpu.cpp
     runtime/gpu/disc_shaders.cpp
+    runtime/gpu/shader_prepare.cpp
     runtime/gpu/d3d11/renderer.cpp
     runtime/gpu/d3d11/xenos_backend.cpp
     runtime/gpu/d3d11/texture_cache.cpp

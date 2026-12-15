@@ -46,7 +46,9 @@ public:
     // ahead of play, on `threads` threads; already-cached shaders are skipped. No device
     // is needed: a draw that first uses one only translates it and loads the bytecode.
     struct PrepareResult { size_t total = 0, compiled = 0, cached = 0, failed = 0; };
+    // lowPriority: the workers run at the lowest thread priority (the game keeps playing).
     static PrepareResult preparePixelShaders(const std::vector<std::vector<uint32_t>>& programs, unsigned threads,
+                                             bool lowPriority, const std::atomic<bool>& cancel,
                                              const std::function<void(size_t done, size_t total)>& progress);
 
 private:
