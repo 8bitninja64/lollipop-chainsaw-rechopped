@@ -18,3 +18,11 @@ Applied in order to hedge-dev/XenonRecomp commit
      Upstream emitted a debug trap here.
 
 The VSCR saturation bit is not modelled, matching the existing pack instructions.
+
+Last, after `xenonrecomp-lollipop.patch` and `xenonrecomp-lollipop-float16.patch` (see CLAUDE.md):
+`xenonrecomp-lollipop-share-registers.patch`: `share_registers = [addresses]` in
+   `[main]`. With `non_volatile_as_local`, those functions (and the register save/restore
+   helpers) keep the non-volatile registers in ctx; a call to one stores the caller's
+   locals into ctx, reloads them after it and restores ctx to the caller's entry values.
+   Non-volatile locals start from ctx (`PPC_CONFIG_SHARE_REGISTERS` keeps the ctx fields),
+   and setjmp stores and reloads them. Modeled on ReXGlue SDK's register sharing functions.

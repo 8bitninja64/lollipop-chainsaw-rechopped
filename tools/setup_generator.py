@@ -20,6 +20,7 @@ PATCHES = (
     ROOT / "tools/patches/xenonrecomp-tenchuz.patch",
     ROOT / "tools/patches/xenonrecomp-lollipop.patch",
     ROOT / "tools/patches/xenonrecomp-lollipop-float16.patch",
+    ROOT / "tools/patches/xenonrecomp-lollipop-share-registers.patch",
 )
 
 

@@ -369,7 +369,7 @@ static void contextRegisters(const PPCContext& ctx, uint32_t (&out)[32]) {
 #ifndef PPC_CONFIG_NON_ARGUMENT_AS_LOCAL
     out[0] = ctx.r0.u32; out[2] = ctx.r2.u32; out[11] = ctx.r11.u32; out[12] = ctx.r12.u32;
 #endif
-#ifndef PPC_CONFIG_NON_VOLATILE_AS_LOCAL
+#if !defined(PPC_CONFIG_NON_VOLATILE_AS_LOCAL) || defined(PPC_CONFIG_SHARE_REGISTERS)
     const PPCRegister* saved[18] = {&ctx.r14, &ctx.r15, &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21,
                                     &ctx.r22, &ctx.r23, &ctx.r24, &ctx.r25, &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29,
                                     &ctx.r30, &ctx.r31};
