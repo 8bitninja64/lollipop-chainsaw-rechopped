@@ -13,17 +13,32 @@ cache compiled one vertex/pixel pair at a time while the worker pool idled.
   no longer indexes r dynamically, swizzle select is a ternary chain. Offline:
   indexable-temp shaders 42/60 -> 7/60 at O1; FXC time -25%.
 - Cold checkpoint route (`tools/benchmark_checkpoint.ps1`, 1x, empty shader cache,
-  same save): blocking shader waits **98.3 s -> 42.6 s (lookahead) -> 34.4 s (both)**.
+  same save): blocking shader waits **98.3 s -> 42.6 s (lookahead) -> 34.4 s (both)**
+  (later same-session baseline of this build: 26.5 s; cold runs vary).
   Screenshots render correctly. Warm 3x runs (2 per build, alternating): no
   measurable frame-time change either way (104-113 avg fps both).
-- Rejected: `D3DCOMPILE_SKIP_OPTIMIZATION` as a first tier compiles 2x faster but
-  emits 3.4x the instructions with indexable temps in every shader.
-- Remaining 34 s: ~19 s are shaders not yet in the queued commands, ~15 s are
-  queued but unfinished. Next lever: capture shaders when UE3 creates them during
-  level loads (hook the XDK/RHI shader creation; the Ghidra MCP backend was not
-  running this session, and release XDK code does not check the 0x102A11xx magic).
-  First check whether UE3's compressed shader cache creates D3D shaders lazily.
-
+- Two-tier first use (same day): a shader missing from the disk cache is compiled
+  with `D3DCOMPILE_SKIP_OPTIMIZATION` first (about half the FXC time), then
+  recompiled optimized by at most 2 workers at lowest thread priority (newest
+  first, only when no first-use job waits); the command processor swaps the
+  optimized object in at the shader's next use (`readyShader`). Only optimized
+  code goes to the disk cache, so warm runs never see quick code. Same route,
+  same session: **26.5 s (off) -> 18.5 / 14.1 / 13.7 s (on, 3 runs)**, cold p99
+  frame time 60 -> 19-35 ms, average fps unchanged; warm 3x afterwards 111 fps.
+  `LOLLIPOP_QUICK_SHADERS=0` / `LOLLIPOP_UPGRADE_THREADS=N` for comparisons.
+  (Quick-only as a permanent tier stays rejected: 3.4x instructions.)
+- Waits left (~14 s): split evenly between vertex and pixel shaders, mostly
+  compiles a worker had already started from the lookahead when the draw came.
+- Disc prefetch tried and archived ([experiments/disc-shader-prefetch.patch](experiments/disc-shader-prefetch.patch)):
+  each package's SeekFreeShaderCache holds XMemCompress (LZX) groups of shader
+  containers; extraction is exact (211 of the route's 212 pixel shaders are in the
+  opened packages), but only ~4% of a package's 1-2k pixel shaders are used, so
+  prefetching them all made waits worse (41 s with 7 workers) or no better (28 s
+  with 2 lowest-priority workers). Vertex shaders cannot come from the disc: the
+  game's D3D rewrites their vfetch instructions when binding. Revisit with a list
+  of used shader hashes (no game data) if first-run stalls still matter.
+- Benchmark note: `benchmark_checkpoint.ps1` merges the run's cache back into the
+  source profile unless `-NoCacheMerge` is passed; repeated cold runs need it.
 
 ## Authoritative working version
 

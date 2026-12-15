@@ -128,6 +128,10 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   lookaheadShaders) that queues every unknown IM_LOAD still ahead; readyShader steals
   its own job. Measure cold stalls with benchmark_checkpoint.ps1 on a profile without
   shadercache/ and sum the `compile` trace's "shader wait" lines.
+- Two tiers: uncached shaders compile unoptimized first, an optimized recompile follows
+  on <= 2 lowest-priority workers and is swapped in at next use (readyShader); only
+  optimized code is disk-cached. LOLLIPOP_QUICK_SHADERS=0 disables. Disc prefetch of
+  package shaders was measured useless without usage data: docs/experiments.
 - Translator emits r0..r63 variables unless aL-relative addressing occurs. Never index
   r, v or other arrays with draw constants: FXC then spills the whole array to an
   indexable temp (check with D3DDisassemble for dcl_indexableTemp).

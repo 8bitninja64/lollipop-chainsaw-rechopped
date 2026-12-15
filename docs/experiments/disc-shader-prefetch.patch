@@ -1,0 +1,607 @@
+Archived experiment (2026-12-15): prefetch pixel shaders from the game's packages.
+Not applied, built or packaged. Base: branch shader-stall-lookahead at 4a172da.
+
+What it does: when the game opens a .xxx package (or GlobalShaderCache-Xbox360.bin),
+a scanner thread decompresses it (UE3 chunks + SeekFreeShaderCache code groups, both
+XMemCompress/LZX, libmspack lzxd), extracts every pixel shader container's microcode
+(header word 6 -> (code offset in the physical part, code size)) and the command
+processor queues them as lowest-priority compiles. Vertex shaders are skipped: the
+game's D3D rewrites their vfetch instructions at bind time.
+
+Also needed in xenos_backend.cpp (not in this patch; the background queue itself was
+kept for optimized-shader upgrades): XenosBackend::queueBackgroundShader(hash) ->
+shader(hash, Pixel, prefetch, background=true) pushing to backgroundJobs; promotion of
+a queued disc job into shaderJobs when a draw/lookahead asks for it (CompiledShader::
+background flag, and the lookahead calling prefetchShader for known hashes); raising a
+lowest-priority worker's priority when a draw waits on its disc job.
+
+Result (cold Stage 00 checkpoint route, 1x, same save, -NoCacheMerge):
+  extraction is exact: 211 of the route's 212 pixel shaders are in the opened packages
+  (5,629 unique shaders, 4,741 pixel, in 52 packages; Engine.xxx alone 1,607 pixel).
+  baseline (lookahead)          26.5 s blocking shader waits
+  disc prefetch, 7 bg workers   41.2 s (workers busy with unused shaders)
+  disc prefetch, 2 lowest-prio  27.7 s (no gain)
+Only ~4% of a package's pixel shaders are used, so blind prefetch cannot reach the
+needed ones in time. Revisit only with a selectivity signal (e.g. a list of used
+shader hashes gathered from playthroughs; hashes are not game data).
+Build note: the project has no C language; lzxd.c/system.c compile as LANGUAGE CXX
+with /TC (clang-cl) or -x c (clang++).
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ecff31f..89111c0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -94,6 +94,7 @@ add_library(LollipopRuntime OBJECT
+     runtime/kernel/module_loader.cpp
+     runtime/kernel/xdvdfs.cpp
+     runtime/gpu/null_gpu.cpp
++    runtime/gpu/disc_shaders.cpp
+     runtime/gpu/d3d11/renderer.cpp
+     runtime/gpu/d3d11/xenos_backend.cpp
+     runtime/gpu/d3d11/texture_cache.cpp
+@@ -101,6 +102,25 @@ add_library(LollipopRuntime OBJECT
+     runtime/audio/audio_driver.cpp
+     runtime/audio/xma.cpp)
+ target_include_directories(LollipopRuntime PUBLIC "${CMAKE_SOURCE_DIR}/runtime" "${LOLLIPOP_SIMDE_DIR}")
++# libmspack's LZX decoder (LGPL-2.1, from the XenonRecomp checkout) reads the game's
++# compressed packages for shader prefetching (runtime/gpu/disc_shaders.cpp).
++set(LOLLIPOP_MSPACK_DIR "${CMAKE_SOURCE_DIR}/../_Tools/XenonRecomp/thirdparty/libmspack/libmspack/mspack" CACHE PATH "libmspack sources")
++if(NOT EXISTS "${LOLLIPOP_MSPACK_DIR}/lzxd.c")
++    message(FATAL_ERROR "libmspack is missing at ${LOLLIPOP_MSPACK_DIR}: run tools/build.ps1 (or python tools/setup_generator.py)")
++endif()
++# The project has no C language (build directories configure clang-cl/clang++ only):
++# the C driver modes of the C++ compiler build these two files.
++set(LOLLIPOP_MSPACK_SOURCES "${LOLLIPOP_MSPACK_DIR}/lzxd.c" "${LOLLIPOP_MSPACK_DIR}/system.c")
++set_source_files_properties(${LOLLIPOP_MSPACK_SOURCES} PROPERTIES LANGUAGE CXX)
++add_library(LollipopMspack STATIC ${LOLLIPOP_MSPACK_SOURCES})
++target_include_directories(LollipopMspack PUBLIC "${LOLLIPOP_MSPACK_DIR}")
++if(MSVC)
++    target_compile_options(LollipopMspack PRIVATE /TC /w)
++else()
++    target_compile_options(LollipopMspack PRIVATE -x c -w)
++endif()
++target_link_libraries(LollipopRuntime PUBLIC LollipopMspack)
++target_include_directories(LollipopRuntime PRIVATE "${LOLLIPOP_MSPACK_DIR}")
+ # Translation-cache invalidation is automatic, including decoder/prelude/header changes.
+ file(GLOB shader_inputs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/gpu/xenos/*.cpp" "${CMAKE_SOURCE_DIR}/runtime/gpu/xenos/*.h")
+ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${shader_inputs})
+diff --git a/runtime/gpu/disc_shaders.cpp b/runtime/gpu/disc_shaders.cpp
+new file mode 100644
+index 0000000..ae920da
+--- /dev/null
++++ b/runtime/gpu/disc_shaders.cpp
+@@ -0,0 +1,273 @@
++// Pixel shaders read ahead of use from the game's packages (see disc_shaders.h).
++//
++// Package layout (UE3 Xbox 360, file version 813): the summary is stored as is, the
++// rest in compressed chunks. A chunk is a header (tag 0x9E2A83C1, block size 0x20000,
++// compressed and uncompressed size), one (compressed, uncompressed) size pair per
++// block, then the blocks. Each block, and each group of shader code inside the
++// package's SeekFreeShaderCache (preceded by its uncompressed and compressed sizes),
++// is an XMemCompress stream: frames of a big-endian u16 compressed size, optionally
++// preceded by 0xFF and a u16 uncompressed size (otherwise 32 KiB), holding one LZX
++// stream with a 128 KiB window.
++//
++// A shader container starts with 0x102A1100 (pixel) or 0x102A1101 (vertex), its
++// virtual and physical part sizes; header word 6 points to a (microcode offset,
++// microcode size) pair, the offset counted from the physical part. That microcode
++// is exactly what the game later loads with IM_LOAD.
++#include "gpu/disc_shaders.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cctype>
++#include <condition_variable>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <mutex>
++#include <thread>
++#include <unordered_set>
++
++
++extern "C" {
++#include <mspack.h>
++#include <lzx.h>
++}
++
++namespace lc {
++bool traceEnabled(const char* category);
++void logf(const char* format, ...);
++}  // namespace lc
++
++namespace lc::gpu {
++namespace {
++
++#define LC_DISC_TRACE(...) \
++    do { static const bool on = ::lc::traceEnabled("compile"); if (on) ::lc::logf(__VA_ARGS__); } while (0)
++
++uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
++uint32_t be16(const uint8_t* p) { return uint32_t(p[0]) << 8 | p[1]; }
++
++struct MemoryFile {
++    const uint8_t* read = nullptr;
++    uint8_t* write = nullptr;
++    size_t size = 0, offset = 0;
++};
++int memoryRead(mspack_file* file, void* buffer, int bytes) {
++    auto* f = reinterpret_cast<MemoryFile*>(file);
++    const size_t count = (std::min)(size_t(bytes), f->size - f->offset);
++    std::memcpy(buffer, f->read + f->offset, count);
++    f->offset += count;
++    return int(count);
++}
++int memoryWrite(mspack_file* file, void* buffer, int bytes) {
++    auto* f = reinterpret_cast<MemoryFile*>(file);
++    const size_t count = (std::min)(size_t(bytes), f->size - f->offset);
++    std::memcpy(f->write + f->offset, buffer, count);
++    f->offset += count;
++    return int(count);
++}
++void* memoryAlloc(mspack_system*, size_t bytes) { return std::calloc(bytes, 1); }
++void memoryFree(void* pointer) { std::free(pointer); }
++void memoryCopy(void* source, void* target, size_t bytes) { std::memcpy(target, source, bytes); }
++
++// Walks the frames of an XMemCompress stream of `size` bytes. Returns the bytes the
++// frames use and their total uncompressed size; 0 if the frames are malformed.
++size_t walkFrames(const uint8_t* data, size_t size, size_t& uncompressed) {
++    size_t at = 0;
++    uncompressed = 0;
++    while (at + 2 <= size) {
++        size_t frameOut = 32768;
++        if (data[at] == 0xFF) {
++            if (at + 5 > size) return 0;
++            frameOut = be16(data + at + 1);
++            at += 3;
++        }
++        const size_t frameIn = be16(data + at);
++        if (frameIn == 0) break;
++        if (frameIn > 32768 + 6144 || at + 2 + frameIn > size) return 0;
++        at += 2 + frameIn;
++        uncompressed += frameOut;
++    }
++    return at;
++}
++
++// Decompresses an XMemCompress stream into exactly output.size() bytes.
++bool xmemDecompress(const uint8_t* data, size_t size, std::vector<uint8_t>& output) {
++    std::vector<uint8_t> lzxData;
++    lzxData.reserve(size);
++    for (size_t at = 0; at + 2 <= size;) {
++        if (data[at] == 0xFF) {
++            if (at + 5 > size) return false;
++            at += 3;
++        }
++        const size_t frameIn = be16(data + at);
++        if (frameIn == 0) break;
++        if (at + 2 + frameIn > size) return false;
++        lzxData.insert(lzxData.end(), data + at + 2, data + at + 2 + frameIn);
++        at += 2 + frameIn;
++    }
++    mspack_system system{};
++    system.read = memoryRead;
++    system.write = memoryWrite;
++    system.alloc = memoryAlloc;
++    system.free = memoryFree;
++    system.copy = memoryCopy;
++    MemoryFile in{lzxData.data(), nullptr, lzxData.size(), 0};
++    MemoryFile out{nullptr, output.data(), output.size(), 0};
++    lzxd_stream* stream = lzxd_init(&system, reinterpret_cast<mspack_file*>(&in), reinterpret_cast<mspack_file*>(&out),
++                                    17, 0, 256 * 1024, off_t(output.size()), 0);
++    if (!stream) return false;
++    const int result = lzxd_decompress(stream, off_t(output.size()));
++    lzxd_free(stream);
++    return result == MSPACK_ERR_OK && out.offset == output.size();
++}
++
++// The compressed chunks of a package, decompressed and concatenated.
++std::vector<uint8_t> decompressPackage(const std::vector<uint8_t>& file) {
++    std::vector<uint8_t> out;
++    const size_t size = file.size();
++    for (size_t at = 0; at + 16 <= size; ++at) {
++        if (be32(&file[at]) != 0x9E2A83C1) continue;
++        const uint32_t blockSize = be32(&file[at + 4]), packed = be32(&file[at + 8]), unpacked = be32(&file[at + 12]);
++        if (blockSize != 0x20000 || unpacked == 0 || packed > size) continue;
++        const size_t blocks = (size_t(unpacked) + blockSize - 1) / blockSize, table = at + 16, data = table + blocks * 8;
++        if (data > size) continue;
++        uint64_t packedSum = 0, unpackedSum = 0;
++        for (size_t b = 0; b < blocks; ++b) {
++            packedSum += be32(&file[table + b * 8]);
++            unpackedSum += be32(&file[table + b * 8 + 4]);
++        }
++        if (packedSum != packed || unpackedSum != unpacked || data + packed > size) continue;
++        size_t source = data;
++        for (size_t b = 0; b < blocks; ++b) {
++            const uint32_t blockIn = be32(&file[table + b * 8]), blockOut = be32(&file[table + b * 8 + 4]);
++            std::vector<uint8_t> block(blockOut);
++            if (xmemDecompress(&file[source], blockIn, block)) out.insert(out.end(), block.begin(), block.end());
++            source += blockIn;
++        }
++        at = source - 1;
++    }
++    return out;
++}
++
++void scanContainers(const uint8_t* data, size_t size, std::vector<std::vector<uint32_t>>& programs) {
++    for (size_t at = 0; at + 0x1C <= size; ++at) {
++        if (be32(data + at) != 0x102A1100) continue;  // pixel shaders only
++        const uint32_t virtualSize = be32(data + at + 4), physicalSize = be32(data + at + 8);
++        const uint32_t info = be32(data + at + 0x18);
++        if (virtualSize < 0x1C || virtualSize > 0x100000 || physicalSize > 0x100000 ||
++            at + virtualSize + physicalSize > size || info + 8 > virtualSize)
++            continue;
++        const uint32_t codeOffset = be32(data + at + info), codeSize = be32(data + at + info + 4);
++        if (codeSize == 0 || codeSize % 4 || codeOffset + codeSize > physicalSize) continue;
++        const uint8_t* code = data + at + virtualSize + codeOffset;
++        std::vector<uint32_t> words(codeSize / 4);
++        for (size_t i = 0; i < words.size(); ++i) words[i] = be32(code + i * 4);
++        programs.push_back(std::move(words));
++        at += virtualSize + physicalSize - 1;
++    }
++}
++
++struct Scanner {
++    std::mutex mutex;
++    std::condition_variable wake;
++    std::deque<std::pair<std::string, std::function<bool(std::vector<uint8_t>&)>>> files;
++    std::unordered_set<std::string> noted;
++    std::vector<std::vector<uint32_t>> found;
++    std::atomic<bool> pending{false};
++    bool started = false;
++};
++Scanner& scanner() {
++    static Scanner* instance = new Scanner;  // the thread outlives static destruction
++    return *instance;
++}
++
++bool enabled() {
++    static const bool value = [] {
++        const char* setting = std::getenv("LOLLIPOP_DISC_SHADERS");
++        return !(setting && setting[0] == '0');
++    }();
++    return value;
++}
++
++void scanLoop() {
++    Scanner& s = scanner();
++    for (;;) {
++        std::pair<std::string, std::function<bool(std::vector<uint8_t>&)>> next;
++        {
++            std::unique_lock lock(s.mutex);
++            s.wake.wait(lock, [&] { return !s.files.empty(); });
++            next = std::move(s.files.front());
++            s.files.pop_front();
++        }
++        const auto start = std::chrono::steady_clock::now();
++        std::vector<uint8_t> file;
++        if (!next.second(file)) continue;
++        auto programs = extractPixelShaders(file);
++        LC_DISC_TRACE("[disc] %s: %zu pixel shaders in %.1f ms", next.first.c_str(), programs.size(),
++                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
++        if (programs.empty()) continue;
++        std::lock_guard lock(s.mutex);
++        for (auto& words : programs) s.found.push_back(std::move(words));
++        s.pending.store(true, std::memory_order_release);
++    }
++}
++
++}  // namespace
++
++std::vector<std::vector<uint32_t>> extractPixelShaders(const std::vector<uint8_t>& file) {
++    std::vector<std::vector<uint32_t>> programs;
++    if (file.size() >= 4 && be32(file.data()) == 0x9E2A83C1) {
++        const std::vector<uint8_t> package = decompressPackage(file);
++        // Shader code groups: u32 uncompressed size, u32 compressed size, then
++        // XMemCompress frames that add up to the uncompressed size.
++        const size_t size = package.size();
++        for (size_t at = 0; at + 13 < size; ++at) {
++            const uint32_t unpacked = be32(&package[at]), packed = be32(&package[at + 4]);
++            if (unpacked < 16 || unpacked > (16u << 20) || packed < 8 || packed > unpacked + 1024 ||
++                at + 8 + packed > size)
++                continue;
++            size_t frameOut = 0;
++            const size_t used = walkFrames(&package[at + 8], packed, frameOut);
++            if (used == 0 || frameOut != unpacked || used + 16 < packed) continue;
++            std::vector<uint8_t> code(unpacked);
++            if (!xmemDecompress(&package[at + 8], used, code)) continue;
++            scanContainers(code.data(), code.size(), programs);
++            at += 7 + packed;
++        }
++    } else {
++        scanContainers(file.data(), file.size(), programs);  // GlobalShaderCache-Xbox360.bin
++    }
++    return programs;
++}
++
++void noteGameFile(const std::string& path, std::function<bool(std::vector<uint8_t>&)> load) {
++    if (!enabled()) return;
++    std::string name = path.substr(path.find_last_of("/\\") + 1);
++    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
++    const bool package = name.size() > 4 && name.compare(name.size() - 4, 4, ".xxx") == 0;
++    if (!package && name.rfind("globalshadercache", 0) != 0) return;
++    Scanner& s = scanner();
++    {
++        std::lock_guard lock(s.mutex);
++        if (!s.noted.insert(name).second) return;
++        s.files.emplace_back(name, std::move(load));
++        if (!s.started) {
++            s.started = true;
++            std::thread(scanLoop).detach();
++        }
++    }
++    s.wake.notify_one();
++}
++
++bool takeDiscShaders(std::vector<std::vector<uint32_t>>& programs) {
++    Scanner& s = scanner();
++    if (!s.pending.load(std::memory_order_acquire)) return false;
++    std::lock_guard lock(s.mutex);
++    programs = std::move(s.found);
++    s.found.clear();
++    s.pending.store(false, std::memory_order_relaxed);
++    return !programs.empty();
++}
++
++}  // namespace lc::gpu
+diff --git a/runtime/gpu/disc_shaders.h b/runtime/gpu/disc_shaders.h
+new file mode 100644
+index 0000000..c76d7ec
+--- /dev/null
++++ b/runtime/gpu/disc_shaders.h
+@@ -0,0 +1,31 @@
++#pragma once
++// Pixel shaders read ahead of use from the game's own packages.
++//
++// Every cooked package (.xxx) carries the shaders of its materials in a
++// SeekFreeShaderCache: groups of Xbox 360 shader containers, XMemCompress (LZX)
++// compressed. When the game opens a package, a background thread decompresses it
++// and extracts the pixel shader microcode, so the renderer can compile those
++// shaders at low priority before any draw needs them. Vertex shaders are skipped:
++// the game's D3D patches their vertex fetch instructions when they are bound, so
++// their final microcode is not on the disc.
++//
++// LOLLIPOP_DISC_SHADERS=0 turns this off.
++#include <cstdint>
++#include <functional>
++#include <string>
++#include <vector>
++
++namespace lc::gpu {
++
++// Called when the game opens a file; `load` reads the whole file (on the scanner
++// thread). Only packages and the global shader cache are scanned, each once.
++void noteGameFile(const std::string& path, std::function<bool(std::vector<uint8_t>&)> load);
++
++// Pixel shader microcode (host-order words) found since the last call.
++bool takeDiscShaders(std::vector<std::vector<uint32_t>>& programs);
++
++// Extracts the pixel shader microcode of every shader container in a package or
++// shader cache file (exposed for tests).
++std::vector<std::vector<uint32_t>> extractPixelShaders(const std::vector<uint8_t>& file);
++
++}  // namespace lc::gpu
+diff --git a/runtime/gpu/null_gpu.cpp b/runtime/gpu/null_gpu.cpp
+index 75f439f..36ae717 100644
+--- a/runtime/gpu/null_gpu.cpp
++++ b/runtime/gpu/null_gpu.cpp
+@@ -7,6 +7,7 @@
+ #include "host/overlay.h"
+ #include "gpu/d3d11/renderer.h"
+ #include "gpu/d3d11/xenos_backend.h"
++#include "gpu/disc_shaders.h"
+ #include "gpu/query_counts.h"
+ #include <map>
+ #include <unordered_map>
+@@ -116,6 +117,26 @@ bool rendererFailed = false;
+ std::unique_ptr<gpu::XenosBackend> backend;
+ void lookaheadShaders();
+ 
++// Pixel shaders found in packages the game opened (gpu/disc_shaders.h) go to the
++// backend's background queue; their microcode joins the shader sources first.
++void queueDiscShaders(gpu::XenosBackend& active) {
++    std::vector<std::vector<uint32_t>> programs;
++    if (!gpu::takeDiscShaders(programs)) return;
++    std::vector<uint64_t> hashes;
++    hashes.reserve(programs.size());
++    {
++        std::lock_guard lock(shaders.mutex);
++        for (auto& words : programs) {
++            const uint64_t hash = hashWords(words);
++            if (shaders.programs.emplace(hash, std::move(words)).second) hashes.push_back(hash);
++        }
++    }
++    for (uint64_t hash : hashes)
++        if (!active.hasShader(hash)) active.queueBackgroundShader(hash);
++    LC_TRACE("compile", "[cp] %zu disc pixel shaders queued at draw %llu", hashes.size(),
++             (unsigned long long)gs.draws.load());
++}
++
+ // Creates the renderer once the window exists. Headless runs never draw.
+ gpu::XenosBackend* activeBackend() {
+     if (!backend && !rendererFailed) {
+@@ -359,7 +380,10 @@ void lookaheadScan(Reader reader, int depth, std::unordered_set<uint64_t>& visit
+                 }
+                 ++lookaheadStats.loads;
+                 const uint64_t hash = hashWords(words);
+-                if (backend->hasShader(hash)) break;
++                if (backend->hasShader(hash)) {
++                    backend->prefetchShader(hash, type != 0);  // promotes a disc shader still queued
++                    break;
++                }
+                 {
+                     std::lock_guard lock(shaders.mutex);
+                     shaders.programs.emplace(hash, std::move(words));
+@@ -745,7 +769,10 @@ void executeType3(Reader& reader, uint32_t header, int depth) {
+             request.initiator = reader.read();
+             for (uint32_t i = 1; i < count; ++i) request.inlineIndices.push_back(_byteswap_ulong(reader.read()));
+         }
+-        if (auto* active = activeBackend()) active->draw(request, shaders.current[0], shaders.current[1]);
++        if (auto* active = activeBackend()) {
++            queueDiscShaders(*active);
++            active->draw(request, shaders.current[0], shaders.current[1]);
++        }
+         break;
+     }
+     default: {
+diff --git a/runtime/kernel/imports_io.cpp b/runtime/kernel/imports_io.cpp
+index da1810d..a47ed2d 100644
+--- a/runtime/kernel/imports_io.cpp
++++ b/runtime/kernel/imports_io.cpp
+@@ -4,6 +4,8 @@
+ #include "guest/host.h"
+ #include "xdvdfs.h"
+ #include "host/settings.h"
++#include "gpu/disc_shaders.h"
++#include <fstream>
+ #include <algorithm>
+ #include <map>
+ #include <shared_mutex>
+@@ -171,6 +173,16 @@ uint32_t openDiscFile(PPCContext& ctx, uint32_t handleOut, uint32_t access, cons
+     store32(handleOut, createHandle(object));
+     completeIo(ioStatus, kStatusSuccess, 1);  // FILE_OPENED
+     LC_TRACE("file", "[file] open %s ok (disc)", guestName.c_str());
++    if (!entry->directory)
++        gpu::noteGameFile(location.discPath, [disc = location.disc, file = *entry](std::vector<uint8_t>& data) {
++            data.resize(size_t(file.size));
++            for (uint64_t at = 0; at < file.size;) {
++                const uint32_t chunk = uint32_t((std::min<uint64_t>)(file.size - at, 16u << 20));
++                if (disc->read(file, at, data.data() + at, chunk) != int64_t(chunk)) return false;
++                at += chunk;
++            }
++            return true;
++        });
+     if (traceEnabled("bt")) logf("[bt] open %s from%s", guestName.c_str(), guestBacktrace(ctx).c_str());
+     return kStatusSuccess;
+ }
+@@ -239,6 +251,13 @@ uint32_t openFile(PPCContext& ctx, uint32_t handleOut, uint32_t access, uint32_t
+     store32(handleOut, createHandle(object));
+     completeIo(ioStatus, kStatusSuccess, information);
+     LC_TRACE("file", "[file] open %s ok", guestName.c_str());
++    if (!object->directory)
++        gpu::noteGameFile(guestName, [path = std::filesystem::path(path)](std::vector<uint8_t>& data) {
++            std::ifstream in(path, std::ios::binary);
++            if (!in) return false;
++            data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++            return true;
++        });
+     if (traceEnabled("bt")) logf("[bt] open %s from%s", guestName.c_str(), guestBacktrace(ctx).c_str());
+     (void)ctx;
+     return kStatusSuccess;
+diff --git a/tests/disc_shaders.cpp b/tests/disc_shaders.cpp
+new file mode 100644
+index 0000000..375618c
+--- /dev/null
++++ b/tests/disc_shaders.cpp
+@@ -0,0 +1,111 @@
++// Pixel shader extraction from packages (runtime/gpu/disc_shaders.cpp) on a synthetic
++// package: compressed chunk -> SeekFreeShaderCache code group -> shader containers.
++// Both compression layers use LZX uncompressed blocks, which libmspack decodes like
++// any other block.
++// Build: clang-cl /nologo /std:c++20 /EHsc /Iruntime /I<libmspack>/mspack tests/disc_shaders.cpp
++//   runtime/gpu/disc_shaders.cpp <libmspack>/mspack/lzxd.c <libmspack>/mspack/system.c
++#include "../runtime/gpu/disc_shaders.h"
++#include <cstdarg>
++#include <cstdio>
++#include <vector>
++
++namespace lc {
++bool traceEnabled(const char*) { return false; }
++void logf(const char*, ...) {}
++}  // namespace lc
++
++#define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d\n", __LINE__); return __LINE__; } } while (0)
++using Bytes = std::vector<uint8_t>;
++
++static void put32(Bytes& out, uint32_t v) {
++    for (int shift = 24; shift >= 0; shift -= 8) out.push_back(uint8_t(v >> shift));
++}
++
++// One LZX uncompressed block holding `data`, wrapped in a single XMemCompress frame.
++static Bytes xmemStored(const Bytes& data) {
++    // Bits, most significant first in little-endian 16-bit words: E8 translation 0,
++    // block type 3, block length (24 bits), then padding to the next word.
++    uint64_t bits = 0;
++    int count = 0;
++    auto push = [&](uint32_t value, int width) { bits = bits << width | value; count += width; };
++    push(0, 1);
++    push(3, 3);
++    push(uint32_t(data.size()) >> 8, 16);
++    push(uint32_t(data.size()) & 0xFF, 8);
++    push(0, 32 - count);
++    Bytes lzx;
++    for (int word = 1; word >= 0; --word) {
++        const uint16_t w = uint16_t(bits >> (word * 16));
++        lzx.push_back(uint8_t(w));
++        lzx.push_back(uint8_t(w >> 8));
++    }
++    for (int r = 0; r < 3; ++r) { lzx.push_back(1); lzx.push_back(0); lzx.push_back(0); lzx.push_back(0); }  // R0-R2
++    lzx.insert(lzx.end(), data.begin(), data.end());
++    if (lzx.size() & 1) lzx.push_back(0);
++    Bytes frame{0xFF, uint8_t(data.size() >> 8), uint8_t(data.size()), uint8_t(lzx.size() >> 8), uint8_t(lzx.size())};
++    frame.insert(frame.end(), lzx.begin(), lzx.end());
++    return frame;
++}
++
++// A container whose info block (word 6) points at (code offset, code size).
++static Bytes container(uint32_t magic, const std::vector<uint32_t>& code) {
++    const uint32_t virtualSize = 0x24, codeOffset = 8, physicalSize = codeOffset + uint32_t(code.size() * 4) + 4;
++    Bytes out;
++    put32(out, magic);
++    put32(out, virtualSize);
++    put32(out, physicalSize);
++    for (int i = 3; i < 6; ++i) put32(out, 0);
++    put32(out, 0x1C);  // info at 0x1C
++    put32(out, codeOffset);
++    put32(out, uint32_t(code.size() * 4));
++    put32(out, 0xAAAAAAAA);
++    put32(out, 0xBBBBBBBB);  // physical part: 8 bytes before the code
++    for (uint32_t w : code) put32(out, w);
++    put32(out, 0xCCCCCCCC);
++    return out;
++}
++
++int main() {
++    const std::vector<uint32_t> pixel{0x10082001, 0x1F1FF688, 0xC80F8000, 0x00000000}, pixel2{0x12345678, 0x9ABCDEF0};
++    const std::vector<uint32_t> vertex{0x00000001, 0x00000002};
++
++    // The global shader cache is not compressed.
++    Bytes global{'G', 'S', 'M', 'B', 0, 0, 0, 1};
++    for (const Bytes& c : {container(0x102A1100, pixel), container(0x102A1101, vertex)}) global.insert(global.end(), c.begin(), c.end());
++    auto found = lc::gpu::extractPixelShaders(global);
++    CHECK(found.size() == 1 && found[0] == pixel);
++
++    // Package: summary stand-in, then a chunk whose content holds a code group.
++    Bytes code;
++    for (const Bytes& c : {container(0x102A1100, pixel), container(0x102A1101, vertex), container(0x102A1100, pixel2)})
++        code.insert(code.end(), c.begin(), c.end());
++    const Bytes group = xmemStored(code);
++    Bytes content{0x00, 0x00, 0x00, 0x05, 'N', 'o', 'n', 'e', 0};
++    put32(content, uint32_t(code.size()));
++    put32(content, uint32_t(group.size() + 4));  // padding after the frames is allowed
++    content.insert(content.end(), group.begin(), group.end());
++    for (int i = 0; i < 4; ++i) content.push_back(0);
++    content.insert(content.end(), {1, 2, 3, 4, 5, 6, 7});
++    const Bytes block = xmemStored(content);
++    Bytes package;
++    put32(package, 0x9E2A83C1);
++    put32(package, 0x0008032D);  // a summary: its "block size" is no chunk's
++    put32(package, 0x30);
++    put32(package, 0x9E2A83C1);
++    put32(package, 0x20000);
++    put32(package, uint32_t(block.size()));
++    put32(package, uint32_t(content.size()));
++    put32(package, uint32_t(block.size()));
++    put32(package, uint32_t(content.size()));
++    package.insert(package.end(), block.begin(), block.end());
++    found = lc::gpu::extractPixelShaders(package);
++    CHECK(found.size() == 2);
++    CHECK(found[0] == pixel && found[1] == pixel2);
++
++    // Damaged data finds nothing and does not crash.
++    Bytes broken = package;
++    broken.resize(broken.size() - 40);
++    CHECK(lc::gpu::extractPixelShaders(broken).empty());
++    std::printf("disc_shaders: PASS\n");
++    return 0;
++}
