@@ -339,6 +339,15 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 - Startup logos: [game] skip_intro (default on) serves Movies/CL_*.bik as LS_CM_Black.bik with its
   frame rate patched to 3000/1 (imports_io.cpp speedUpIntro); the title screen is up ~10 s after
   launch instead of ~40. A missing logo movie hangs TITLELOGO_PL, so do not make them fail.
+- Packed mips (fetch word 5 bit 11): a base level 16 texels or less on its short side starts
+  inside its tile (wide: 16 rows down, tall/square: 16 columns across; Xenia's
+  GetPackedMipOffset). Without it Stages 3, 4 and 5 rendered black: their color-grading
+  LUTs (256x16 A8R8G8B8, e.g. TX_FX_PPC_LUT_Stage03_base) read empty rows, so the tonemap's
+  volume LUT was black. Guest mips beyond the base are still not read (host mips instead).
+  Control `dump`/`peek` take guest virtual addresses: physical memory is at A0000000+.
+- Level select for testing: control `trainer stages 1` then `trainer select` during gameplay
+  (not in cutscenes or loads); the map cursor moves geographically (stage 2 is Stadium,
+  6 Killabilly, 4 Fulci Fun Center, 5 Cathedral, 3 O'Bannon Farm).
 - Known visual problems: some distant objects still render black in places; the exposure
   and fog strength were not compared with real hardware.
 - Frame rate: ~58-60 fps in stage 00 with frame_rate_limit 60 or 0 (the title seems to cap

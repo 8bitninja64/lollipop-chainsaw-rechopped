@@ -32,6 +32,8 @@ struct TextureFetch {
     uint32_t minFilter() const { return (words[3] >> 21) & 3; }
     uint32_t mipFilter() const { return (words[3] >> 23) & 3; }
     uint32_t dimension() const { return (words[5] >> 9) & 3; }    // 0 1D, 1 2D, 2 3D, 3 cube
+    // Small mips share one tile; a base level 16 texels or less on its short side sits inside it.
+    bool packedMips() const { return (words[5] >> 11) & 1; }
 };
 
 class TextureCache {
