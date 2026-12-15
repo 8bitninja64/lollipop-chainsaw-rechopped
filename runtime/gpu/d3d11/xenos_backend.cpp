@@ -623,6 +623,29 @@ struct XenosBackend::Impl {
     ID3D11PixelShader* depthCopyShaders[2] = {};  // single-sample, multisampled source
     ID3D11Buffer* copyConstants = nullptr;
 
+    // LOLLIPOP_SHADER_OPT: optimization level 0-3 (default 1), or -1 to skip optimization.
+    static UINT compileFlags() {
+        static const int optimization = [] {
+            char value[8]{};
+            return GetEnvironmentVariableA("LOLLIPOP_SHADER_OPT", value, sizeof(value)) ? atoi(value) : 1;
+        }();
+        return optimization < 0 ? D3DCOMPILE_SKIP_OPTIMIZATION
+             : optimization == 0 ? D3DCOMPILE_OPTIMIZATION_LEVEL0
+             : optimization == 1 ? D3DCOMPILE_OPTIMIZATION_LEVEL1
+             : optimization == 2 ? D3DCOMPILE_OPTIMIZATION_LEVEL2
+                                 : D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    }
+    // Compiled bytecode is cached on disk, keyed by the translated source, profile and
+    // flags, so a translator change never reuses stale code.
+    static std::filesystem::path compiledCachePath(const std::string& hlsl, const char* profile, UINT flags) {
+        uint64_t sourceHash = 1469598103934665603ull;
+        for (const char c : hlsl) sourceHash = (sourceHash ^ uint8_t(c)) * 1099511628211ull;
+        sourceHash = (sourceHash ^ flags) * 1099511628211ull;
+        char cacheName[64];
+        snprintf(cacheName, sizeof(cacheName), "%s_%016llX.dxbc", profile, (unsigned long long)sourceHash);
+        return shaderCacheDirectory() / cacheName;
+    }
+
     static std::filesystem::path shaderCacheDirectory() {
         static const std::filesystem::path directory = [] {
             auto path = userDirectory() / "shadercache";
@@ -935,24 +958,8 @@ struct XenosBackend::Impl {
         ID3DBlob* errors = nullptr;
         const bool pixel = type == xenos::ShaderType::Pixel;
         const char* profile = pixel ? "ps_5_0" : "vs_5_0";
-        // LOLLIPOP_SHADER_OPT: optimization level 0-3 (default 1), or -1 to skip optimization.
-        static const int optimization = [] {
-            char value[8]{};
-            return GetEnvironmentVariableA("LOLLIPOP_SHADER_OPT", value, sizeof(value)) ? atoi(value) : 1;
-        }();
-        const UINT flags = optimization < 0 ? D3DCOMPILE_SKIP_OPTIMIZATION
-                         : optimization == 0 ? D3DCOMPILE_OPTIMIZATION_LEVEL0
-                         : optimization == 1 ? D3DCOMPILE_OPTIMIZATION_LEVEL1
-                         : optimization == 2 ? D3DCOMPILE_OPTIMIZATION_LEVEL2
-                                             : D3DCOMPILE_OPTIMIZATION_LEVEL3;
-        // Compiled bytecode is cached on disk, keyed by the translated source, profile and
-        // flags, so a translator change never reuses stale code.
-        uint64_t sourceHash = 1469598103934665603ull;
-        for (const char c : translated.hlsl) sourceHash = (sourceHash ^ uint8_t(c)) * 1099511628211ull;
-        sourceHash = (sourceHash ^ flags) * 1099511628211ull;
-        char cacheName[64];
-        snprintf(cacheName, sizeof(cacheName), "%s_%016llX.dxbc", profile, (unsigned long long)sourceHash);
-        const auto cachePath = shaderCacheDirectory() / cacheName;
+        const UINT flags = compileFlags();
+        const auto cachePath = compiledCachePath(translated.hlsl, profile, flags);
         if (std::FILE* file = _wfopen(cachePath.c_str(), L"rb")) {
             std::fseek(file, 0, SEEK_END);
             const long size = std::ftell(file);
@@ -3322,6 +3329,68 @@ void XenosBackend::swap(uint32_t frontBuffer) { impl_->swap(frontBuffer); }
 void XenosBackend::presentAgain() {
     impl_->forgetBoundState();  // presenting binds its own pipeline state
     impl_->renderer.presentAgain();
+}
+
+
+XenosBackend::PrepareResult XenosBackend::preparePixelShaders(
+    const std::vector<std::vector<uint32_t>>& programs, unsigned threads,
+    const std::function<void(size_t done, size_t total)>& progress) {
+    PrepareResult result;
+    result.total = programs.size();
+    std::atomic<size_t> next{0}, done{0}, compiled{0}, cached{0}, failed{0};
+    std::mutex progressMutex;
+    auto work = [&] {
+        for (size_t i; (i = next.fetch_add(1)) < programs.size();) {
+            const auto translated = xenos::translate(xenos::decode(xenos::ShaderType::Pixel, programs[i]));
+            const UINT flags = Impl::compileFlags();
+            const auto path = Impl::compiledCachePath(translated.hlsl, "ps_5_0", flags);
+            std::error_code error;
+            if (std::filesystem::exists(path, error)) {
+                ++cached;
+            } else {
+                ID3DBlob* code = nullptr;
+                ID3DBlob* errors = nullptr;
+                bool recovered = false;
+                const auto compileStart = std::chrono::steady_clock::now();
+                const HRESULT compiledResult = compileShader(translated.hlsl.data(), translated.hlsl.size(), "ps_5_0", flags,
+                                                             &code, &errors, recovered);
+                LC_TRACE("compile", "[prepare] %016llX: %zu words, %zu bytes HLSL, %.0f ms%s", (unsigned long long)i,
+                         programs[i].size(), translated.hlsl.size(),
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compileStart).count(),
+                         SUCCEEDED(compiledResult) ? "" : " (failed)");
+                if (SUCCEEDED(compiledResult)) {
+                    // Written whole under a temporary name, so a running game never reads half a file.
+                    auto temporary = path;
+                    temporary += ".tmp" + std::to_string(GetCurrentThreadId());
+                    bool written = false;
+                    if (std::FILE* file = _wfopen(temporary.c_str(), L"wb")) {
+                        written = std::fwrite(code->GetBufferPointer(), 1, code->GetBufferSize(), file) == code->GetBufferSize();
+                        written = std::fclose(file) == 0 && written;
+                    }
+                    if (written) std::filesystem::rename(temporary, path, error);
+                    if (!written || error) std::filesystem::remove(temporary, error);
+                    ++compiled;
+                } else {
+                    ++failed;
+                }
+                if (code) code->Release();
+                if (errors) errors->Release();
+            }
+            const size_t count = ++done;
+            if (progress) {
+                std::lock_guard lock(progressMutex);
+                progress(count, programs.size());
+            }
+        }
+    };
+    std::vector<std::thread> workers;
+    for (unsigned i = 1; i < (std::max)(threads, 1u); ++i) workers.emplace_back(work);
+    work();
+    for (auto& worker : workers) worker.join();
+    result.compiled = compiled;
+    result.cached = cached;
+    result.failed = failed;
+    return result;
 }
 
 }  // namespace lc::gpu

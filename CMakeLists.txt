@@ -94,6 +94,7 @@ add_library(LollipopRuntime OBJECT
     runtime/kernel/module_loader.cpp
     runtime/kernel/xdvdfs.cpp
     runtime/gpu/null_gpu.cpp
+    runtime/gpu/disc_shaders.cpp
     runtime/gpu/d3d11/renderer.cpp
     runtime/gpu/d3d11/xenos_backend.cpp
     runtime/gpu/d3d11/texture_cache.cpp
@@ -101,6 +102,25 @@ add_library(LollipopRuntime OBJECT
     runtime/audio/audio_driver.cpp
     runtime/audio/xma.cpp)
 target_include_directories(LollipopRuntime PUBLIC "${CMAKE_SOURCE_DIR}/runtime" "${LOLLIPOP_SIMDE_DIR}")
+# libmspack's LZX decoder (LGPL-2.1, from the XenonRecomp checkout) reads the game's
+# compressed packages for shader prefetching (runtime/gpu/disc_shaders.cpp).
+set(LOLLIPOP_MSPACK_DIR "${CMAKE_SOURCE_DIR}/../_Tools/XenonRecomp/thirdparty/libmspack/libmspack/mspack" CACHE PATH "libmspack sources")
+if(NOT EXISTS "${LOLLIPOP_MSPACK_DIR}/lzxd.c")
+    message(FATAL_ERROR "libmspack is missing at ${LOLLIPOP_MSPACK_DIR}: run tools/build.ps1 (or python tools/setup_generator.py)")
+endif()
+# The project has no C language (build directories configure clang-cl/clang++ only):
+# the C driver modes of the C++ compiler build these two files.
+set(LOLLIPOP_MSPACK_SOURCES "${LOLLIPOP_MSPACK_DIR}/lzxd.c" "${LOLLIPOP_MSPACK_DIR}/system.c")
+set_source_files_properties(${LOLLIPOP_MSPACK_SOURCES} PROPERTIES LANGUAGE CXX)
+add_library(LollipopMspack STATIC ${LOLLIPOP_MSPACK_SOURCES})
+target_include_directories(LollipopMspack PUBLIC "${LOLLIPOP_MSPACK_DIR}")
+if(MSVC)
+    target_compile_options(LollipopMspack PRIVATE /TC /w)
+else()
+    target_compile_options(LollipopMspack PRIVATE -x c -w)
+endif()
+target_link_libraries(LollipopRuntime PUBLIC LollipopMspack)
+target_include_directories(LollipopRuntime PRIVATE "${LOLLIPOP_MSPACK_DIR}")
 # Translation-cache invalidation is automatic, including decoder/prelude/header changes.
 file(GLOB shader_inputs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/gpu/xenos/*.cpp" "${CMAKE_SOURCE_DIR}/runtime/gpu/xenos/*.h")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${shader_inputs})
@@ -191,7 +211,7 @@ else()
 endif()
 list(APPEND LOLLIPOP_FFMPEG_DLLS "${CMAKE_SOURCE_DIR}/assets/gamecontrollerdb.txt")
 
-add_executable(LollipopChainsaw app/main.cpp app/boot.cpp)
+add_executable(LollipopChainsaw app/main.cpp app/boot.cpp app/prepare_shaders.cpp)
 if(WIN32)
     target_link_libraries(LollipopChainsaw PRIVATE LollipopRuntime comdlg32)
 else()

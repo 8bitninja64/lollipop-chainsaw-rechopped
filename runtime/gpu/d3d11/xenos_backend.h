@@ -42,6 +42,13 @@ public:
     void prefetchShader(uint64_t hash, bool pixel);
     bool hasShader(uint64_t hash) const;
 
+    // Compiles pixel shader microcode (from the disc's packages) into the shader cache
+    // ahead of play, on `threads` threads; already-cached shaders are skipped. No device
+    // is needed: a draw that first uses one only translates it and loads the bytecode.
+    struct PrepareResult { size_t total = 0, compiled = 0, cached = 0, failed = 0; };
+    static PrepareResult preparePixelShaders(const std::vector<std::vector<uint32_t>>& programs, unsigned threads,
+                                             const std::function<void(size_t done, size_t total)>& progress);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
