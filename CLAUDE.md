@@ -173,10 +173,16 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 - Vertex data must never be reused from an earlier copy without that check: the title
   rewrites dynamic buffers (same base/size) between draws (one-frame black tiles and
   stretched polygons). Ring copies take only the draw's index range (vertexStreams).
-- Generator: CR/CTR/XER/reservation are function locals (config/lollipop.toml). Register
-  and non-volatile locals stay off: ~90 analyzer-split functions read r11/r12 (and
-  non-volatiles) live from the code that jumps into them, and the game hangs on save
-  load with them on. /fp:precise measured no gain over /fp:strict: keep strict.
+- Generator: CR/CTR/XER/reservation and the non-volatile registers (r14-r31, f14-f31,
+  v14-v31, v64-v127) are function locals (config/lollipop.toml), +14% FPS (2026-12-15).
+  That needs ReXGlue SDK 0.15.0's analysis, copied into the config: `functions` sizes for 68
+  functions whose .pdata length is short (XenonRecomp split 227 pieces off them), and
+  `share_registers`, 103 C++/SEH funclets that read their caller's registers (they keep
+  registers in ctx; callers store locals before, reload and restore ctx after:
+  xenonrecomp-lollipop-share-registers.patch). Locals start from ctx (PPC_CONFIG_SHARE_
+  REGISTERS keeps the ctx fields). r0/r11/r12 locals (non_argument_as_local) are untried.
+  A crash after a generator or config change: bisect with every function shared except a
+  range (a sharing function needs no locals to be right). /fp:precise: no gain, keep strict.
 - Guest loads/stores (runtime/guest/ppc_context.template.h) are plain host accesses with
   no checks. MMIO (0x7FC00000-0x7FCFFFFF, 0x7FE00000-0x7FEFFFFF) stays unmapped: plain
   accesses fault into kernel/mmio_fault.cpp, which decodes the x86 mov/movzx and calls
@@ -227,7 +233,7 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   fields incl. mip setting): the title re-creates identical textures constantly.
   LOLLIPOP_TRACE=nosharetex / texslow. Note entries_ keys ignore the mip setting.
 - 120 fps at 1x is bound by the engine main thread (translated code, no hot spot);
-  register locals crash (split functions), PGO +2-3%: docs/PROJECT_HANDOFF.md.
+  register locals gave +14%, PGO +2-3% (not adopted): docs/PROJECT_HANDOFF.md.
 - Resolved textures are allocated padded (resolve widths round up): fetches scale UVs by
   fetch size / host size (g_textureScale), or blur chains drift (lantern bloom offset).
 - Graphics extras ([graphics], F1 > Graphics, gpu/d3d11/post_effects.*): the scene composite

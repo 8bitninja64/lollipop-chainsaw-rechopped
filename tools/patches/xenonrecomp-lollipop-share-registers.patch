@@ -1,0 +1,224 @@
+diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
+index 4305345..dd9912f 100644
+--- a/XenonRecomp/recompiler.cpp
++++ b/XenonRecomp/recompiler.cpp
+@@ -312,11 +312,25 @@ bool Recompiler::Recompile(
+ {
+     println("\t// {} {}", insn.opcode->name, insn.op_str);
+ 
++    // Register sharing functions and the save/restore helpers keep the non-volatile
++    // registers in ctx (config share_registers).
++    auto sharesRegisters = [&](uint32_t address)
++        {
++            if (config.shareRegisters.empty())
++                return false;
++            if (config.shareRegisters.contains(address))
++                return true;
++            auto symbol = image.symbols.find(address);
++            return symbol != image.symbols.end() && symbol->address == address &&
++                   (symbol->name.find("__rest") == 0 || symbol->name.find("__save") == 0);
++        };
++    const bool nonVolatileLocal = config.nonVolatileRegistersAsLocalVariables && !sharesRegisters(uint32_t(fn.base));
++
+     // TODO: we could cache these formats in an array
+     auto r = [&](size_t index)
+         {
+             if ((config.nonArgumentRegistersAsLocalVariables && (index == 0 || index == 2 || index == 11 || index == 12)) || 
+-                (config.nonVolatileRegistersAsLocalVariables && index >= 14))
++                (nonVolatileLocal && index >= 14))
+             {
+                 localVariables.r[index] = true;
+                 return fmt::format("r{}", index);
+@@ -327,7 +341,7 @@ bool Recompiler::Recompile(
+     auto f = [&](size_t index)
+         {
+             if ((config.nonArgumentRegistersAsLocalVariables && index == 0) ||
+-                (config.nonVolatileRegistersAsLocalVariables && index >= 14))
++                (nonVolatileLocal && index >= 14))
+             {
+                 localVariables.f[index] = true;
+                 return fmt::format("f{}", index);
+@@ -338,7 +352,7 @@ bool Recompiler::Recompile(
+     auto v = [&](size_t index)
+         {
+             if ((config.nonArgumentRegistersAsLocalVariables && (index >= 32 && index <= 63)) ||
+-                (config.nonVolatileRegistersAsLocalVariables && ((index >= 14 && index <= 31) || (index >= 64 && index <= 127))))
++                (nonVolatileLocal && ((index >= 14 && index <= 31) || (index >= 64 && index <= 127))))
+             {
+                 localVariables.v[index] = true;
+                 return fmt::format("v{}", index);
+@@ -424,9 +438,16 @@ bool Recompiler::Recompile(
+             }
+             else if (address == config.setJmpAddress)
+             {
++                // longjmp returns with the registers as they were here: keep the locals in ctx.
++                if (nonVolatileLocal)
++                    for (size_t i = 14; i < 32; i++)
++                        println("\tctx.r{} = {};", i, r(i));
+                 println("\t{} = ctx;", env());
+                 println("\t{}.s64 = setjmp(*reinterpret_cast<jmp_buf*>(base + {}.u32));", temp(), r(3));
+                 println("\tif ({}.s64 != 0) ctx = {};", temp(), env());
++                if (nonVolatileLocal)
++                    for (size_t i = 14; i < 32; i++)
++                        println("\t{} = ctx.r{};", r(i), i);
+                 println("\t{} = {};", r(3), temp());
+             }
+             else
+@@ -435,13 +456,42 @@ bool Recompiler::Recompile(
+ 
+                 if (targetSymbol != image.symbols.end() && targetSymbol->address == address && targetSymbol->type == Symbol_Function)
+                 {
+-                    if (config.nonVolatileRegistersAsLocalVariables && (targetSymbol->name.find("__rest") == 0 || targetSymbol->name.find("__save") == 0))
++                    if (nonVolatileLocal && (targetSymbol->name.find("__rest") == 0 || targetSymbol->name.find("__save") == 0))
+                     {
+                         // print nothing
+                     }
+                     else
+                     {
++                        const bool share = nonVolatileLocal && sharesRegisters(uint32_t(address));
++                        auto exchange = [&](bool store)
++                            {
++                                // The callee reads and may change this function's non-volatile registers in ctx.
++                                for (size_t i = 14; i < 32; i++)
++                                    store ? println("\tctx.r{} = {};", i, r(i)) : println("\t{} = ctx.r{};", r(i), i);
++                                for (size_t i = 14; i < 32; i++)
++                                    store ? println("\tctx.f{} = {};", i, f(i)) : println("\t{} = ctx.f{};", f(i), i);
++                                for (size_t i = 14; i < 32; i++)
++                                    store ? println("\tctx.v{} = {};", i, v(i)) : println("\t{} = ctx.v{};", v(i), i);
++                                for (size_t i = 64; i < 128; i++)
++                                    store ? println("\tctx.v{} = {};", i, v(i)) : println("\t{} = ctx.v{};", v(i), i);
++                            };
++                        if (share)
++                            exchange(true);
+                         println("\t{}(ctx, base);", targetSymbol->name);
++                        if (share)
++                        {
++                            exchange(false);
++                            // ctx belongs to this function's caller again: its registers as on entry.
++                            localVariables.entryRegisters = true;
++                            for (size_t i = 14; i < 32; i++)
++                                println("\tctx.r{} = entry_r{};", i, i);
++                            for (size_t i = 14; i < 32; i++)
++                                println("\tctx.f{} = entry_f{};", i, i);
++                            for (size_t i = 14; i < 32; i++)
++                                println("\tctx.v{} = entry_v{};", i, i);
++                            for (size_t i = 64; i < 128; i++)
++                                println("\tctx.v{} = entry_v{};", i, i);
++                        }
+                     }
+                 }
+                 else
+@@ -3033,22 +3083,51 @@ bool Recompiler::Recompile(const Function& fn)
+             println("\tPPCCRRegister cr{}{{}};", i);
+     }
+ 
++    if (localVariables.entryRegisters)
++    {
++        for (size_t i = 14; i < 32; i++)
++            println("\tconst PPCRegister entry_r{} = ctx.r{};", i, i);
++        for (size_t i = 14; i < 32; i++)
++            println("\tconst PPCRegister entry_f{} = ctx.f{};", i, i);
++        for (size_t i = 14; i < 32; i++)
++            println("\tconst PPCVRegister entry_v{} = ctx.v{};", i, i);
++        for (size_t i = 64; i < 128; i++)
++            println("\tconst PPCVRegister entry_v{} = ctx.v{};", i, i);
++    }
++
+     for (size_t i = 0; i < 32; i++)
+     {
+         if (localVariables.r[i])
+-            println("\tPPCRegister r{}{{}};", i);
++        {
++            // With register sharing, a local non-volatile register starts as the caller's
++            // value: calls to sharing functions store every local back into ctx.
++            if (i >= 14 && !config.shareRegisters.empty())
++                println("\tPPCRegister r{} = ctx.r{};", i, i);
++            else
++                println("\tPPCRegister r{}{{}};", i);
++        }
+     }
+ 
+     for (size_t i = 0; i < 32; i++)
+     {
+         if (localVariables.f[i])
+-            println("\tPPCRegister f{}{{}};", i);
++        {
++            if (i >= 14 && !config.shareRegisters.empty())
++                println("\tPPCRegister f{} = ctx.f{};", i, i);
++            else
++                println("\tPPCRegister f{}{{}};", i);
++        }
+     }
+ 
+     for (size_t i = 0; i < 128; i++)
+     {
+         if (localVariables.v[i])
+-            println("\tPPCVRegister v{}{{}};", i);
++        {
++            if (((i >= 14 && i <= 31) || i >= 64) && !config.shareRegisters.empty())
++                println("\tPPCVRegister v{} = ctx.v{};", i, i);
++            else
++                println("\tPPCVRegister v{}{{}};", i);
++        }
+     }
+ 
+     if (localVariables.env)
+@@ -3094,6 +3173,8 @@ bool Recompiler::Recompile(const std::filesystem::path& headerFilePath)
+             println("#define PPC_CONFIG_NON_ARGUMENT_AS_LOCAL");   
+         if (config.nonVolatileRegistersAsLocalVariables)
+             println("#define PPC_CONFIG_NON_VOLATILE_AS_LOCAL");
++        if (config.nonVolatileRegistersAsLocalVariables && !config.shareRegisters.empty())
++            println("#define PPC_CONFIG_SHARE_REGISTERS");
+ 
+         println("");
+ 
+diff --git a/XenonRecomp/recompiler.h b/XenonRecomp/recompiler.h
+index a9ac81f..e10b5eb 100644
+--- a/XenonRecomp/recompiler.h
++++ b/XenonRecomp/recompiler.h
+@@ -16,6 +16,7 @@ struct RecompilerLocalVariables
+     bool temp{};
+     bool vTemp{};
+     bool ea{};
++    bool entryRegisters{}; // non-volatile registers on entry, restored after calls to sharing functions
+ };
+ 
+ enum class CSRState
+diff --git a/XenonRecomp/recompiler_config.cpp b/XenonRecomp/recompiler_config.cpp
+index 81330a4..6f054e8 100644
+--- a/XenonRecomp/recompiler_config.cpp
++++ b/XenonRecomp/recompiler_config.cpp
+@@ -58,6 +58,12 @@ void RecompilerConfig::Load(const std::string_view& configFilePath)
+             }
+         }
+ 
++        if (auto shareArray = main["share_registers"].as_array())
++        {
++            for (auto& address : *shareArray)
++                shareRegisters.emplace(*address.value<uint32_t>());
++        }
++
+         if (auto invalidArray = main["invalid_instructions"].as_array())
+         {
+             for (auto& instr : *invalidArray)
+diff --git a/XenonRecomp/recompiler_config.h b/XenonRecomp/recompiler_config.h
+index 534e503..595ca57 100644
+--- a/XenonRecomp/recompiler_config.h
++++ b/XenonRecomp/recompiler_config.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <unordered_set>
+ 
+ struct RecompilerSwitchTable
+ {
+@@ -50,6 +51,10 @@ struct RecompilerConfig
+     uint32_t longJmpAddress = 0;
+     uint32_t setJmpAddress = 0;
+     std::unordered_map<uint32_t, uint32_t> functions;
++    // Functions that read the non-volatile registers their caller set (exception funclets,
++    // code entered by a call into another function's body). With non_volatile_as_local
++    // they keep those registers in ctx and every call to them stores the caller's locals.
++    std::unordered_set<uint32_t> shareRegisters;
+     std::unordered_map<uint32_t, uint32_t> invalidInstructions;
+     std::unordered_map<uint32_t, RecompilerMidAsmHook> midAsmHooks;
+ 

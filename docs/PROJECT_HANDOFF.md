@@ -1,5 +1,32 @@
 # Project handoff — 2026-10-31 (updated 2026-12-15)
 
+## 2026-12-15 (evening): non-volatile register locals, from ReXGlue's analysis (branch `register-locals`)
+
+ReXGlue SDK 0.15.0 (`rexglue codegen`, BSD-3 source, the tool reports GPL-2.0-or-later) analyzes
+default.xex without errors or hand-written switch tables. Its function list is a subset of
+ours: 227 of our functions are pieces XenonRecomp split off 68 functions whose .pdata length
+is too short. With `non_volatile_as_local` it marks 103 functions as register sharing
+(funclets reading their caller's registers, e.g. 0x82BF9A18 reads r21/r12) and reports no
+other function that reads a non-volatile register before writing it.
+
+Ported to our pipeline (no ReXGlue code or runtime): the 68 sizes and 103 addresses are in
+config/lollipop.toml; tools/patches/xenonrecomp-lollipop-share-registers.patch adds
+`share_registers` (those functions keep registers in ctx; a call to one stores the caller's
+locals, reloads them and restores ctx to the caller's entry values; locals start from ctx;
+setjmp stores and reloads them). recompile.py now writes inline tables as TOML (it wrote
+JSON, which crashed the generator for any `functions` entry), and its Python 3.10 reader
+takes multi-line arrays and inline tables. kModuleAbiVersion 2.
+
+| 1x, 60 s, warm | Before | Register locals |
+|---|---|---|
+| Uncapped | 142.6 fps, p50 6.84 ms, 1% low 78.7 | 163.7-168.1 fps, p50 5.82-5.97 ms, 1% low 91-96 |
+| Cap 120 | 119.3 fps, 1% low 85, max 20.9 ms | 119.7 fps, 1% low 94, max 14.5 ms, none > 20 ms |
+
+Checked: the route (save load, cutscene, Stage 00 gate) and 40 s of fighting; gate and
+checkpoint shots match the old build. Not checked: later levels, Linux. Two bugs found on
+the way were mine (zero-initialised locals written into ctx; ctx not restored after a call
+to a sharing function) and showed up as crashes in the C runtime startup.
+
 ## 2026-12-15 (later): frame pacing toward locked 60 / 120 (branch `frame-pacing-120`)
 
 Warm cache, Stage 00 checkpoint route, i7-10750H + RTX 3070 Laptop, VSync off,

@@ -16,7 +16,7 @@
 
 namespace lc {
 
-inline constexpr uint32_t kModuleAbiVersion = 1;
+inline constexpr uint32_t kModuleAbiVersion = 2;  // 2: register locals (ppc_config.h)
 
 struct RuntimeApi {
     uint32_t abiVersion;
