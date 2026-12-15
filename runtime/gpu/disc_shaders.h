@@ -14,5 +14,7 @@ namespace lc::gpu {
 // The pixel shader microcode (host-order words) of every shader container in a
 // package or in GlobalShaderCache-Xbox360.bin.
 std::vector<std::vector<uint32_t>> extractPixelShaders(const std::vector<uint8_t>& file);
+// The same for vertex shaders, as stored (before the game patches their vertex fetches).
+std::vector<std::vector<uint32_t>> extractShaders(const std::vector<uint8_t>& file, bool vertex);
 
 }  // namespace lc::gpu

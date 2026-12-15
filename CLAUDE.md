@@ -139,6 +139,10 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   prepared (the game's D3D patches their vfetch at bind time). LOLLIPOP_PREPARE_LIMIT=N.
   Here: 13 min on 12 threads, 419 MB. Cold Stage 5 at 4K, 40 s of play: pixel shader waits
   1,837 -> 136 ms, vertex 921 -> 767 ms (now most of what is left); frames over 20 ms 22 -> 13.
+  Vertex shaders (LOLLIPOP_DUMP_DISC_VS=<file> with --prepare-shaders dumps the disc's 1,468):
+  none of 195 runtime ones is byte-equal to a disc one; 171 differ in 2-15 words, all in fetch
+  slots, and the edits touch the fetch constant, format, swizzle, stride/offset and even the
+  destination register, so making the fetch fields dynamic would not give one HLSL per shader.
 - The disk cache is preloaded at start (startPreload, half the workers below normal
   priority); a draw that asks first takes the job over. LOLLIPOP_PRELOAD_SHADERS=0.
 - Translator emits r0..r63 variables unless aL-relative addressing occurs. Never index

@@ -83,6 +83,7 @@ int prepareShaders(const GameSource& game) {
     std::printf("Preparing shaders: reading %zu game packages...\n", files.size());
 
     // Packages are decompressed whole; a few at a time keeps memory bounded.
+    const char* vertexDump = std::getenv("LOLLIPOP_DUMP_DISC_VS");
     std::vector<std::vector<uint32_t>> programs;
     std::unordered_set<uint64_t> seen;
     std::mutex found;
@@ -94,7 +95,7 @@ int prepareShaders(const GameSource& game) {
                 ++unreadable;
                 continue;
             }
-            auto extracted = gpu::extractPixelShaders(data);
+            auto extracted = gpu::extractShaders(data, vertexDump != nullptr);
             {
                 std::lock_guard lock(found);
                 for (auto& words : extracted)
@@ -109,6 +110,18 @@ int prepareShaders(const GameSource& game) {
     for (unsigned i = 1; i < (std::min)(cores, 4u); ++i) scanners.emplace_back(scan);
     scan();
     for (auto& thread : scanners) thread.join();
+    if (vertexDump) {  // LOLLIPOP_DUMP_DISC_VS=<file>: the disc's vertex shaders, for analysis
+        if (std::FILE* out = std::fopen(vertexDump, "wb")) {
+            for (const auto& words : programs) {
+                const uint32_t count = uint32_t(words.size());
+                std::fwrite(&count, 4, 1, out);
+                std::fwrite(words.data(), 4, words.size(), out);
+            }
+            std::fclose(out);
+        }
+        std::printf("Wrote %zu vertex shaders to %s\n", programs.size(), vertexDump);
+        return 0;
+    }
     std::printf("Found %zu pixel shaders in %.1f s%s. Compiling on %u threads...\n", programs.size(), seconds(),
                 unreadable ? " (some packages could not be read)" : "", cores);
     logf("[prepare] %zu packages (%zu unreadable), %zu unique pixel shaders in %.1f s", files.size(),

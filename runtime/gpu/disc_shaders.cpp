@@ -135,9 +135,9 @@ std::vector<uint8_t> decompressPackage(const std::vector<uint8_t>& file) {
     return out;
 }
 
-void scanContainers(const uint8_t* data, size_t size, std::vector<std::vector<uint32_t>>& programs) {
+void scanContainers(const uint8_t* data, size_t size, std::vector<std::vector<uint32_t>>& programs, uint32_t magic) {
     for (size_t at = 0; at + 0x1C <= size; ++at) {
-        if (be32(data + at) != 0x102A1100) continue;  // pixel shaders only
+        if (be32(data + at) != magic) continue;
         const uint32_t virtualSize = be32(data + at + 4), physicalSize = be32(data + at + 8);
         const uint32_t info = be32(data + at + 0x18);
         if (virtualSize < 0x1C || virtualSize > 0x100000 || physicalSize > 0x100000 ||
@@ -155,7 +155,8 @@ void scanContainers(const uint8_t* data, size_t size, std::vector<std::vector<ui
 
 }  // namespace
 
-std::vector<std::vector<uint32_t>> extractPixelShaders(const std::vector<uint8_t>& file) {
+std::vector<std::vector<uint32_t>> extractShaders(const std::vector<uint8_t>& file, bool vertex) {
+    const uint32_t magic = vertex ? 0x102A1101 : 0x102A1100;
     std::vector<std::vector<uint32_t>> programs;
     if (file.size() >= 4 && be32(file.data()) == 0x9E2A83C1) {
         const std::vector<uint8_t> package = decompressPackage(file);
@@ -172,13 +173,17 @@ std::vector<std::vector<uint32_t>> extractPixelShaders(const std::vector<uint8_t
             if (used == 0 || frameOut != unpacked || used + 16 < packed) continue;
             std::vector<uint8_t> code(unpacked);
             if (!xmemDecompress(&package[at + 8], used, code)) continue;
-            scanContainers(code.data(), code.size(), programs);
+            scanContainers(code.data(), code.size(), programs, magic);
             at += 7 + packed;
         }
     } else {
-        scanContainers(file.data(), file.size(), programs);  // GlobalShaderCache-Xbox360.bin
+        scanContainers(file.data(), file.size(), programs, magic);  // GlobalShaderCache-Xbox360.bin
     }
     return programs;
+}
+
+std::vector<std::vector<uint32_t>> extractPixelShaders(const std::vector<uint8_t>& file) {
+    return extractShaders(file, false);
 }
 
 }  // namespace lc::gpu
