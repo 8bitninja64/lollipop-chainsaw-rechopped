@@ -126,6 +126,7 @@ inline BOOL SwitchToThread() { return sched_yield() == 0; }
 #define THREAD_PRIORITY_HIGHEST 2
 #define THREAD_PRIORITY_NORMAL 0
 #define THREAD_PRIORITY_LOWEST (-2)
+#define THREAD_PRIORITY_BELOW_NORMAL (-1)
 inline HANDLE GetCurrentThread() { return reinterpret_cast<HANDLE>(intptr_t(-2)); }
 inline BOOL SetThreadPriority(HANDLE, int) { return TRUE; }
 

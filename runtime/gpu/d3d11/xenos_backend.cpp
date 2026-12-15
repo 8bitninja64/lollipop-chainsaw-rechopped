@@ -473,6 +473,7 @@ struct XenosBackend::Impl {
         std::vector<uint32_t> words;
         CompiledShader* entry = nullptr;
         bool upgrade = false;  // optimized replacement of a quick shader
+        bool preload = false;  // from the disk cache at start; words are read from the cache file
     };
     std::mutex shaderJobMutex;
     std::condition_variable shaderJobReady;
@@ -482,24 +483,64 @@ struct XenosBackend::Impl {
     // first-use compiles (which draws wait for) always find free workers and CPU.
     std::deque<ShaderJob> upgradeJobs;
     unsigned upgradesRunning = 0, upgradeLimit = 1;
+    // Shader cache preload: every shader translated in an earlier session is loaded at
+    // start (most recently translated first) by preloadLimit workers below normal
+    // priority, so a warm cache costs no load at first use (CreateShader alone takes
+    // 10-50 ms). Entries wait in preloaded until a draw asks for their hash; a draw
+    // that comes first takes the job over (shader(), stealShaderJob).
+    // LOLLIPOP_PRELOAD_SHADERS=0 disables it.
+    struct Preloaded {
+        std::unique_ptr<CompiledShader> entry;
+        xenos::ShaderType type{};
+    };
+    std::unordered_map<uint64_t, Preloaded> preloaded;  // shaderJobMutex
+    std::deque<ShaderJob> preloadJobs;
+    unsigned preloadsRunning = 0, preloadLimit = 1;
+    uint64_t preloadHits = 0;
+    std::chrono::steady_clock::time_point preloadStart;
     std::vector<std::thread> shaderWorkers;
 
     void shaderWorker() {
         for (;;) {
             ShaderJob job;
+            bool background = false;  // taken from preloadJobs (counted in preloadsRunning)
             {
                 std::unique_lock lock(shaderJobMutex);
                 shaderJobReady.wait(lock, [&] {
-                    return !shaderJobs.empty() || (!upgradeJobs.empty() && upgradesRunning < upgradeLimit);
+                    return !shaderJobs.empty() || (!upgradeJobs.empty() && upgradesRunning < upgradeLimit) ||
+                           (!preloadJobs.empty() && preloadsRunning < preloadLimit);
                 });
                 if (!shaderJobs.empty()) {
                     job = std::move(shaderJobs.front());
                     shaderJobs.pop_front();
-                } else {
+                } else if (!upgradeJobs.empty() && upgradesRunning < upgradeLimit) {
                     job = std::move(upgradeJobs.back());
                     upgradeJobs.pop_back();
                     ++upgradesRunning;
+                } else {
+                    job = std::move(preloadJobs.front());
+                    preloadJobs.pop_front();
+                    ++preloadsRunning;
+                    background = true;
                 }
+            }
+            if (job.preload && !background) {
+                runPreload(job);  // a draw asked for it first: normal priority
+                continue;
+            }
+            if (job.preload) {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                runPreload(job);
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+                {
+                    std::lock_guard lock(shaderJobMutex);
+                    if (--preloadsRunning == 0 && preloadJobs.empty())
+                        logf("[d3d11] shader preload finished after %.1f s (%llu taken by draws so far)",
+                             std::chrono::duration<double>(std::chrono::steady_clock::now() - preloadStart).count(),
+                             (unsigned long long)preloadHits);
+                }
+                shaderJobReady.notify_one();
+                continue;
             }
             if (job.upgrade) {
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
@@ -552,8 +593,119 @@ struct XenosBackend::Impl {
         return std::clamp(cores * 3 / 4, 2u, 12u);
     }
 
+    void startShaderWorkers() {
+        if (!shaderWorkers.empty()) return;
+        const unsigned count = shaderWorkerCount();
+        // LOLLIPOP_UPGRADE_THREADS: workers that may run optimized recompiles at once.
+        char limit[8]{};
+        upgradeLimit = GetEnvironmentVariableA("LOLLIPOP_UPGRADE_THREADS", limit, sizeof(limit))
+                           ? unsigned(std::clamp(atoi(limit), 1, 32))
+                           : (std::min)(2u, count > 2 ? count - 2 : 1u);
+        preloadLimit = (std::max)(1u, count / 2);
+        logf("[d3d11] %u shader compiler threads", count);
+        for (unsigned i = 0; i < count; ++i) shaderWorkers.emplace_back([this] { shaderWorker(); });
+        for (auto& worker : shaderWorkers) worker.detach();
+    }
+
+    // Queues every cached translation of this translator version (see preloaded).
+    void startPreload() {
+        static const bool enabled = [] {
+            char value[8]{};
+            return !(GetEnvironmentVariableA("LOLLIPOP_PRELOAD_SHADERS", value, sizeof(value)) && value[0] == '0');
+        }();
+        if (!enabled || std::getenv("LOLLIPOP_SYNC_SHADERS")) return;
+        struct File {
+            std::filesystem::file_time_type time;
+            uint64_t hash;
+            xenos::ShaderType type;
+        };
+        std::vector<File> files;
+        const std::string suffix = std::string("_") + kShaderTranslatorFingerprint + ".translation";
+        std::error_code error;
+        for (std::filesystem::directory_iterator it(shaderCacheDirectory(), error), end; !error && it != end;
+             it.increment(error)) {
+            const std::string name = it->path().filename().string();
+            // <type>_<hash>_<fingerprint>.translation
+            if (name.size() != 2 + 16 + suffix.size() || name[1] != '_' ||
+                name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0 || (name[0] != '0' && name[0] != '1'))
+                continue;
+            char* parsedEnd = nullptr;
+            const uint64_t hash = strtoull(name.c_str() + 2, &parsedEnd, 16);
+            if (parsedEnd != name.c_str() + 18) continue;
+            std::error_code timeError;
+            files.push_back({it->last_write_time(timeError), hash, xenos::ShaderType(name[0] - '0')});
+        }
+        if (files.empty()) return;
+        std::sort(files.begin(), files.end(), [](const File& a, const File& b) { return a.time > b.time; });
+        startShaderWorkers();
+        preloadStart = std::chrono::steady_clock::now();
+        {
+            std::lock_guard lock(shaderJobMutex);
+            for (const File& file : files) {
+                auto& item = preloaded[file.hash];
+                if (item.entry) continue;
+                item.entry = std::make_unique<CompiledShader>();
+                item.type = file.type;
+                ShaderJob job{file.hash, file.type, {}, item.entry.get()};
+                job.preload = true;
+                preloadJobs.push_back(std::move(job));
+            }
+        }
+        shaderJobReady.notify_all();
+        logf("[d3d11] preloading %zu cached shaders", files.size());
+    }
+
+    void runPreload(ShaderJob& job) {
+        char name[112];
+        snprintf(name, sizeof(name), "%u_%016llX_%.64s.translation", unsigned(job.type), (unsigned long long)job.hash,
+                 kShaderTranslatorFingerprint);
+        uint64_t check = 1469598103934665603ull;
+        if (readTranslationWords(shaderCacheDirectory() / name, kShaderTranslatorFingerprint, job.type, job.words))
+            for (const uint32_t word : job.words) check = (check ^ word) * 1099511628211ull;
+        if (job.words.empty() || check != job.hash) {
+            // Unreadable cache file: the guest's own copy if it has been loaded by now.
+            const auto* words = shaderSource(job.hash);
+            job.words = words ? *words : std::vector<uint32_t>();
+        }
+        if (!job.words.empty())
+            build(job.hash, job.type, job.words, *job.entry);
+        else
+            job.entry->failed = true;  // dropped if a draw asks for it later (takePreloaded)
+        job.entry->done.store(true, std::memory_order_release);
+        job.entry->done.notify_all();
+    }
+
+    // A draw or the lookahead asks for hash: the preloaded entry, if any (its job
+    // moves to the normal queue when no worker has started it).
+    std::unique_ptr<CompiledShader> takePreloaded(uint64_t hash, xenos::ShaderType type) {
+        std::lock_guard lock(shaderJobMutex);
+        auto found = preloaded.find(hash);
+        if (found == preloaded.end()) return nullptr;
+        if (found->second.type != type) return nullptr;
+        auto entry = std::move(found->second.entry);
+        preloaded.erase(found);
+        const bool done = entry->done.load(std::memory_order_acquire);
+        if (done && entry->failed) return nullptr;  // e.g. an unreadable cache file
+        for (auto it = preloadJobs.begin(); !done && it != preloadJobs.end(); ++it) {
+            if (it->entry != entry.get()) continue;
+            ShaderJob job = std::move(*it);
+            preloadJobs.erase(it);
+            shaderJobs.push_back(std::move(job));  // still a preload job: reads its words itself
+            shaderJobReady.notify_one();
+            break;
+        }
+        ++preloadHits;
+        return entry;
+    }
+
     CompiledShader* shader(uint64_t hash, xenos::ShaderType type, bool prefetch = false) {
         auto& slot = shaderCache[hash];
+        if (!slot && !preloaded.empty()) {
+            if ((slot = takePreloaded(hash, type))) {
+                if (!slot->done.load(std::memory_order_acquire) && !prefetch && shaderMissHandler) shaderMissHandler();
+                return slot.get();
+            }
+        }
         if (!slot) {
             slot = std::make_unique<CompiledShader>();
             const auto* words = shaderSource(hash);
@@ -570,17 +722,7 @@ struct XenosBackend::Impl {
                 build(hash, type, *words, *slot);
                 slot->done = true;
             } else {
-                if (shaderWorkers.empty()) {
-                    const unsigned count = shaderWorkerCount();
-                    // LOLLIPOP_UPGRADE_THREADS: workers that may run optimized recompiles at once.
-                    char limit[8]{};
-                    upgradeLimit = GetEnvironmentVariableA("LOLLIPOP_UPGRADE_THREADS", limit, sizeof(limit))
-                                       ? unsigned(std::clamp(atoi(limit), 1, 32))
-                                       : (std::min)(2u, count > 2 ? count - 2 : 1u);
-                    logf("[d3d11] %u shader compiler threads", count);
-                    for (unsigned i = 0; i < count; ++i) shaderWorkers.emplace_back([this] { shaderWorker(); });
-                    for (auto& worker : shaderWorkers) worker.detach();
-                }
+                startShaderWorkers();
                 {
                     std::lock_guard lock(shaderJobMutex);
                     shaderJobs.push_back({hash, type, *words, slot.get()});
@@ -632,10 +774,14 @@ struct XenosBackend::Impl {
             const auto waitStart = std::chrono::steady_clock::now();
             LC_TRACE("compile", "[d3d11] waiting for required shader %016llX", (unsigned long long)hash);
             if (ShaderJob job; stealShaderJob(entry, job)) {
-                build(job.hash, job.type, job.words, entry, quickShaders() ? BuildMode::Quick : BuildMode::Normal);
-                entry.done.store(true, std::memory_order_release);
-                entry.done.notify_all();
-                queueUpgrade(job);
+                if (job.preload) {
+                    runPreload(job);
+                } else {
+                    build(job.hash, job.type, job.words, entry, quickShaders() ? BuildMode::Quick : BuildMode::Normal);
+                    entry.done.store(true, std::memory_order_release);
+                    entry.done.notify_all();
+                    queueUpgrade(job);
+                }
             }
             entry.done.wait(false, std::memory_order_acquire);
             addTime(hostTime[6], waitStart);
@@ -1324,6 +1470,7 @@ struct XenosBackend::Impl {
         device->CreateShaderResourceView(whiteTexture, nullptr, &whiteView);
         textures.initialize(device, context);
         postEffects.initialize(device, context);
+        startPreload();
     }
 
     // ---- Indices -------------------------------------------------------------------

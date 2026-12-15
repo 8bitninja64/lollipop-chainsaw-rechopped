@@ -84,6 +84,26 @@ inline bool loadTranslation(const std::filesystem::path& path, std::string_view 
     return true;
 }
 
+// Microcode stored in a cache file (for preloading at start; build() validates the rest).
+inline bool readTranslationWords(const std::filesystem::path& path, std::string_view fingerprint,
+                                 xenos::ShaderType type, std::vector<uint32_t>& words) {
+    using namespace translation_cache;
+    std::ifstream file(path,std::ios::binary|std::ios::ate);
+    if(!file) return false;
+    const auto length=file.tellg();
+    if(length<12 || length>std::streamoff(maxBytes)) return false;
+    std::string bytes(size_t(length),'\0'); file.seekg(0);
+    if(!file.read(bytes.data(),length)) return false;
+    Reader r{bytes};
+    const uint64_t low=r.word(), high=r.word();
+    if((low|(high<<32))!=checksum(std::string_view(bytes).substr(8))) return false;
+    if(r.word()!=1 || r.text()!=fingerprint || r.word()!=uint32_t(type)) return false;
+    const auto count=r.count(65536);
+    words.resize(count);
+    for(auto& w:words) w=r.word();
+    return r.ok && count;
+}
+
 inline void saveTranslation(const std::filesystem::path& path, std::string_view fingerprint,
                             xenos::ShaderType type, const std::vector<uint32_t>& words,
                             const xenos::TranslatedShader& shader) {
