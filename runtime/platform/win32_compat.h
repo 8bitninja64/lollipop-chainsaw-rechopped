@@ -124,6 +124,8 @@ inline BOOL SwitchToThread() { return sched_yield() == 0; }
 // Thread priorities need privileges on Linux: the scheduler's defaults stay.
 #define THREAD_PRIORITY_ABOVE_NORMAL 1
 #define THREAD_PRIORITY_HIGHEST 2
+#define THREAD_PRIORITY_NORMAL 0
+#define THREAD_PRIORITY_LOWEST (-2)
 inline HANDLE GetCurrentThread() { return reinterpret_cast<HANDLE>(intptr_t(-2)); }
 inline BOOL SetThreadPriority(HANDLE, int) { return TRUE; }
 

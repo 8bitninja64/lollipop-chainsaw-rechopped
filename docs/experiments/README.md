@@ -23,3 +23,9 @@ One local sample measured approximately 1828 ms at optimization level 1, 1277 ms
 at level 0 and 376 ms with optimization skipped. The skipped-optimization bytecode
 was larger (88,004 versus 34,568 bytes); GPU execution cost was not validated.
 This is not justification to change the shipping compiler flags.
+
+`disc-shader-prefetch.patch` extracts pixel shader microcode from the game's
+packages when they open (UE3 compressed chunks and SeekFreeShaderCache groups,
+LZX through libmspack) and queues it as lowest-priority compiles. Extraction is
+exact, but blind prefetch made cold waits worse or no better (measurements in the
+patch header and the project handoff). It includes a synthetic-package unit test.

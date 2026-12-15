@@ -10,6 +10,7 @@
 #include "gpu/query_counts.h"
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include "guest/host.h"
 #include <array>
 #include <filesystem>
@@ -113,6 +114,7 @@ gpu::D3D11Renderer renderer;
 bool rendererFailed = false;
 
 std::unique_ptr<gpu::XenosBackend> backend;
+void lookaheadShaders();
 
 // Creates the renderer once the window exists. Headless runs never draw.
 gpu::XenosBackend* activeBackend() {
@@ -125,6 +127,7 @@ gpu::XenosBackend* activeBackend() {
                     auto it = shaders.programs.find(hash);
                     return it == shaders.programs.end() ? nullptr : &it->second;
                 });
+            if (backend) backend->setShaderMissHandler([] { lookaheadShaders(); });
         }
     }
     return backend.get();
@@ -299,6 +302,107 @@ struct Reader {
 };
 
 void execute(Reader& reader, int depth);
+
+// ---- First-use shader lookahead -------------------------------------------------
+// Draws wait for their shaders, so compiling at first use serializes every new
+// shader in a frame. When a draw meets an unknown shader, the commands still ahead
+// of the command processor (the rest of each active buffer, nested indirect buffers
+// included) are walked packet by packet and every unknown IM_LOAD is queued, so the
+// compiler threads work on the whole frame at once. Only headers and microcode are
+// read; no register or device state changes. LOLLIPOP_SHADER_LOOKAHEAD=0 disables it.
+constexpr int kMaxReaderDepth = 8;
+Reader* activeReaders[kMaxReaderDepth] = {};  // command processor thread only
+struct LookaheadStats { uint64_t scans, packets, loads, queued; } lookaheadStats{};
+
+void lookaheadScan(Reader reader, int depth, std::unordered_set<uint64_t>& visited, uint64_t& budget) {
+    while (reader.available() && budget) {
+        --budget;
+        const uint32_t header = reader.read();
+        ++lookaheadStats.packets;
+        switch (header >> 30) {
+        case 0: {
+            const uint32_t count = ((header >> 16) & 0x3FFF) + 1;
+            if (count > reader.available()) return;
+            reader.skip(count);
+            break;
+        }
+        case 1:
+            if (reader.available() < 2) return;
+            reader.skip(2);
+            break;
+        case 2:
+            break;
+        default: {
+            const uint32_t opcode = (header >> 8) & 0x7F;
+            const uint32_t count = ((header >> 16) & 0x3FFF) + 1;
+            if (count > reader.available()) return;
+            if ((opcode == 0x27 || opcode == 0x2B) && count >= 2) {
+                const uint32_t addressType = reader.read(), startSize = reader.read();
+                std::vector<uint32_t> words;
+                uint32_t type;
+                if (opcode == 0x27) {
+                    reader.skip(count - 2);
+                    type = addressType & 1;
+                    const uint32_t size = startSize & 0xFFFF;
+                    const uint32_t source = Memory::fromPhysical(addressType & ~3u);
+                    // The same program is loaded by many draws: hash each location once.
+                    if (!size || !visited.insert((uint64_t(source) << 16) | size).second) break;
+                    words.resize(size);
+                    for (uint32_t i = 0; i < size; ++i) words[i] = load32(source + i * 4);
+                } else {
+                    type = addressType & 1;
+                    const uint32_t size = (std::min)(startSize & 0xFFFF, count - 2);
+                    words.resize(size);
+                    for (uint32_t& word : words) word = reader.read();
+                    reader.skip(count - 2 - size);
+                    if (words.empty()) break;
+                }
+                ++lookaheadStats.loads;
+                const uint64_t hash = hashWords(words);
+                if (backend->hasShader(hash)) break;
+                {
+                    std::lock_guard lock(shaders.mutex);
+                    shaders.programs.emplace(hash, std::move(words));
+                }
+                ++lookaheadStats.queued;
+                backend->prefetchShader(hash, type != 0);
+                break;
+            }
+            if ((opcode == 0x3F || opcode == 0x37) && count >= 2) {
+                const uint32_t address = reader.read(), size = reader.read() & 0xFFFFF;
+                reader.skip(count - 2);
+                if (depth + 1 < kMaxReaderDepth)
+                    lookaheadScan(Reader{Memory::fromPhysical(address), 0, 0, size, false}, depth + 1, visited, budget);
+                break;
+            }
+            reader.skip(count);
+            break;
+        }
+        }
+    }
+}
+
+void lookaheadShaders() {
+    static const bool enabled = [] {
+        char value[8]{};
+        return !(GetEnvironmentVariableA("LOLLIPOP_SHADER_LOOKAHEAD", value, sizeof(value)) && value[0] == '0');
+    }();
+    // One scan per draw: the vertex and pixel shaders of a draw can both be new.
+    static uint64_t lastDraw = ~0ull;
+    if (!enabled || !backend || lastDraw == gs.draws) return;
+    lastDraw = gs.draws;
+    ++lookaheadStats.scans;
+    const uint64_t queuedBefore = lookaheadStats.queued;
+    const auto start = std::chrono::steady_clock::now();
+    std::unordered_set<uint64_t> visited;
+    uint64_t budget = 1u << 22;  // packets; a frame has tens of thousands
+    // Innermost first: the nearest commands are needed soonest.
+    for (int depth = (std::min)(packetDepth, kMaxReaderDepth - 1); depth >= 0; --depth)
+        if (activeReaders[depth]) lookaheadScan(*activeReaders[depth], depth, visited, budget);
+    LC_TRACE("compile", "[cp] shader lookahead at draw %llu: %llu queued in %.2f ms",
+             (unsigned long long)gs.draws, (unsigned long long)(lookaheadStats.queued - queuedBefore),
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+}
 
 // Type-0 packets carry hundreds of thousands of register writes per frame (mostly
 // shader constants). Runs that touch no register with side effects are copied
@@ -660,6 +764,13 @@ void publishReadPointer(uint32_t index) {
 }
 
 void execute(Reader& reader, int depth) {
+    Reader* const outer = depth < kMaxReaderDepth ? activeReaders[depth] : nullptr;
+    if (depth < kMaxReaderDepth) activeReaders[depth] = &reader;
+    struct Restore {
+        int depth;
+        Reader* outer;
+        ~Restore() { if (depth < kMaxReaderDepth) activeReaders[depth] = outer; }
+    } restore{depth, outer};
     while (reader.available()) {
         if (reader.ring) publishReadPointer(reader.index);
         packetAddress = reader.base + reader.index * 4;

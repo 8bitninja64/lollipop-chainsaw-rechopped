@@ -3,6 +3,9 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <cctype>
+#include <string_view>
+#include <vector>
 
 namespace lc::xenos {
 namespace {
@@ -55,7 +58,10 @@ float4 ApplySwizzle(float4 v, uint swizzle) {
     float4 result;
     [unroll] for (uint i = 0; i < 4; ++i) {
         uint select = (swizzle >> (i * 3)) & 7;
-        result[i] = select < 4 ? v[select] : (select == 5 ? 1.0 : 0.0);
+        // A ternary chain, not v[select]: a dynamic component index makes FXC spill v
+        // into an indexable temp array in every shader that samples a texture.
+        result[i] = select == 0 ? v.x : select == 1 ? v.y : select == 2 ? v.z : select == 3 ? v.w
+                  : (select == 5 ? 1.0 : 0.0);
     }
     return result;
 }
@@ -859,6 +865,60 @@ struct Emitter {
         }
     }
 
+    // Statically indexed temporaries become separate variables (r[5] -> r5) when no
+    // instruction addresses them relative to aL. FXC compiles a float4[64] array
+    // slowly and, once anything indexes it dynamically, keeps all of it in an
+    // indexable temp (local memory) on the GPU. Records which registers occur.
+    static std::string scalarizeTemps(const std::string& text, std::vector<bool>& used) {
+        std::string out;
+        out.reserve(text.size());
+        auto identifier = [](char c) { return std::isalnum(uint8_t(c)) || c == '_'; };
+        for (size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == 'r' && i + 1 < text.size() && text[i + 1] == '[' && (i == 0 || !identifier(text[i - 1]))) {
+                size_t j = i + 2;
+                uint32_t index = 0;
+                while (j < text.size() && std::isdigit(uint8_t(text[j])) && index < 1000) index = index * 10 + (text[j++] - '0');
+                if (j > i + 2 && j < text.size() && text[j] == ']' && index < 64) {
+                    used[index] = true;
+                    out += 'r';
+                    out += std::to_string(index);
+                    i = j;
+                    continue;
+                }
+            }
+            out += text[i];
+        }
+        return out;
+    }
+
+    // Drops instruction blocks that only carry ps through ({ float s = ps; ps = s; }),
+    // emitted for ALU words whose units do nothing.
+    static std::string dropEmptyBlocks(const std::string& text) {
+        std::vector<std::string_view> lines;
+        for (size_t at = 0; at < text.size();) {
+            const size_t end = text.find('\n', at);
+            const size_t stop = end == std::string::npos ? text.size() : end + 1;
+            lines.emplace_back(text.data() + at, stop - at);
+            at = stop;
+        }
+        auto trimmed = [](std::string_view v) {
+            while (!v.empty() && (v.front() == ' ')) v.remove_prefix(1);
+            while (!v.empty() && (v.back() == '\n' || v.back() == ' ')) v.remove_suffix(1);
+            return v;
+        };
+        std::string out;
+        out.reserve(text.size());
+        for (size_t i = 0; i < lines.size(); ++i) {
+            if (i + 3 < lines.size() && trimmed(lines[i]) == "{" && trimmed(lines[i + 1]) == "float s = ps;" &&
+                trimmed(lines[i + 2]) == "ps = s;" && trimmed(lines[i + 3]) == "}") {
+                i += 3;
+                continue;
+            }
+            out += lines[i];
+        }
+        return out;
+    }
+
     void emit() {
         body.clear();
         static const bool noForward = [] {
@@ -868,6 +928,11 @@ struct Emitter {
         if (!needsStateMachine()) emitLinear();
         else if (forwardJumpsOnly() && !noForward) emitForward();
         else emitStateMachine();
+        body = dropEmptyBlocks(body);
+        const bool relativeTemps = body.find("r[clamp(") != std::string::npos;
+        std::vector<bool> usedTemps(64, false);
+        if (!relativeTemps) body = scalarizeTemps(body, usedTemps);
+        usedTemps[0] = true;  // vertex shaders receive the vertex index in r0.x
 
         std::string hlsl = kPrelude;
         // Resources are known after the body has been generated.
@@ -905,10 +970,15 @@ struct Emitter {
                     "struct VertexOutput {\n    float4 position : SV_Position;\n    float4 t[16] : TEXCOORD0;\n"
                     "    float4 clip0 : SV_ClipDistance0;\n    float2 clip1 : SV_ClipDistance1;\n};\n";
             hlsl += "VertexOutput main(uint vertexId : SV_VertexID) {\n";
-            hlsl += "    float4 r[64];\n    [unroll] for (int i = 0; i < 64; ++i) r[i] = 0.0;\n";
+            if (relativeTemps) {
+                hlsl += "    float4 r[64];\n    [unroll] for (int i = 0; i < 64; ++i) r[i] = 0.0;\n";
+            } else {
+                for (uint32_t n = 0; n < 64; ++n)
+                    if (usedTemps[n]) hlsl += "    float4 r" + std::to_string(n) + " = 0.0;\n";
+            }
             hlsl += "    uint vertexIndex = g_draw.x == 0xFFFFFFFFu ? vertexId\n"
                     "                     : (g_draw.z & 1) ? MirrorIndex(vertexId) : guestData.Load(g_draw.x + vertexId * 4);\n";
-            hlsl += "    r[0].x = float(vertexIndex + g_draw.y);\n";
+            hlsl += relativeTemps ? "    r[0].x = float(vertexIndex + g_draw.y);\n" : "    r0.x = float(vertexIndex + g_draw.y);\n";
             hlsl += "    float4 oPos = float4(0, 0, 0, 1), oPoint = 0.0, oDiscard = 0.0;\n";
             hlsl += "    float4 o[16];\n    [unroll] for (int j = 0; j < 16; ++j) o[j] = 0.0;\n";
             hlsl += "    int vfIndex = 0;\n";
@@ -916,15 +986,33 @@ struct Emitter {
             hlsl += "struct PixelOutput {\n    float4 color[4] : SV_Target0;\n";
             if (result.info.writesDepth) hlsl += "    float depth : SV_Depth;\n";
             hlsl += "};\nPixelOutput main(Interpolators input, bool frontFace : SV_IsFrontFace) {\n";
-            hlsl += "    float4 r[64];\n    [unroll] for (int i = 0; i < 16; ++i) r[i] = input.t[i];\n";
-            hlsl += "    [unroll] for (int k = 16; k < 64; ++k) r[k] = 0.0;\n";
+            if (relativeTemps) {
+                hlsl += "    float4 r[64];\n    [unroll] for (int i = 0; i < 16; ++i) r[i] = input.t[i];\n";
+                hlsl += "    [unroll] for (int k = 16; k < 64; ++k) r[k] = 0.0;\n";
+            } else {
+                for (uint32_t n = 0; n < 64; ++n)
+                    if (usedTemps[n])
+                        hlsl += "    float4 r" + std::to_string(n) + " = " +
+                                (n < 16 ? "input.t[" + std::to_string(n) + "]" : std::string("0.0")) + ";\n";
+            }
             // Param gen (SQ_PROGRAM_CNTL bit 18): one interpolator register receives the guest
-            // pixel position, x's sign bit set for back faces (Xenia's layout).
+            // pixel position, x's sign bit set for back faces (Xenia's layout). The register is
+            // a draw constant: compare against each candidate instead of indexing r, which
+            // would force the whole register file into an indexable array.
             hlsl += "    if (g_alphaTest.w > 0.0) {\n"
                     "        float2 pixel = floor(input.position.xy * g_positionScale.w);\n"
-                    "        r[uint(g_alphaTest.w) - 1] = float4(frontFace ? pixel.x : asfloat(asuint(pixel.x) | 0x80000000u),\n"
-                    "                                            pixel.y, 0.0, 0.0);\n"
-                    "    }\n";
+                    "        float4 generated = float4(frontFace ? pixel.x : asfloat(asuint(pixel.x) | 0x80000000u),\n"
+                    "                                  pixel.y, 0.0, 0.0);\n"
+                    "        uint generatedRegister = uint(g_alphaTest.w) - 1;\n";
+            if (relativeTemps) {
+                hlsl += "        [unroll] for (uint g = 0; g < 16; ++g) if (generatedRegister == g) r[g] = generated;\n";
+            } else {
+                for (uint32_t n = 0; n < 16; ++n)
+                    if (usedTemps[n])
+                        hlsl += "        if (generatedRegister == " + std::to_string(n) + ") r" + std::to_string(n) +
+                                " = generated;\n";
+            }
+            hlsl += "    }\n";
             hlsl += "    float4 oC[4];\n    [unroll] for (int j = 0; j < 4; ++j) oC[j] = 0.0;\n";
             hlsl += "    float4 oDepth = input.position.zzzz, oDiscard = 0.0;\n";
         }

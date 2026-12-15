@@ -22,8 +22,9 @@ int main() {
   CHECK(t.info.vertexStreams[0].minStride==2 && t.info.vertexStreams[0].maxStride==2);
   auto replace=[&](const std::string& from,const std::string& to){auto at=t.hlsl.find(from);if(at==std::string::npos)return false;t.hlsl.replace(at,from.size(),to);return true;};
   CHECK(replace("VertexOutput main(uint vertexId : SV_VertexID) {","RWStructuredBuffer<float2> observed : register(u0);\n[numthreads(8,1,1)] void main(uint3 id : SV_DispatchThreadID) { uint vertexId = id.x;"));
-  CHECK(replace("r[0].x = float(vertexIndex + g_draw.y);","r[0].x = float(vertexId) * 0.25;"));
-  CHECK(replace("return output;","observed[vertexId] = float2(r[1].x,r[2].x);"));
+  // Statically indexed temporaries are separate variables (r0, r1, ...).
+  CHECK(replace("r0.x = float(vertexIndex + g_draw.y);","r0.x = float(vertexId) * 0.25;"));
+  CHECK(replace("return output;","observed[vertexId] = float2(r1.x,r2.x);"));
   ComPtr<ID3DBlob> code,error;
   HRESULT hr=D3DCompile(t.hlsl.data(),t.hlsl.size(),nullptr,nullptr,nullptr,"main","cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL1,0,&code,&error);
   if(FAILED(hr) && error) std::puts((const char*)error->GetBufferPointer());

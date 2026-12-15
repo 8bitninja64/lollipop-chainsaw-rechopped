@@ -35,6 +35,12 @@ public:
     void swap(uint32_t frontBuffer);
     // Presents the last frame again (paused game under the F1 menu).
     void presentAgain();
+    // First-use shader compilation: the handler runs on the command processor thread
+    // when a draw requests a shader never seen before; prefetchShader queues a
+    // compile without waiting (the hash must be known to the ShaderSource).
+    void setShaderMissHandler(std::function<void()> handler);
+    void prefetchShader(uint64_t hash, bool pixel);
+    bool hasShader(uint64_t hash) const;
 
 private:
     struct Impl;

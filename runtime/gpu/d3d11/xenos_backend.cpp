@@ -450,7 +450,16 @@ struct XenosBackend::Impl {
         xenos::ShaderInfo info;
         bool failed = false;
         std::atomic<bool> done{false};  // set by the compiling thread after everything above
+        // Two-tier first use: a shader missing from the disk cache is first compiled
+        // without optimization (about half the FXC time), then recompiled optimized at
+        // low priority; the command processor swaps that one in at the shader's next use.
+        // Only optimized code is written to the disk cache.
+        bool quick = false;
+        std::atomic<bool> upgradeReady{false};
+        ID3D11VertexShader* upgradeVertex = nullptr;
+        ID3D11PixelShader* upgradePixel = nullptr;
     };
+    enum class BuildMode { Normal, Quick, Upgrade };
     // Entries never move (workers fill them in); the map itself belongs to the
     // command processor thread.
     std::unordered_map<uint64_t, std::unique_ptr<CompiledShader>> shaderCache;
@@ -463,10 +472,16 @@ struct XenosBackend::Impl {
         xenos::ShaderType type{};
         std::vector<uint32_t> words;
         CompiledShader* entry = nullptr;
+        bool upgrade = false;  // optimized replacement of a quick shader
     };
     std::mutex shaderJobMutex;
     std::condition_variable shaderJobReady;
     std::deque<ShaderJob> shaderJobs;
+    // Optimized recompiles of quick shaders: taken only when no first-use job waits,
+    // newest first, by at most upgradeLimit workers at lowest thread priority, so
+    // first-use compiles (which draws wait for) always find free workers and CPU.
+    std::deque<ShaderJob> upgradeJobs;
+    unsigned upgradesRunning = 0, upgradeLimit = 1;
     std::vector<std::thread> shaderWorkers;
 
     void shaderWorker() {
@@ -474,13 +489,33 @@ struct XenosBackend::Impl {
             ShaderJob job;
             {
                 std::unique_lock lock(shaderJobMutex);
-                shaderJobReady.wait(lock, [&] { return !shaderJobs.empty(); });
-                job = std::move(shaderJobs.front());
-                shaderJobs.pop_front();
+                shaderJobReady.wait(lock, [&] {
+                    return !shaderJobs.empty() || (!upgradeJobs.empty() && upgradesRunning < upgradeLimit);
+                });
+                if (!shaderJobs.empty()) {
+                    job = std::move(shaderJobs.front());
+                    shaderJobs.pop_front();
+                } else {
+                    job = std::move(upgradeJobs.back());
+                    upgradeJobs.pop_back();
+                    ++upgradesRunning;
+                }
             }
-            build(job.hash, job.type, job.words, *job.entry);
-            job.entry->done.store(true, std::memory_order_release);
-            job.entry->done.notify_all();
+            if (job.upgrade) {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+                build(job.hash, job.type, job.words, *job.entry, BuildMode::Upgrade);
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+                {
+                    std::lock_guard lock(shaderJobMutex);
+                    --upgradesRunning;
+                }
+                shaderJobReady.notify_one();
+            } else {
+                build(job.hash, job.type, job.words, *job.entry, quickShaders() ? BuildMode::Quick : BuildMode::Normal);
+                job.entry->done.store(true, std::memory_order_release);
+                job.entry->done.notify_all();
+                queueUpgrade(job);
+            }
         }
     }
     ID3D11GeometryShader* rectangleShader = nullptr;
@@ -501,7 +536,23 @@ struct XenosBackend::Impl {
         return directory;
     }
 
-    CompiledShader* shader(uint64_t hash, xenos::ShaderType type) {
+    // Called on the command processor thread when a draw needs a shader that has
+    // never been requested: the command processor queues the shaders of the
+    // commands still ahead of it, so first-use compiles run in parallel instead
+    // of one draw at a time.
+    std::function<void()> shaderMissHandler;
+    uint64_t prefetchedShaders = 0;
+
+    static unsigned shaderWorkerCount() {
+        // LOLLIPOP_SHADER_THREADS overrides the pool size (diagnostics/benchmarks).
+        char value[8]{};
+        if (GetEnvironmentVariableA("LOLLIPOP_SHADER_THREADS", value, sizeof(value)) && atoi(value) > 0)
+            return unsigned(std::clamp(atoi(value), 1, 32));
+        const unsigned cores = (std::max)(std::thread::hardware_concurrency(), 2u);
+        return std::clamp(cores * 3 / 4, 2u, 12u);
+    }
+
+    CompiledShader* shader(uint64_t hash, xenos::ShaderType type, bool prefetch = false) {
         auto& slot = shaderCache[hash];
         if (!slot) {
             slot = std::make_unique<CompiledShader>();
@@ -520,7 +571,13 @@ struct XenosBackend::Impl {
                 slot->done = true;
             } else {
                 if (shaderWorkers.empty()) {
-                    const unsigned count = std::clamp(std::thread::hardware_concurrency() / 2, 2u, 6u);
+                    const unsigned count = shaderWorkerCount();
+                    // LOLLIPOP_UPGRADE_THREADS: workers that may run optimized recompiles at once.
+                    char limit[8]{};
+                    upgradeLimit = GetEnvironmentVariableA("LOLLIPOP_UPGRADE_THREADS", limit, sizeof(limit))
+                                       ? unsigned(std::clamp(atoi(limit), 1, 32))
+                                       : (std::min)(2u, count > 2 ? count - 2 : 1u);
+                    logf("[d3d11] %u shader compiler threads", count);
                     for (unsigned i = 0; i < count; ++i) shaderWorkers.emplace_back([this] { shaderWorker(); });
                     for (auto& worker : shaderWorkers) worker.detach();
                 }
@@ -529,9 +586,40 @@ struct XenosBackend::Impl {
                     shaderJobs.push_back({hash, type, *words, slot.get()});
                 }
                 shaderJobReady.notify_one();
+                if (prefetch) {
+                    ++prefetchedShaders;
+                    LC_TRACE("compile", "[d3d11] prefetching %s shader %016llX",
+                             type == xenos::ShaderType::Pixel ? "pixel" : "vertex", (unsigned long long)hash);
+                } else if (shaderMissHandler) {
+                    shaderMissHandler();
+                }
             }
         }
         return slot.get();
+    }
+
+    // Takes entry's job off the queue if no worker has started it, so a draw that
+    // needs a shader never waits behind prefetched ones.
+    bool stealShaderJob(CompiledShader& entry, ShaderJob& job) {
+        std::lock_guard lock(shaderJobMutex);
+        for (auto it = shaderJobs.begin(); it != shaderJobs.end(); ++it) {
+            if (it->entry != &entry) continue;
+            job = std::move(*it);
+            shaderJobs.erase(it);
+            return true;
+        }
+        return false;
+    }
+
+    // After a quick build: the optimized compile waits in the upgrade queue.
+    void queueUpgrade(ShaderJob& job) {
+        if (!job.entry->quick) return;
+        job.upgrade = true;
+        {
+            std::lock_guard lock(shaderJobMutex);
+            upgradeJobs.push_back(std::move(job));
+        }
+        shaderJobReady.notify_one();
     }
 
     CompiledShader* readyShader(CompiledShader* pending, uint64_t hash) {
@@ -543,18 +631,47 @@ struct XenosBackend::Impl {
         if (!entry.done.load(std::memory_order_acquire)) {
             const auto waitStart = std::chrono::steady_clock::now();
             LC_TRACE("compile", "[d3d11] waiting for required shader %016llX", (unsigned long long)hash);
+            if (ShaderJob job; stealShaderJob(entry, job)) {
+                build(job.hash, job.type, job.words, entry, quickShaders() ? BuildMode::Quick : BuildMode::Normal);
+                entry.done.store(true, std::memory_order_release);
+                entry.done.notify_all();
+                queueUpgrade(job);
+            }
             entry.done.wait(false, std::memory_order_acquire);
             addTime(hostTime[6], waitStart);
             LC_TRACE("compile", "[d3d11] shader wait %016llX %.2f ms", (unsigned long long)hash,
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waitStart).count());
         }
+        if (entry.upgradeReady.load(std::memory_order_acquire)) {
+            entry.upgradeReady.store(false, std::memory_order_relaxed);
+            if (entry.upgradePixel) {
+                release(entry.pixel);
+                entry.pixel = std::exchange(entry.upgradePixel, nullptr);
+            }
+            if (entry.upgradeVertex) {
+                release(entry.vertex);
+                entry.vertex = std::exchange(entry.upgradeVertex, nullptr);
+            }
+            entry.quick = false;
+            LC_TRACE("compile", "[d3d11] optimized shader %016llX swapped in", (unsigned long long)hash);
+        }
         if (entry.failed) return nullptr;
         return &entry;
     }
 
+    // LOLLIPOP_QUICK_SHADERS=0 turns the unoptimized first-use tier off.
+    static bool quickShaders() {
+        static const bool value = [] {
+            char setting[8]{};
+            return !(GetEnvironmentVariableA("LOLLIPOP_QUICK_SHADERS", setting, sizeof(setting)) && setting[0] == '0');
+        }();
+        return value;
+    }
+
     // Translates and compiles one shader into entry (any thread: the D3D11 device
     // is thread-safe for resource creation).
-    void build(uint64_t hash, xenos::ShaderType type, const std::vector<uint32_t>& words, CompiledShader& entry) {
+    void build(uint64_t hash, xenos::ShaderType type, const std::vector<uint32_t>& words, CompiledShader& entry,
+               BuildMode mode = BuildMode::Normal) {
         const auto translateStart = std::chrono::steady_clock::now();
         char translatedName[112];
         snprintf(translatedName, sizeof(translatedName), "%u_%016llX_%.64s.translation",
@@ -578,7 +695,7 @@ struct XenosBackend::Impl {
         LC_TRACE("compile", "[d3d11] translation %s %016llX %.2f ms", translationHit ? "hit" : "miss",
                  (unsigned long long)hash,
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count());
-        entry.info = translated.info;
+        if (mode != BuildMode::Upgrade) entry.info = translated.info;  // the upgrade shares the entry in use
         // LOLLIPOP_PS_OVERRIDE=<hash>=<hlsl> replaces that pixel shader's color output, e.g. r[6].
         static const std::string override = [] {
             char value[256]{};
@@ -654,6 +771,15 @@ struct XenosBackend::Impl {
             }
         } compileTimer{translateStart, hash}; // Include translation and disk reads, not only FXC/device creation.
         bool recovered = false;
+        if (!code && mode == BuildMode::Quick) {
+            // Not cached: an unoptimized compile now (about half the time), the optimized
+            // one later on a worker. Quick code is never written to the disk cache.
+            if (SUCCEEDED(compileShader(translated.hlsl.data(), translated.hlsl.size(), profile,
+                                        D3DCOMPILE_SKIP_OPTIMIZATION, &code, &errors, recovered)))
+                entry.quick = true;
+            else
+                release(errors);  // the optimized compile below reports the error
+        }
         if (!code &&
             SUCCEEDED(compileShader(translated.hlsl.data(), translated.hlsl.size(), profile, flags, &code, &errors, recovered))) {
             if (recovered) logf("[d3d11] shader %016llX recovered from FXC internal error without optimization", (unsigned long long)hash);
@@ -661,6 +787,15 @@ struct XenosBackend::Impl {
                 std::fwrite(code->GetBufferPointer(), 1, code->GetBufferSize(), file);
                 std::fclose(file);
             }
+        }
+        if (mode == BuildMode::Upgrade) {
+            // Replacement objects only: the entry in use belongs to the command processor.
+            if (code && pixel) device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.upgradePixel);
+            else if (code) device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.upgradeVertex);
+            if (entry.upgradePixel || entry.upgradeVertex) entry.upgradeReady.store(true, std::memory_order_release);
+            release(code);
+            release(errors);
+            return;
         }
         if (!code) {
             logf("[d3d11] shader %016llX failed to compile: %s", (unsigned long long)hash,
@@ -2818,6 +2953,11 @@ struct XenosBackend::Impl {
 XenosBackend::XenosBackend(D3D11Renderer& renderer, const std::atomic<uint32_t>* registers, ShaderSource shaders)
     : impl_(std::make_unique<Impl>(renderer, registers, std::move(shaders))) {}
 XenosBackend::~XenosBackend() = default;
+void XenosBackend::setShaderMissHandler(std::function<void()> handler) { impl_->shaderMissHandler = std::move(handler); }
+void XenosBackend::prefetchShader(uint64_t hash, bool pixel) {
+    impl_->shader(hash, pixel ? xenos::ShaderType::Pixel : xenos::ShaderType::Vertex, true);
+}
+bool XenosBackend::hasShader(uint64_t hash) const { return impl_->shaderCache.count(hash) != 0; }
 void XenosBackend::draw(const DrawRequest& request, uint64_t vs, uint64_t ps) { impl_->draw(request, vs, ps); }
 void XenosBackend::swap(uint32_t frontBuffer) { impl_->swap(frontBuffer); }
 void XenosBackend::presentAgain() {
