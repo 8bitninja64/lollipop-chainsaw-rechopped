@@ -157,6 +157,7 @@ def main() -> int:
         stamp.write_text(content)
         return 0
     temporary = args.out.with_suffix(".tmp.dll")
+    args.out.parent.mkdir(parents=True, exist_ok=True)  # lld-link writes the temporary there
     response = args.obj / "link.rsp"
     # lld-link reads response files as UTF-8 (the user folder may have any characters).
     response.write_text("\n".join(f'"{args.obj / (source.stem + ".obj")}"' for source in sources), encoding="utf-8")
