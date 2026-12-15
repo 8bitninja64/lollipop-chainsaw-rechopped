@@ -5,6 +5,7 @@
 #include "host/settings.h"
 #include "host/trainer.h"
 #include "host/update_check.h"
+#include "gpu/shader_prepare.h"
 #include "kernel/kernel.h"
 #include "kernel/control.h"
 
@@ -410,6 +411,46 @@ bool drawDisplay(Settings& st) {
 
 // Effects the original does not have (gpu/d3d11/post_effects.h): on the 3D scene only,
 // before the HUD is drawn; they apply live.
+// Compiling the disc's pixel shaders ahead of play (gpu/shader_prepare.h).
+void drawShaderPreparation() {
+    namespace prep = gpu::shader_prepare;
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextColored(kGold, "Shader preparation");
+    ImGui::TextWrapped("Compiles every pixel shader on the disc once, so a stage does not stutter the first "
+                       "time it shows new effects. About 15 minutes and 420 MB; it runs in the background "
+                       "while you play (expect a little stutter until it finishes). Vertex shaders still "
+                       "compile on first use.");
+    const auto p = prep::progress();
+    const bool active = p.state == prep::State::Reading || p.state == prep::State::Compiling;
+    if (active) {
+        if (p.state == prep::State::Reading) {
+            ImGui::ProgressBar(p.packages ? float(p.packagesRead) / float(p.packages) : 0.0f, ImVec2(-1, 0), "");
+            ImGui::Text("Reading game packages: %zu of %zu (%zu shaders found)", p.packagesRead, p.packages, p.shaders);
+        } else {
+            char label[32];
+            const float fraction = p.shaders ? float(p.done) / float(p.shaders) : 0.0f;
+            std::snprintf(label, sizeof(label), "%d%%", int(fraction * 100));
+            ImGui::ProgressBar(fraction, ImVec2(-1, 0), label);
+            const double remaining = p.done ? p.seconds / double(p.done) * double(p.shaders - p.done) : 0.0;
+            if (p.done > 100)
+                ImGui::Text("Compiling: %zu of %zu shaders, about %d min left", p.done, p.shaders, int(remaining / 60 + 1));
+            else
+                ImGui::Text("Compiling: %zu of %zu shaders", p.done, p.shaders);
+        }
+        if (ImGui::Button("Cancel shader preparation")) prep::cancel();
+        return;
+    }
+    if (p.state == prep::State::Done)
+        ImGui::TextDisabled("Done in %d min: %zu compiled, %zu were already prepared%s.", int(p.seconds / 60 + 0.5),
+                            p.compiled, p.cached, p.failed ? " (some failed)" : "");
+    else if (p.state == prep::State::Cancelled)
+        ImGui::TextDisabled("Cancelled. Starting again continues where it stopped.");
+    else if (p.state == prep::State::Failed)
+        ImGui::TextDisabled("The game's packages could not be read.");
+    if (ImGui::Button(p.state == prep::State::Done ? "Prepare shaders again" : "Prepare shaders now")) prep::start(true);
+}
+
 bool drawGraphics(Settings& st) {
     bool changed = false;
     focusFirstOption();
@@ -439,6 +480,7 @@ bool drawGraphics(Settings& st) {
         ImGui::EndCombo();
     }
     if (st.msaa == 8 && st.resolutionScale >= 3) ImGui::TextDisabled("4x at internal resolutions of 4K and above.");
+    drawShaderPreparation();
     return changed;
 }
 

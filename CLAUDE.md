@@ -132,6 +132,21 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   on <= 2 lowest-priority workers and is swapped in at next use (readyShader); only
   optimized code is disk-cached. LOLLIPOP_QUICK_SHADERS=0 disables. Disc prefetch of
   package shaders was measured useless without usage data: docs/experiments.
+- `LollipopChainsaw.exe --prepare-shaders` (app/prepare_shaders.cpp) compiles every pixel
+  shader in the disc's packages (gpu/disc_shaders.cpp extracts them: 1,253 packages, 19,108
+  unique) into the cache as .dxbc only (no .translation, so startPreload ignores them; a
+  first use translates in ~1 ms and loads the bytecode). Opt-in. Vertex shaders cannot be
+  prepared (the game's D3D patches their vfetch at bind time). LOLLIPOP_PREPARE_LIMIT=N.
+  F1 > Graphics > Shader preparation runs the same job (gpu/shader_prepare.cpp) in the
+  background at lowest priority on all cores but two, with progress, an estimate and Cancel;
+  cached shaders are skipped, so starting again resumes. Testing the menu: control-file
+  shots skip frames while it is open, so capture the window and post F1/mouse messages to it.
+  Here: 13 min on 12 threads, 419 MB. Cold Stage 5 at 4K, 40 s of play: pixel shader waits
+  1,837 -> 136 ms, vertex 921 -> 767 ms (now most of what is left); frames over 20 ms 22 -> 13.
+  Vertex shaders (LOLLIPOP_DUMP_DISC_VS=<file> with --prepare-shaders dumps the disc's 1,468):
+  none of 195 runtime ones is byte-equal to a disc one; 171 differ in 2-15 words, all in fetch
+  slots, and the edits touch the fetch constant, format, swizzle, stride/offset and even the
+  destination register, so making the fetch fields dynamic would not give one HLSL per shader.
 - The disk cache is preloaded at start (startPreload, half the workers below normal
   priority); a draw that asks first takes the job over. LOLLIPOP_PRELOAD_SHADERS=0.
 - Translator emits r0..r63 variables unless aL-relative addressing occurs. Never index

@@ -720,7 +720,11 @@ uint32_t delayExecution(bool alertable, int64_t interval) {
 
 // ---- Bring-up --------------------------------------------------------------------
 
-const std::filesystem::path& userDirectory() { return userDir; }
+const std::filesystem::path& userDirectory() {
+    // Set at kernel start; tools that run before it (--prepare-shaders) need it too.
+    if (userDir.empty()) userDir = userDataDirectory();
+    return userDir;
+}
 uint32_t xexHeaderAddress() { return xexHeader; }
 uint32_t xexEntryPoint() { return entryPoint; }
 uint32_t staticTlsSize() { return tlsSize; }

@@ -249,6 +249,16 @@ struct XenosBackend::Impl {
     ID3D11Buffer* ring = nullptr;
     ID3D11ShaderResourceView* ringView = nullptr;
     uint32_t ringOffset = 0;
+    // The ring is reused in place (NO_OVERWRITE) rather than discarded when it wraps: at 4K a
+    // DISCARD of the 64 MB buffer made the driver find a new one, a 10-15 ms hitch every few
+    // seconds. Each quarter gets an event query once no future draw can read it (two quarters
+    // on: a draw's uploads span at most two), and writing into it again waits for that event.
+    static constexpr uint32_t kRingQuarter = kRingSize / 4;
+    ID3D11Query* ringFences[4]{};
+    bool ringFenceSet[4]{};
+    uint32_t ringQuarter = 0;
+    bool ringStarted = false;
+    bool ringLargeDraw = false;  // the last draw's uploads may span more than two quarters
     uint64_t uploadedBytes = 0;  // per frame (trace 'hosttime')
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> vertexStats;  // trace 'vbstats
     uint8_t* ringMapped = nullptr;
@@ -347,8 +357,31 @@ struct XenosBackend::Impl {
     void beginUploads() {
         if (ringMapped) return;
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        context->Map(ring, 0, ringOffset == 0 ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &mapped);
+        context->Map(ring, 0, ringStarted ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+        ringStarted = true;
         ringMapped = static_cast<uint8_t*>(mapped.pData);
+    }
+    // The write position moves on to the quarter holding byte `last`: fence the quarter two
+    // back and wait until the GPU is done with the one being entered (from the last lap).
+    void enterRingQuarters(uint32_t last) {
+        const uint32_t target = last / kRingQuarter;
+        while (ringQuarter != target) {
+            ringQuarter = (ringQuarter + 1) % 4;
+            const uint32_t retired = (ringQuarter + 2) % 4;
+            if (!ringFences[retired]) {
+                const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+                device->CreateQuery(&desc, &ringFences[retired]);
+            }
+            if (ringFences[retired]) {
+                context->End(ringFences[retired]);
+                ringFenceSet[retired] = true;
+            }
+            if (ringFenceSet[ringQuarter]) {
+                BOOL done = FALSE;
+                while (context->GetData(ringFences[ringQuarter], &done, sizeof(done), 0) == S_FALSE) YieldProcessor();
+                ringFenceSet[ringQuarter] = false;
+            }
+        }
     }
     void endUploads() {
         if (!ringMapped) return;
@@ -360,10 +393,29 @@ struct XenosBackend::Impl {
     // which renames it: data copied before the wrap is not in the buffer the draw
     // then reads (one-frame garbage geometry in one tile).
     void reserveUploads(uint64_t total) {
-        if (total <= kRingSize && ringOffset + total > kRingSize) {
+        if (ringLargeDraw) {  // fence every quarter after a draw that spanned more than two
+            for (uint32_t q = 0; q < 4; ++q) {
+                if (!ringFences[q]) {
+                    const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+                    device->CreateQuery(&desc, &ringFences[q]);
+                }
+                if (ringFences[q]) context->End(ringFences[q]);
+                ringFenceSet[q] = ringFences[q] != nullptr;
+            }
+            ringLargeDraw = false;
+        }
+        if (total > kRingQuarter) {
+            // Rare: more than a quarter in one draw. DISCARD for a fresh buffer the GPU is not reading.
             endUploads();
             ringOffset = 0;
+            ringStarted = false;
+            std::fill(std::begin(ringFenceSet), std::end(ringFenceSet), false);
+            ringQuarter = uint32_t((std::min)(total, uint64_t(kRingSize)) - 1) / kRingQuarter;
+            ringLargeDraw = true;
+            return;
         }
+        if (ringOffset + total > kRingSize) ringOffset = 0;  // keep a draw's uploads contiguous
+        if (total) enterRingQuarters(uint32_t(ringOffset + total - 1));
     }
 
     // Returns the byte offset of the copy, or ~0u if it does not fit.
@@ -375,6 +427,10 @@ struct XenosBackend::Impl {
             logf("[d3d11] upload ring wrapped inside a draw");
             endUploads();
             ringOffset = 0;
+            ringStarted = false;  // DISCARD: the GPU may still read any part of the ring
+            std::fill(std::begin(ringFenceSet), std::end(ringFenceSet), false);
+            ringQuarter = (size - 1) / kRingQuarter;
+            ringLargeDraw = true;
         }
         beginUploads();
         const uint32_t offset = ringOffset;
@@ -566,6 +622,29 @@ struct XenosBackend::Impl {
     ID3D11PixelShader* colorAliasShader = nullptr;
     ID3D11PixelShader* depthCopyShaders[2] = {};  // single-sample, multisampled source
     ID3D11Buffer* copyConstants = nullptr;
+
+    // LOLLIPOP_SHADER_OPT: optimization level 0-3 (default 1), or -1 to skip optimization.
+    static UINT compileFlags() {
+        static const int optimization = [] {
+            char value[8]{};
+            return GetEnvironmentVariableA("LOLLIPOP_SHADER_OPT", value, sizeof(value)) ? atoi(value) : 1;
+        }();
+        return optimization < 0 ? D3DCOMPILE_SKIP_OPTIMIZATION
+             : optimization == 0 ? D3DCOMPILE_OPTIMIZATION_LEVEL0
+             : optimization == 1 ? D3DCOMPILE_OPTIMIZATION_LEVEL1
+             : optimization == 2 ? D3DCOMPILE_OPTIMIZATION_LEVEL2
+                                 : D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    }
+    // Compiled bytecode is cached on disk, keyed by the translated source, profile and
+    // flags, so a translator change never reuses stale code.
+    static std::filesystem::path compiledCachePath(const std::string& hlsl, const char* profile, UINT flags) {
+        uint64_t sourceHash = 1469598103934665603ull;
+        for (const char c : hlsl) sourceHash = (sourceHash ^ uint8_t(c)) * 1099511628211ull;
+        sourceHash = (sourceHash ^ flags) * 1099511628211ull;
+        char cacheName[64];
+        snprintf(cacheName, sizeof(cacheName), "%s_%016llX.dxbc", profile, (unsigned long long)sourceHash);
+        return shaderCacheDirectory() / cacheName;
+    }
 
     static std::filesystem::path shaderCacheDirectory() {
         static const std::filesystem::path directory = [] {
@@ -879,24 +958,8 @@ struct XenosBackend::Impl {
         ID3DBlob* errors = nullptr;
         const bool pixel = type == xenos::ShaderType::Pixel;
         const char* profile = pixel ? "ps_5_0" : "vs_5_0";
-        // LOLLIPOP_SHADER_OPT: optimization level 0-3 (default 1), or -1 to skip optimization.
-        static const int optimization = [] {
-            char value[8]{};
-            return GetEnvironmentVariableA("LOLLIPOP_SHADER_OPT", value, sizeof(value)) ? atoi(value) : 1;
-        }();
-        const UINT flags = optimization < 0 ? D3DCOMPILE_SKIP_OPTIMIZATION
-                         : optimization == 0 ? D3DCOMPILE_OPTIMIZATION_LEVEL0
-                         : optimization == 1 ? D3DCOMPILE_OPTIMIZATION_LEVEL1
-                         : optimization == 2 ? D3DCOMPILE_OPTIMIZATION_LEVEL2
-                                             : D3DCOMPILE_OPTIMIZATION_LEVEL3;
-        // Compiled bytecode is cached on disk, keyed by the translated source, profile and
-        // flags, so a translator change never reuses stale code.
-        uint64_t sourceHash = 1469598103934665603ull;
-        for (const char c : translated.hlsl) sourceHash = (sourceHash ^ uint8_t(c)) * 1099511628211ull;
-        sourceHash = (sourceHash ^ flags) * 1099511628211ull;
-        char cacheName[64];
-        snprintf(cacheName, sizeof(cacheName), "%s_%016llX.dxbc", profile, (unsigned long long)sourceHash);
-        const auto cachePath = shaderCacheDirectory() / cacheName;
+        const UINT flags = compileFlags();
+        const auto cachePath = compiledCachePath(translated.hlsl, profile, flags);
         if (std::FILE* file = _wfopen(cachePath.c_str(), L"rb")) {
             std::fseek(file, 0, SEEK_END);
             const long size = std::ftell(file);
@@ -1661,6 +1724,7 @@ struct XenosBackend::Impl {
             postEffects.skipped("the composite does not read a resolved scene and depth");
             return;
         }
+        gpuPass(kPassPostFx);
         auto* view = postEffects.processScene(scene->texture, scene->view, depth->texture, depth->view, resolveGeneration);
         if (!view) return;
         views[sceneSlot] = view;
@@ -1804,6 +1868,31 @@ struct XenosBackend::Impl {
 
     void draw(const DrawRequest& request, uint64_t vsHash, uint64_t psHash) {
         ScopedTime timed{hostTime[1]};
+        // LOLLIPOP_TRACE=slowdraw: where a draw that takes over 2 ms on the host spends it.
+        static const bool slowDraws = traceEnabled("slowdraw");
+        struct DrawSteps {
+            bool on;
+            uint64_t vs, ps;
+            std::chrono::steady_clock::time_point start = stamp();
+            std::chrono::steady_clock::time_point marks[6]{};
+            ~DrawSteps() {
+                if (!on) return;
+                const auto end = stamp();
+                const double total = std::chrono::duration<double, std::milli>(end - start).count();
+                if (total < 2.0) return;
+                double step[6]{};
+                auto last = start;
+                for (int i = 0; i < 6; ++i) {
+                    if (marks[i] == std::chrono::steady_clock::time_point{}) continue;
+                    step[i] = std::chrono::duration<double, std::milli>(marks[i] - last).count();
+                    last = marks[i];
+                }
+                logf("[slowdraw] %.2f ms vs %016llX ps %016llX: shaders %.2f targets %.2f uploads %.2f setup %.2f "
+                     "textures %.2f rest %.2f", total, (unsigned long long)vs, (unsigned long long)ps, step[0], step[1],
+                     step[2], step[3], step[4], std::chrono::duration<double, std::milli>(end - last).count());
+            }
+        } steps{slowDraws, vsHash, psHash};
+        auto mark = [&](int i) { if (slowDraws) steps.marks[i] = stamp(); };
         const uint32_t edramMode = reg(reg::RB_MODECONTROL) & 7;
         if (edramMode == 6) {
             resolve();
@@ -1841,6 +1930,7 @@ struct XenosBackend::Impl {
         // in the mirror read their indices in the vertex shader, so the index list is
         // neither converted nor uploaded. Strips, fans, quads, inline indices and hot
         // (rewritten every frame) data take the host path below.
+        mark(0);
         const uint32_t indexSource = (request.initiator >> 6) & 3;
         const bool wideIndices = (request.initiator >> 11) & 1;
         const auto& bindings = vs->info.vertexFetchConstants;
@@ -2046,6 +2136,7 @@ struct XenosBackend::Impl {
             if (streams[slot].mirrored) shared.vertexEndian[slot] |= 4;  // read from the mirror
             else total += (uint64_t(streams[slot].length) + 15) & ~15ull;
         }
+        mark(1);
         reserveUploads(total);
         for (size_t slot = 0; slot < streamCount; ++slot) {
             const auto& stream = streams[slot];
@@ -2064,6 +2155,7 @@ struct XenosBackend::Impl {
         }
 
         // Guest screen space -> host clip space.
+        mark(2);
         const uint32_t vte = reg(reg::PA_CL_VTE_CNTL);
         const float width = float(firstTarget->width), height = float(firstTarget->height);
         float scale[3] = {1, 1, 1}, offset[3] = {0, 0, 0};
@@ -2139,9 +2231,11 @@ struct XenosBackend::Impl {
         ID3D11SamplerState* pixelSamplers[16]{};
         ID3D11SamplerState* vertexSamplers[16]{};
         // Vertex and pixel shaders share SharedConstants; pixel bindings win on overlap.
+        mark(3);
         const UINT vertexViewCount = bindTextures(vs->info, shared, vertexViews, vertexSamplers);
         const UINT pixelViewCount = ps ? bindTextures(ps->info, shared, pixelViews, pixelSamplers) : 0;
         // Uploading or mipmapping a texture draws with its own pipeline state.
+        mark(4);
         if (textures.pipelineChanges() != texturePipelineChanges) {
             texturePipelineChanges = textures.pipelineChanges();
             forgetBoundState();
@@ -2452,6 +2546,7 @@ struct XenosBackend::Impl {
                      uint32_t(frames), captureIndex, (unsigned long long)psHash);
             saveTexture(firstTarget->texture, path, 0, 0.125f);
         }
+        gpuPass(psHash);
         context->Draw(UINT(vertexCount), 0);
         // Opt-in pass isolation: capture after matching draws on a traced frame.
         // No render state is changed; game-derived images stay under ignored build/.
@@ -2587,6 +2682,7 @@ struct XenosBackend::Impl {
 
     // ---- Resolve -------------------------------------------------------------------
     void resolve() {
+        gpuPass(0x5E50000000000000ull | uint64_t(reg(reg::RB_COPY_DEST_BASE)) << 16 | (reg(reg::RB_COPY_CONTROL) & 0xFFFF));
         forgetBoundState();  // resolves draw with their own pipeline state
         ScopedTime timed{hostTime[2]};
         ++resolves;
@@ -2976,8 +3072,129 @@ struct XenosBackend::Impl {
     }
 
     // ---- Swap ---------------------------------------------------------------------
+    // LOLLIPOP_TRACE=gpuframe: GPU time between swaps from timestamp queries, read a few frames
+    // later without waiting (tells GPU-bound frames from host stalls).
+    struct GpuFrameTimer {
+        struct Slot { ID3D11Query* disjoint = nullptr; ID3D11Query* begin = nullptr; ID3D11Query* end = nullptr;
+                      uint64_t frame = 0; bool pending = false; };
+        Slot slots[8];
+        uint32_t current = 0;
+        bool open = false;
+    } gpuTimer;
+    // LOLLIPOP_TRACE=gpupasses: every 120th frame, a GPU timestamp before each draw, resolve,
+    // post-effect pass and the present, summed per label (pixel shader hash) and logged.
+    struct GpuPassProfile {
+        ID3D11Query* disjoint = nullptr;
+        std::vector<ID3D11Query*> pool;
+        std::vector<std::pair<uint64_t, ID3D11Query*>> marks;
+        bool active = false;
+    } gpuPasses;
+    static constexpr uint64_t kPassResolve = 1, kPassPostFx = 2, kPassPresent = 3, kPassEnd = 4;
+    void gpuPass(uint64_t label) {
+        auto& p = gpuPasses;
+        if (!p.active) return;
+        if (p.marks.size() == p.pool.size()) {
+            const D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP, 0};
+            ID3D11Query* query = nullptr;
+            if (FAILED(device->CreateQuery(&desc, &query))) return;
+            p.pool.push_back(query);
+        }
+        ID3D11Query* query = p.pool[p.marks.size()];
+        context->End(query);
+        p.marks.push_back({label, query});
+    }
+    void profileGpuPasses() {  // at swap: finish the sampled frame, maybe start the next
+        static const bool on = traceEnabled("gpupasses");
+        if (!on) return;
+        auto& p = gpuPasses;
+        if (p.active) {
+            gpuPass(kPassEnd);
+            context->End(p.disjoint);
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint{};
+            while (context->GetData(p.disjoint, &disjoint, sizeof(disjoint), 0) == S_FALSE) YieldProcessor();
+            std::vector<UINT64> times(p.marks.size());
+            for (size_t i = 0; i < p.marks.size(); ++i)
+                while (context->GetData(p.marks[i].second, &times[i], sizeof(UINT64), 0) == S_FALSE) YieldProcessor();
+            if (!disjoint.Disjoint && disjoint.Frequency && times.size() > 1) {
+                std::unordered_map<uint64_t, std::pair<double, uint32_t>> sums;
+                for (size_t i = 0; i + 1 < times.size(); ++i) {
+                    auto& entry = sums[p.marks[i].first];
+                    entry.first += double(times[i + 1] - times[i]) * 1000.0 / double(disjoint.Frequency);
+                    ++entry.second;
+                }
+                std::vector<std::pair<uint64_t, std::pair<double, uint32_t>>> top(sums.begin(), sums.end());
+                std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.second.first > b.second.first; });
+                const double total = double(times.back() - times.front()) * 1000.0 / double(disjoint.Frequency);
+                logf("[gpupasses] frame %llu: %.2f ms GPU, %zu marks", (unsigned long long)frames, total, times.size());
+                for (size_t i = 0; i < top.size() && i < 24; ++i) {
+                    const uint64_t label = top[i].first;
+                    const char* name = label == kPassResolve ? "resolve" : label == kPassPostFx ? "postfx"
+                                     : label == kPassPresent ? "present" : nullptr;
+                    if ((label >> 48) == 0x5E50)
+                        logf("[gpupasses]   resolve %08X ctl %04X %6.2f ms x%u", uint32_t(label >> 16), uint32_t(label & 0xFFFF),
+                             top[i].second.first, top[i].second.second);
+                    else if (name) logf("[gpupasses]   %-16s %6.2f ms x%u", name, top[i].second.first, top[i].second.second);
+                    else logf("[gpupasses]   %016llX %6.2f ms x%u", (unsigned long long)label, top[i].second.first, top[i].second.second);
+                }
+            }
+            p.marks.clear();
+            p.active = false;
+        }
+        if (frames % 120 == 0) {
+            if (!p.disjoint) {
+                const D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+                device->CreateQuery(&desc, &p.disjoint);
+            }
+            if (!p.disjoint) return;
+            context->Begin(p.disjoint);
+            p.active = true;
+        }
+    }
+
+    void timeGpuFrames() {
+        static const bool on = traceEnabled("gpuframe");
+        if (!on) return;
+        auto& timer = gpuTimer;
+        if (timer.open) {
+            auto& slot = timer.slots[timer.current];
+            context->End(slot.end);
+            context->End(slot.disjoint);
+            slot.pending = true;
+            timer.open = false;
+            timer.current = (timer.current + 1) % 8;
+        }
+        for (auto& slot : timer.slots) {
+            if (!slot.pending) continue;
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint{};
+            UINT64 begin = 0, end = 0;
+            if (context->GetData(slot.disjoint, &disjoint, sizeof(disjoint), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+                context->GetData(slot.begin, &begin, sizeof(begin), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+                context->GetData(slot.end, &end, sizeof(end), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
+                continue;
+            slot.pending = false;
+            if (!disjoint.Disjoint && disjoint.Frequency)
+                logf("[gpuframe] frame %llu: %.2f ms", (unsigned long long)slot.frame,
+                     double(end - begin) * 1000.0 / double(disjoint.Frequency));
+        }
+        auto& slot = timer.slots[timer.current];
+        if (slot.pending) return;  // results not back yet: skip timing this frame
+        if (!slot.disjoint) {
+            D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+            device->CreateQuery(&desc, &slot.disjoint);
+            desc.Query = D3D11_QUERY_TIMESTAMP;
+            device->CreateQuery(&desc, &slot.begin);
+            device->CreateQuery(&desc, &slot.end);
+            if (!slot.disjoint || !slot.begin || !slot.end) return;
+        }
+        context->Begin(slot.disjoint);
+        context->End(slot.begin);
+        slot.frame = frames;
+        timer.open = true;
+    }
+
     void swap(uint32_t frontBuffer) {
         forgetBoundState();  // present and dumps use the context too
+        timeGpuFrames();
         // LOLLIPOP_PROBE_RANGE=<first page hex>,<last page hex>: log the writers of those pages, every frame.
         static const std::pair<uint32_t, uint32_t> probeRange = [] {
             char value[64]{};
@@ -3010,6 +3227,7 @@ struct XenosBackend::Impl {
             if (desc.Width == scaled(UINT(it->second.width)) && desc.Height == scaled(UINT(it->second.height)))
                 scene = sceneOnlyView;
         }
+        gpuPass(kPassPresent);
         const auto presentStart = stamp();
         renderer.present(it != resolved.end() ? it->second.view : nullptr,
                          it != resolved.end() && it->second.swapped, scene);
@@ -3020,6 +3238,7 @@ struct XenosBackend::Impl {
                  (unsigned long long)dropped[3], (unsigned long long)dropped[4], (unsigned long long)dropped[5],
                  (unsigned long long)dropped[6]);
         addTime(hostTime[3], presentStart);
+        profileGpuPasses();
         if (traceEnabled("hosttime")) {
             auto ms = [](std::chrono::steady_clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
             logf("[hosttime] draws %.1f ms (textures %.1f, constants %.1f, Draw %.1f), resolves %.1f, present %.1f, "
@@ -3110,6 +3329,69 @@ void XenosBackend::swap(uint32_t frontBuffer) { impl_->swap(frontBuffer); }
 void XenosBackend::presentAgain() {
     impl_->forgetBoundState();  // presenting binds its own pipeline state
     impl_->renderer.presentAgain();
+}
+
+
+XenosBackend::PrepareResult XenosBackend::preparePixelShaders(
+    const std::vector<std::vector<uint32_t>>& programs, unsigned threads, bool lowPriority,
+    const std::atomic<bool>& cancel, const std::function<void(size_t done, size_t total)>& progress) {
+    PrepareResult result;
+    result.total = programs.size();
+    std::atomic<size_t> next{0}, done{0}, compiled{0}, cached{0}, failed{0};
+    std::mutex progressMutex;
+    auto work = [&] {
+        if (lowPriority) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        for (size_t i; !cancel && (i = next.fetch_add(1)) < programs.size();) {
+            const auto translated = xenos::translate(xenos::decode(xenos::ShaderType::Pixel, programs[i]));
+            const UINT flags = Impl::compileFlags();
+            const auto path = Impl::compiledCachePath(translated.hlsl, "ps_5_0", flags);
+            std::error_code error;
+            if (std::filesystem::exists(path, error)) {
+                ++cached;
+            } else {
+                ID3DBlob* code = nullptr;
+                ID3DBlob* errors = nullptr;
+                bool recovered = false;
+                const auto compileStart = std::chrono::steady_clock::now();
+                const HRESULT compiledResult = compileShader(translated.hlsl.data(), translated.hlsl.size(), "ps_5_0", flags,
+                                                             &code, &errors, recovered);
+                LC_TRACE("compile", "[prepare] %016llX: %zu words, %zu bytes HLSL, %.0f ms%s", (unsigned long long)i,
+                         programs[i].size(), translated.hlsl.size(),
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compileStart).count(),
+                         SUCCEEDED(compiledResult) ? "" : " (failed)");
+                if (SUCCEEDED(compiledResult)) {
+                    // Written whole under a temporary name, so a running game never reads half a file.
+                    auto temporary = path;
+                    temporary += ".tmp" + std::to_string(GetCurrentThreadId());
+                    bool written = false;
+                    if (std::FILE* file = _wfopen(temporary.c_str(), L"wb")) {
+                        written = std::fwrite(code->GetBufferPointer(), 1, code->GetBufferSize(), file) == code->GetBufferSize();
+                        written = std::fclose(file) == 0 && written;
+                    }
+                    if (written) std::filesystem::rename(temporary, path, error);
+                    if (!written || error) std::filesystem::remove(temporary, error);
+                    ++compiled;
+                } else {
+                    ++failed;
+                }
+                if (code) code->Release();
+                if (errors) errors->Release();
+            }
+            const size_t count = ++done;
+            if (progress) {
+                std::lock_guard lock(progressMutex);
+                progress(count, programs.size());
+            }
+        }
+    };
+    std::vector<std::thread> workers;
+    for (unsigned i = 1; i < (std::max)(threads, 1u); ++i) workers.emplace_back(work);
+    work();
+    for (auto& worker : workers) worker.join();
+    result.compiled = compiled;
+    result.cached = cached;
+    result.failed = failed;
+    return result;
 }
 
 }  // namespace lc::gpu

@@ -4,6 +4,8 @@
 #include "kernel/control.h"
 #include "kernel/module_loader.h"
 #include "boot.h"
+#include "prepare_shaders.h"
+#include "gpu/shader_prepare.h"
 #include "gpu/d3d11/renderer.h"
 #include "host/input.h"
 #include "host/settings.h"
@@ -323,6 +325,9 @@ int run(int argc, wchar_t** argv) {
         // The disc and a game module translated from it (built on the first start).
         lc::GameSource game;
         if (!lc::prepareGame(argc, argv, game)) return 1;
+        lc::gpu::shader_prepare::setSource(game.disc, game.folder);  // also F1 > Graphics
+        for (int i = 1; i < argc; ++i)
+            if (std::wstring(argv[i]) == L"--prepare-shaders") return lc::prepareShaders();
         if (!GetEnvironmentVariableW(L"LOLLIPOP_HEADLESS", nullptr, 0)) startWindowThread();
         lc::initializeKernel(game.xex);
         lc::control::active();  // the control file's commands also run during boot

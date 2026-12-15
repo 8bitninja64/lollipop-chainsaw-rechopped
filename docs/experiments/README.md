@@ -29,3 +29,7 @@ packages when they open (UE3 compressed chunks and SeekFreeShaderCache groups,
 LZX through libmspack) and queues it as lowest-priority compiles. Extraction is
 exact, but blind prefetch made cold waits worse or no better (measurements in the
 patch header and the project handoff). It includes a synthetic-package unit test.
+
+Follow-up (2026-12-16): the extractor is now in the runtime (runtime/gpu/disc_shaders.cpp),
+used up front by `LollipopChainsaw.exe --prepare-shaders` (compile everything before play,
+nothing competes with the game) instead of during play. See CLAUDE.md, Shader compilation.
