@@ -68,6 +68,16 @@ uint32_t tiledOffset(uint32_t x, uint32_t y, uint32_t widthInBlocks, uint32_t lo
             (((((y & 8) >> 2) + (x >> 3)) & 3) << 6)) >> logBpp;
 }
 
+// Where a packed base level starts inside its tile, in texels (Xenia's GetPackedMipOffset for
+// mip 0): when the shorter side is at most 16 texels, a wide level sits 16 rows down and a
+// tall or square one 16 columns across. Unpacked levels start at 0, 0.
+void packedBaseOffset(uint32_t width, uint32_t height, uint32_t& x, uint32_t& y) {
+    const uint32_t logWidth = log2Bytes(width), logHeight = log2Bytes(height);
+    x = y = 0;
+    if ((std::min)(logWidth, logHeight) > 4) return;
+    (logWidth > logHeight ? y : x) = 16;
+}
+
 template <typename Swap>
 void swapWords(uint8_t* data, size_t size, Swap swap) {
     for (size_t i = 0; i + 3 < size; i += 4) {
@@ -89,10 +99,11 @@ void swapEndian(uint8_t* data, size_t size, uint32_t endian) {
 }
 
 // Linear host-order blocks of a guest surface (faces at faceStride, rows padded to
-// pitchBlocks; tiled surfaces in 32x32-block tiles). Blocks past guestSize stay zero.
+// pitchBlocks; tiled surfaces in 32x32-block tiles), starting at block (offsetX, offsetY)
+// of the surface (packed mips). Blocks past guestSize stay zero.
 std::vector<uint8_t> untileBlocks(const uint8_t* guest, size_t guestSize, uint32_t faces, size_t faceStride,
                                   uint32_t blocksWide, uint32_t blocksHigh, uint32_t pitchBlocks, uint32_t bpb,
-                                  bool tiled, uint32_t endian) {
+                                  bool tiled, uint32_t endian, uint32_t offsetX = 0, uint32_t offsetY = 0) {
     // Blocks of whole 32-bit words keep their word alignment when untiled, so their
     // endian swap runs once over the linear result instead of over a full guest copy.
     const bool swapAfter = bpb >= 4 && bpb % 4 == 0;
@@ -111,14 +122,14 @@ std::vector<uint8_t> untileBlocks(const uint8_t* guest, size_t guestSize, uint32
         uint8_t* row = &blocks[face * faceBytes + size_t(y) * blocksWide * bpb];
         const size_t faceBase = face * faceStride;
         if (!tiled) {
-            const size_t start = faceBase + size_t(y) * pitchBlocks * bpb;
+            const size_t start = faceBase + (size_t(y + offsetY) * pitchBlocks + offsetX) * bpb;
             const size_t available = start < guestSize ? (guestSize - start) / bpb * bpb : 0;  // whole blocks only
             const size_t bytes = (std::min)(size_t(blocksWide) * bpb, available);
             if (bytes) std::memcpy(row, source + start, bytes);
             continue;
         }
         for (uint32_t x = 0; x < blocksWide; ++x) {
-            const size_t offset = faceBase + size_t(tiledOffset(x, y, pitchBlocks, logBpp)) * bpb;
+            const size_t offset = faceBase + size_t(tiledOffset(x + offsetX, y + offsetY, pitchBlocks, logBpp)) * bpb;
             if (offset + bpb > guestSize) continue;
             switch (bpb) {  // constant-size copies
             case 4: std::memcpy(row + x * 4, source + offset, 4); break;
@@ -389,8 +400,15 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     uint32_t pitchBlocks = (std::max)(fetch.pitchTexels() / info.blockSize, blocksWide);
     if (cube) pitchBlocks = (pitchBlocks + 31) & ~31u;
     const uint32_t paddedWide = (pitchBlocks + 31) & ~31u, paddedHigh = (blocksHigh + 31) & ~31u;
+    // A packed base level starts inside its tile (stage color-grading LUTs: 256x16 at row 16).
+    uint32_t offsetX = 0, offsetY = 0;
+    if (fetch.packedMips()) {
+        packedBaseOffset(width, height, offsetX, offsetY);
+        offsetX /= info.blockSize;
+        offsetY /= info.blockSize;
+    }
     const size_t faceExtent = fetch.tiled() ? size_t(paddedWide) * paddedHigh * info.bytesPerBlock
-                                           : size_t(pitchBlocks) * blocksHigh * info.bytesPerBlock;
+                                           : (size_t(pitchBlocks) * (blocksHigh + offsetY) + offsetX) * info.bytesPerBlock;
     // Cube faces are separate 2D surfaces with tile-padded, 4 KB-aligned strides.
     const size_t faceStride = cube ? (size_t(paddedWide) * paddedHigh * info.bytesPerBlock + 4095) & ~size_t(4095) : 0;
     const size_t guestSize = faceStride * (faces - 1) + faceExtent;
@@ -398,7 +416,8 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     if (!address || guestSize > (64u << 20) || guestSize > Memory::kPhysicalSize - address) return nullptr;
 
     // The same bytes may be fetched signed or unsigned, or with another endian mode.
-    const uint32_t layout = (fetch.words[0] & 0xFFC003FCu) | (fetch.endian() << 10) | (cube ? 1u << 12 : 0);
+    const uint32_t layout = (fetch.words[0] & 0xFFC003FCu) | (fetch.endian() << 10) | (cube ? 1u << 12 : 0) |
+                            (fetch.packedMips() ? 1u << 13 : 0);
     const auto key = std::make_tuple(address, fetch.format(), width, height, layout);
     auto& recent = recent_[(address >> 12 ^ fetch.format() * 31 ^ width * 7 ^ height * 13 ^ (fetch.words[0] >> 22)) & 255];
     if (!recent.entry || recent.key != key) recent = {key, &entries_[key]};
@@ -482,7 +501,8 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
 
     const size_t faceBytes = size_t(blocksWide) * blocksHigh * info.bytesPerBlock;
     const std::vector<uint8_t> blocks = untileBlocks(guest, guestSize, faces, faceStride, blocksWide, blocksHigh,
-                                                     pitchBlocks, info.bytesPerBlock, fetch.tiled(), fetch.endian());
+                                                     pitchBlocks, info.bytesPerBlock, fetch.tiled(), fetch.endian(),
+                                                     offsetX, offsetY);
     const auto t1 = std::chrono::steady_clock::now();
     // LOLLIPOP_TRACE=texdump: each upload's linear blocks, for offline decoding
     // (build/textures/<address>_<format>_<width>x<height>[_tiled].bin).
