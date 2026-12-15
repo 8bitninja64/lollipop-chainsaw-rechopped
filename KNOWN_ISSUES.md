@@ -6,7 +6,7 @@
 - **Performance:** intermittent frame-time spikes remain. High resolution and high
   frame-rate modes vary by hardware; a locked 4K60 has not been verified.
   A fresh shader cache can cause long black loading periods and multi-second
-  first-use stalls. A warm-cache FPS result does not represent first-run performance.
+  first-use stalls (reduced about 3x in December 2026, not eliminated). A warm-cache FPS result does not represent first-run performance.
 - **Rendering:** exposure, fog, distant black objects and some effects still require
   comparison with original hardware. Experimental renderer changes are not approved
   merely because they compile or pass isolated tests.

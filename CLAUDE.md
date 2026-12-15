@@ -123,6 +123,15 @@ input.t[5]); `LOLLIPOP_TRACE_FRAME`/traceframe logs every draw; dumpframe writes
 textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 `LOLLIPOP_AUDIO_DUMP=x.wav` + tools/wav_levels.py.
 
+## Shader compilation (2026-12-15)
+- First-use compiles: a shader miss triggers a command lookahead (null_gpu.cpp
+  lookaheadShaders) that queues every unknown IM_LOAD still ahead; readyShader steals
+  its own job. Measure cold stalls with benchmark_checkpoint.ps1 on a profile without
+  shadercache/ and sum the `compile` trace's "shader wait" lines.
+- Translator emits r0..r63 variables unless aL-relative addressing occurs. Never index
+  r, v or other arrays with draw constants: FXC then spills the whole array to an
+  indexable temp (check with D3DDisassemble for dcl_indexableTemp).
+
 ## Runtime lessons carried over from Tenchu Z
 (Addresses in these notes are Tenchu Z's unless stated; the mechanisms apply here.)
 - Fixed along the way (see git log): XAPI heap needs MEM_LARGE_PAGES 64 KiB commit

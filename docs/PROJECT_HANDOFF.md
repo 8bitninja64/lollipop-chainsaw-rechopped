@@ -1,4 +1,29 @@
-# Project handoff — 2026-10-31
+# Project handoff — 2026-10-31 (updated 2026-12-15)
+
+## 2026-12-15: cold-cache shader stalls reduced (branch `shader-stall-lookahead`)
+
+Cause found: compiles were queued only by the draw that needed them, so a cold
+cache compiled one vertex/pixel pair at a time while the worker pool idled.
+
+- On a shader miss the command processor now walks the commands still queued
+  (rest of each active buffer, nested IBs) and queues every unknown IM_LOAD; a
+  waiting draw steals its own job; pool = 3/4 of the cores (2-12).
+  `LOLLIPOP_SHADER_LOOKAHEAD=0` / `LOLLIPOP_SHADER_THREADS=N` for comparisons.
+- Translator: statically indexed temporaries are separate variables, param gen
+  no longer indexes r dynamically, swizzle select is a ternary chain. Offline:
+  indexable-temp shaders 42/60 -> 7/60 at O1; FXC time -25%.
+- Cold checkpoint route (`tools/benchmark_checkpoint.ps1`, 1x, empty shader cache,
+  same save): blocking shader waits **98.3 s -> 42.6 s (lookahead) -> 34.4 s (both)**.
+  Screenshots render correctly. Warm 3x runs (2 per build, alternating): no
+  measurable frame-time change either way (104-113 avg fps both).
+- Rejected: `D3DCOMPILE_SKIP_OPTIMIZATION` as a first tier compiles 2x faster but
+  emits 3.4x the instructions with indexable temps in every shader.
+- Remaining 34 s: ~19 s are shaders not yet in the queued commands, ~15 s are
+  queued but unfinished. Next lever: capture shaders when UE3 creates them during
+  level loads (hook the XDK/RHI shader creation; the Ghidra MCP backend was not
+  running this session, and release XDK code does not check the 0x102A11xx magic).
+  First check whether UE3's compressed shader cache creates D3D shaders lazily.
+
 
 ## Authoritative working version
 
