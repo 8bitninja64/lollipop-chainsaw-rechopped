@@ -27,7 +27,8 @@ struct PostConstants {
     int32_t blurStep[2];
     int32_t boxSize;
     float indirectStrength;
-    float unused[2];
+    uint32_t hdrScene;  // 1: the scene is linear HDR (FP16), not gamma 2.2 RGBA8
+    float unused;
 };
 static_assert(sizeof(PostConstants) == 96, "PostFx layout");
 
@@ -56,6 +57,7 @@ cbuffer PostFx : register(b0) {
     int2 blurStep;         // (1, 0) or (0, 1)
     int boxSize;           // stable bloom: source texels per target texel and axis
     float indirectStrength;  // experimental bounce light; 0 = off
+    uint hdrScene;         // 1: linear HDR scene (FP16, before the composite's tone map)
 };
 SamplerState pointClamp : register(s0);
 static const float PI = 3.14159265, HALF_PI = 1.57079633;
@@ -72,7 +74,7 @@ float DecodeDepth(float stored) {
 }
 float ViewZ(float stored) {
     float zNdc = (DecodeDepth(stored) - depthOffset) / depthScale;
-    return zNdc >= 1.0 ? 1e9 : projB / (zNdc - projA);  // the far plane and the cleared sky
+    return zNdc >= min(projA, 1.0) ? 1e9 : projB / (zNdc - projA);  // the far plane and the cleared sky
 }
 float3 ViewPosition(float2 uv, float z) { return float3((uv * ndcToViewMul + ndcToViewAdd) * z, z); }
 
@@ -101,7 +103,7 @@ float prepass(float4 position : SV_Position) : SV_Target {
 Texture2D<float> viewDepth : register(t0);
 Texture2D sceneColor : register(t1);  // indirect light
 SamplerState linearClamp : register(s1);
-float3 Linear(float3 color) { return pow(saturate(color), 2.2); }
+float3 Linear(float3 color) { return hdrScene ? max(color, 0.0) : pow(saturate(color), 2.2); }
 float FastAcos(float x) {
     float a = min(abs(x), 1.0);  // rounding can leave dot products of unit vectors just above 1
     float r = (-0.156583 * a + HALF_PI) * sqrt(1.0 - a);
@@ -223,7 +225,13 @@ Texture2D scene : register(t0);
 Texture2D<float> depthFull : register(t1);
 Texture2D<float2> occlusion : register(t2);
 Texture2D<float4> indirectLight : register(t3);
-float3 SceneAt(int2 p, int2 last) { return scene.Load(int3(clamp(p, 0, last), 0)).rgb; }
+// HDR scenes are sharpened in a compressed range (x / (1 + x)), where CAS's 0-1 contrast
+// measure holds; Expand undoes it.
+float3 SceneAt(int2 p, int2 last) {
+    float3 c = scene.Load(int3(clamp(p, 0, last), 0)).rgb;
+    return hdrScene ? max(c, 0.0) / (1.0 + max(c, 0.0)) : c;
+}
+float3 Expand(float3 c) { return hdrScene ? c / max(1.0 - c, 1e-3) : c; }
 // AMD FidelityFX CAS (MIT), without scaling: a 5-tap sharpen whose strength follows the
 // local contrast (soft minimum and maximum of the 3x3 neighborhood), so edges do not ring.
 float3 Cas(int2 p, int2 last) {
@@ -243,7 +251,7 @@ float4 apply(float4 position : SV_Position) : SV_Target {
     scene.GetDimensions(width, height);
     int2 p = int2(position.xy), last = int2(width, height) - 1;
     float4 color = scene.Load(int3(p, 0));  // alpha stays exactly as resolved
-    if (sharpness >= 0.0) color.rgb = Cas(p, last);
+    if (sharpness >= 0.0) color.rgb = Expand(Cas(p, last));
     if (strength > 0.0) {
         float z = ViewZ(depthFull.Load(int3(p, 0)));
         float2 uv = position.xy * texel;
@@ -251,16 +259,18 @@ float4 apply(float4 position : SV_Position) : SV_Target {
         float4 weights = 1.0 / (1e-3 + abs(depths - z) / z);
         float visibility = max(dot(open, weights) / dot(weights, 1.0), 0.03);
         float fade = saturate((maxDistance - z) / (0.25 * maxDistance));                 // fog, far distance
-        float protect = 1.0 - smoothstep(0.7, 1.0, max(color.r, max(color.g, color.b)));  // lamps, fire, sky
-        // The occlusion is linear light, the scene gamma 2.2.
-        float shade = pow(visibility, strength * fade * protect / 2.2);
+        float brightest = max(color.r, max(color.g, color.b));
+        float protect = 1.0 - (hdrScene ? smoothstep(1.0, 3.0, brightest) : smoothstep(0.7, 1.0, brightest));  // lamps, fire, sky
+        // The occlusion is linear light; an RGBA8 scene is gamma 2.2.
+        float shade = pow(visibility, strength * fade * protect / (hdrScene ? 1.0 : 2.2));
         float3 shaded = color.rgb * shade;
         if (indirectStrength > 0.0) {
             // Bounced light, tinted by this surface's own color (the only stand-in for its albedo).
             float3 bounce = float3(dot(indirectLight.GatherRed(pointClamp, uv), weights),
                                    dot(indirectLight.GatherGreen(pointClamp, uv), weights),
                                    dot(indirectLight.GatherBlue(pointClamp, uv), weights)) / dot(weights, 1.0);
-            shaded = pow(max(Linear(shaded) * (1.0 + bounce * (indirectStrength * fade)), 0.0), 1.0 / 2.2);
+            float3 lit = max(Linear(shaded) * (1.0 + bounce * (indirectStrength * fade)), 0.0);
+            shaded = hdrScene ? lit : pow(lit, 1.0 / 2.2);
         }
         color.rgb = debugView ? shade.xxx : shaded;
     }
@@ -298,11 +308,12 @@ bool extractProjection(const float m[4][4], float zScale, float zOffset, Project
     const float b = m[3][2] - a * m[3][3];
     const float px = length3(x) / scale, py = length3(y) / scale;
     // The main camera: 16:9, near/far below 1/10, a positive near plane.
-    if (!(px > 0.0f) || std::fabs(py / px - 16.0f / 9.0f) > 0.02f || a < 0.9999f || a > 1.1f || !(b < 0.0f))
+    // a = f / (f - n) >= 1 for a far plane; UE3's infinite far plane is a = 1 - Z_PRECISION
+    // (0.001), b = -near * a (Stage 5: 0.999, -9.99). Kept exact: rounding a up to 1 put
+    // view depth 45% short at 8000 units. ViewZ treats z_ndc >= min(a, 1) as the sky.
+    if (!(px > 0.0f) || std::fabs(py / px - 16.0f / 9.0f) > 0.02f || a < 0.998f || a > 1.1f || !(b < 0.0f))
         return false;
-    // a = f / (f - n) >= 1; just below 1 is rounding of an infinite far plane: anything
-    // farther than that would decode to a negative depth.
-    out = {px, py, (std::max)(a, 1.0f), b, zScale, zOffset};
+    out = {px, py, a, b, zScale, zOffset};
     return true;
 }
 
@@ -486,8 +497,9 @@ ID3D11ShaderResourceView* PostEffects::processScene(ID3D11Texture2D* scene, ID3D
     }
     D3D11_TEXTURE2D_DESC sceneDesc{}, depthDesc{};
     scene->GetDesc(&sceneDesc);
-    if (sceneDesc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || sceneDesc.SampleDesc.Count != 1) {
-        skipped("the scene is not RGBA8");
+    const bool hdr = sceneDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if ((sceneDesc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && !hdr) || sceneDesc.SampleDesc.Count != 1) {
+        skipped("the scene is neither RGBA8 nor FP16");
         return nullptr;
     }
     // Ambient occlusion needs this frame's camera (or the last frame's) and a depth resolve
@@ -521,6 +533,7 @@ ID3D11ShaderResourceView* PostEffects::processScene(ID3D11Texture2D* scene, ID3D
     PostConstants k{};
     static const bool aoView = traceEnabled("aoview");
     k.debugView = aoView ? 1 : 0;
+    k.hdrScene = hdr ? 1 : 0;
     k.maxDistance = kMaxDistance;
     k.sharpness = sharpen ? float(settings.sharpening - 1) / 99.0f : -1.0f;
     if (withOcclusion) {

@@ -303,9 +303,15 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   tests): script_trace.cpp's CallFunction override widens Camera.GetFOVAngle's float result
   (tan(fov/2) scaled) while an ASH_CameraMode*.CalcCamera ran in the last 250 ms, so
   cutscene cameras keep theirs. Functions are matched by GNames index first (cheap).
-  Note (2026-12-16): the scene composite 7582CB38B8D839B4 that AO/CAS hook is not drawn in
-  Stage 5 gameplay nor in the checkpoint window ("composites: 0 processed"): those effects
-  only reach some scenes; other stages' composites are not identified yet.
+  Stage 5 (2026-12-16) composites with ps B8E03C77A398F0AA (kSceneCompositeHdrShader): DOF
+  lerp, bloom, tone map, grain and LUT over the FP16 linear scene on fetch constant 0, no depth
+  input. substituteHdrCompositeScene feeds it the frame's full float depth resolve (resolve()
+  records sceneDepthAddress), and processScene runs in HDR mode for FP16 scenes (CAS on x/(1+x),
+  AO without the gamma). Its camera is UE3's infinite far plane (a = 0.999, b = -9.99): the vote
+  keeps a exact (a >= 0.998). Other stages' composites are not checked yet; a frame trace
+  shows the full-screen draw into the 1280-pitch target right before the HUD (the candidate
+  log only names RGBA8 composites with a depth input). LOLLIPOP_PROBE_VS=<vs> + traceframe
+  dumps a vertex shader's constants.
 - HDR: ResizeBuffers needs the back buffer unbound (the F1 menu re-presents). The HUD mask
   is a copy of the composite's target taken right after the composite (the HUD follows in
   the same target); the present's blit writes "still matches" into alpha
