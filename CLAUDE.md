@@ -303,15 +303,23 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   tests): script_trace.cpp's CallFunction override widens Camera.GetFOVAngle's float result
   (tan(fov/2) scaled) while an ASH_CameraMode*.CalcCamera ran in the last 250 ms, so
   cutscene cameras keep theirs. Functions are matched by GNames index first (cheap).
-  Stage 5 (2026-12-16) composites with ps B8E03C77A398F0AA (kSceneCompositeHdrShader): DOF
-  lerp, bloom, tone map, grain and LUT over the FP16 linear scene on fetch constant 0, no depth
-  input. substituteHdrCompositeScene feeds it the frame's full float depth resolve (resolve()
-  records sceneDepthAddress), and processScene runs in HDR mode for FP16 scenes (CAS on x/(1+x),
-  AO without the gamma). Its camera is UE3's infinite far plane (a = 0.999, b = -9.99): the vote
-  keeps a exact (a >= 0.998). Other stages' composites are not checked yet; a frame trace
-  shows the full-screen draw into the 1280-pitch target right before the HUD (the candidate
-  log only names RGBA8 composites with a depth input). LOLLIPOP_PROBE_VS=<vs> + traceframe
-  dumps a vertex shader's constants.
+  The stages composite in HDR instead (2026-12-16): vs E17F21F3F7C73B54 (two triangles, not a
+  rect list) with ps B8E03C77A398F0AA (Cathedral, Killabilly, Stadium) or 01E04C3A77762510
+  (Highschool, O'Bannon Farm, Fulci Fun Center, the Parking stage 00 street): DOF lerp, bloom,
+  tone map, grain and volume LUT (fetch 3) over the FP16 linear scene (fetch 0) into the RGBA8
+  1280-pitch target, right before the HUD; no depth input. isHdrComposite matches the vs plus
+  a 3D texture on fetch 3. processAfterHdrComposite copies the target after the draw, runs
+  processScene (gamma path, as for the original composite) with the frame's full-size float
+  depth resolve (resolve() records sceneDepthAddress, >= 98% of 1280x720 only; no depth:
+  sharpening only) and copies the result back before the HUD. Processing the FP16 scene
+  instead put dark AO blotches on Farm's translucent glows. UE3's infinite far plane
+  (a = 0.999, b = -near*a): the camera vote keeps a exact (a >= 0.998). The candidate log
+  (LOLLIPOP_TRACE=postfx) names full-size RGBA8/FP16/10:10:10:2-input quads or rect lists
+  into a full target (guest sizes); left unhooked: B9BFC7F0CF690A8F (draw 9, a 10:10:10:2
+  copy) and 908FE94828CE9879 (mid-frame). LOLLIPOP_PROBE_VS=<vs> + traceframe dumps a vertex
+  shader's constants. Level-select routes from the Cathedral cursor: Killabilly right,
+  Stadium right x2, Highschool right x2 down, Farm right x2 up, Fulci right x2 up left,
+  Parking down; then a, 2.5 s, a, ~40 s load, start, a.
 - HDR: ResizeBuffers needs the back buffer unbound (the F1 menu re-presents). The HUD mask
   is a copy of the composite's target taken right after the composite (the HUD follows in
   the same target); the present's blit writes "still matches" into alpha

@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <string>
 
 namespace lc::gpu {
 
@@ -234,11 +235,15 @@ D3D11_COMPARISON_FUNC comparison(uint32_t function) {
 // into the 1280-pitch target): the last 3D draw of a gameplay frame; the HUD follows it
 // in the same target, then the target is resolved to the front buffer.
 constexpr uint64_t kSceneCompositeShader = 0x7582CB38B8D839B4ull;
-// The HDR scene composite of Stage 5 (and other night stages): DOF lerp, bloom, tone map,
-// grain and the grading LUT in one full-screen pass over the FP16 linear scene on fetch
-// constant 0. It reads no depth: the frame's full-size float depth resolve (taken for fog,
-// soft particles and the DOF gather) stands in.
+// The HDR scene composite of the stages (Cathedral, Killabilly, Stadium): DOF lerp, bloom,
+// tone map, grain and the grading LUT in one full-screen pass over the FP16 linear scene on
+// fetch constant 0, into the RGBA8 target the HUD follows in. It reads no depth: the frame's
+// full-size float depth resolve (taken for fog, soft particles and the DOF gather) stands in.
 constexpr uint64_t kSceneCompositeHdrShader = 0xB8E03C77A398F0AAull;
+// Their vertex shader: every pixel shader drawn with it is a variant with the same inputs
+// (Highschool and O'Bannon Farm: 01E04C3A77762510, another tone map path), and it draws
+// nothing else in the stages traced (2026-12-16).
+constexpr uint64_t kSceneCompositeHdrVs = 0xE17F21F3F7C73B54ull;
 // The bloom chain's first step: 16 taps of the 1280x720 scene (fetch constant 1) into 320x180.
 constexpr uint64_t kBloomShrinkShader = 0x723D9B291D342106ull;
 
@@ -2053,15 +2058,35 @@ struct XenosBackend::Impl {
         }
     }
 
-    // The HDR composite (kSceneCompositeHdrShader): the FP16 scene on fetch constant 0, and
-    // this frame's full-size float depth resolve, which the composite itself does not read.
-    void substituteHdrCompositeScene(const xenos::ShaderInfo& info, ID3D11ShaderResourceView** views, UINT count) {
-        int sceneSlot = -1;
-        for (UINT slot = 0; slot < count; ++slot)
-            if (info.textures[slot].fetchConstant == 0) sceneSlot = int(slot);
-        ResolvedTexture* scene = sceneSlot >= 0 ? resolvedBinding(info, UINT(sceneSlot)) : nullptr;
-        if (!scene || views[sceneSlot] != scene->view) {
-            postEffects.skipped("the HDR composite does not read a resolved scene");
+    // A draw with the HDR composites' vertex shader is one only with their input shape: a
+    // grading LUT volume on fetch constant 3 (whatever else might share the vertex shader).
+    static bool isHdrComposite(uint64_t vsHash, uint64_t psHash, const xenos::ShaderInfo& info) {
+        if (psHash == kSceneCompositeHdrShader) return true;
+        if (vsHash != kSceneCompositeHdrVs) return false;
+        for (const auto& texture : info.textures)
+            if (texture.fetchConstant == 3 && texture.dimension == 3) return true;
+        return false;
+    }
+
+    // The HDR composites tone map inside the composite, so the effects run on its output
+    // instead (an RGBA8 image like the original composite's scene input, where the tuned
+    // gamma-space path applies: highlight protection, CAS range), right after the draw and
+    // before the HUD is drawn into the same target. A copy of the target is processed with
+    // this frame's full-size float depth resolve and copied back. Applying them to the FP16
+    // linear scene instead put occlusion on translucent glows in dark stages (O'Bannon Farm):
+    // what counts as bright there depends on the exposure the composite applies.
+    ID3D11Texture2D* compositeCopy = nullptr;
+    ID3D11ShaderResourceView* compositeCopyView = nullptr;
+    uint64_t hdrCompositeCalls = 0;  // a fresh cache key per call: the copy's view never changes
+    void processAfterHdrComposite(const RenderTarget& target, const D3D11_RECT& scissor) {
+        UINT width = (std::min)(UINT(scissor.right), scaled(UINT(target.width)));
+        UINT height = (std::min)(UINT(scissor.bottom), scaled(UINT(target.height)));
+        if (scissor.left || scissor.top || target.samples != 1 || !width || !height || !target.texture) {
+            postEffects.skipped("the HDR composite does not cover a single-sample target");
+            return;
+        }
+        if (target.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+            postEffects.skipped("the HDR composite's target is not RGBA8");
             return;
         }
         ResolvedTexture* depth = nullptr;
@@ -2069,17 +2094,49 @@ struct XenosBackend::Impl {
             auto it = resolved.find(sceneDepthAddress);
             if (it != resolved.end() && it->second.view && it->second.format == DXGI_FORMAT_R32_FLOAT) depth = &it->second;
         }
-        if (!depth) {
-            postEffects.skipped("no full depth resolve this frame");
-            return;
+        // The processed region takes the depth resolve's size (AO needs them equal), within the
+        // target; rows past the composite's scissor are copied back as they were plus CAS.
+        if (depth) {
+            D3D11_TEXTURE2D_DESC depthDesc{};
+            depth->texture->GetDesc(&depthDesc);
+            const UINT targetWidth = scaled(UINT(target.width)), targetHeight = scaled(UINT(target.height));
+            if (depthDesc.Width <= targetWidth && depthDesc.Height <= targetHeight) {
+                width = depthDesc.Width;
+                height = depthDesc.Height;
+            }
         }
+        D3D11_TEXTURE2D_DESC desc{};
+        if (compositeCopy) compositeCopy->GetDesc(&desc);
+        if (compositeCopy && (desc.Width != width || desc.Height != height)) {
+            release(compositeCopyView);
+            release(compositeCopy);
+        }
+        if (!compositeCopy) {
+            desc = {};
+            desc.Width = width;
+            desc.Height = height;
+            desc.MipLevels = desc.ArraySize = 1;
+            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(device->CreateTexture2D(&desc, nullptr, &compositeCopy)) ||
+                FAILED(device->CreateShaderResourceView(compositeCopy, nullptr, &compositeCopyView))) {
+                release(compositeCopy);
+                return;
+            }
+        }
+        const D3D11_BOX box{0, 0, 0, width, height, 1};
+        context->CopySubresourceRegion(compositeCopy, 0, 0, 0, 0, target.texture, 0, &box);
         gpuPass(kPassPostFx);
-        auto* view = postEffects.processScene(scene->texture, scene->view, depth->texture, depth->view, resolveGeneration);
-        if (!view) return;
-        views[sceneSlot] = view;
-        forgetBoundState();
+        // Without a depth resolve the copy stands in: processScene then sharpens only.
+        auto* view = postEffects.processScene(compositeCopy, compositeCopyView, depth ? depth->texture : compositeCopy,
+                                              depth ? depth->view : compositeCopyView, (1ull << 63) | ++hdrCompositeCalls);
+        forgetBoundState();  // the passes bound their own pipeline (like resolve())
+        if (!view || !postEffects.output()) return;
+        context->CopySubresourceRegion(target.texture, 0, 0, 0, 0, postEffects.output(), 0, &box);
         if (dumpFrame()) {
             CreateDirectoryA("build/resolved", nullptr);
+            saveTexture(compositeCopy, "build/resolved/composite_before.bmp");
             saveTexture(postEffects.output(), "build/resolved/postfx_scene.bmp");
         }
     }
@@ -2097,27 +2154,34 @@ struct XenosBackend::Impl {
         }
     }
 
-    // LOLLIPOP_TRACE=postfx: names other shaders that look like a scene composite (a
-    // rectangle into a single-sample target, reading a resolved R32 depth and a resolved
-    // RGBA8 image of the same size), e.g. cutscene or underwater variants not hooked yet.
+    // LOLLIPOP_TRACE=postfx: names other shaders that look like a scene composite: a
+    // rectangle or quad (the HDR composites are two triangles) into a full-size single-sample target reading a resolved full-size color
+    // image (RGBA8, FP16 or 10:10:10:2), e.g. other stages', cutscene or underwater variants
+    // not hooked yet. Logged once per shader with every resolved input (fetch constant,
+    // size, DXGI format) and the draw's index in its frame: the composite is the last one
+    // before the HUD; earlier ones are distortion or blur passes over the scene.
     std::set<uint64_t> compositeCandidates;
-    void noteCompositeCandidate(uint64_t psHash, const xenos::ShaderInfo& info, UINT count) {
+    void noteCompositeCandidate(uint64_t psHash, const xenos::ShaderInfo& info, UINT count, const RenderTarget& target) {
         if (compositeCandidates.count(psHash)) return;
-        bool depth = false, color = false;
-        UINT width = 0, height = 0;
+        const UINT fullWidth = 1254, fullHeight = 705;  // 98% of 1280x720: sizes here are guest sizes
+        if (target.width < fullWidth) return;
+        bool scene = false;
+        std::string inputs;
         for (UINT slot = 0; slot < count; ++slot)
             if (ResolvedTexture* texture = resolvedBinding(info, slot)) {
-                if (texture->format == DXGI_FORMAT_R32_FLOAT) depth = true;
-                else if (texture->format == DXGI_FORMAT_R8G8B8A8_UNORM) color = true;
-                else continue;
-                if (width && (texture->width != width || texture->height != height)) return;
-                width = texture->width;
-                height = texture->height;
+                const DXGI_FORMAT f = texture->format;
+                if ((f == DXGI_FORMAT_R8G8B8A8_UNORM || f == DXGI_FORMAT_R16G16B16A16_FLOAT ||
+                     f == DXGI_FORMAT_R10G10B10A2_UNORM) && texture->width >= fullWidth && texture->height >= fullHeight)
+                    scene = true;
+                char text[64];
+                snprintf(text, sizeof(text), " fetch %u %ux%u fmt %d", info.textures[slot].fetchConstant, texture->width,
+                         texture->height, int(f));
+                inputs += text;
             }
-        if (!depth || !color) return;
+        if (!scene) return;
         compositeCandidates.insert(psHash);
-        logf("[postfx] pixel shader %016llX looks like a scene composite (%ux%u), not hooked",
-             (unsigned long long)psHash, width, height);
+        logf("[postfx] pixel shader %016llX looks like a scene composite (draw %llu), not hooked:%s",
+             (unsigned long long)psHash, (unsigned long long)draws, inputs.c_str());
     }
 
     // ---- Draw ----------------------------------------------------------------------
@@ -2592,13 +2656,13 @@ struct XenosBackend::Impl {
         }
         if (ps && psHash == kSceneCompositeShader) {
             if (postEffects.enabled()) substituteCompositeScene(ps->info, pixelViews, pixelViewCount);
-        } else if (ps && psHash == kSceneCompositeHdrShader) {
-            if (postEffects.enabled()) substituteHdrCompositeScene(ps->info, pixelViews, pixelViewCount);
+        } else if (ps && isHdrComposite(vsHash, psHash, ps->info)) {
+            // processed after the draw (processAfterHdrComposite)
         } else if (ps && psHash == kBloomShrinkShader) {
             if (renderScale >= 2 && host::settings().stableBloom)
                 substituteBloomSource(ps->info, pixelViews, pixelViewCount);
-        } else if (ps && rectangles && tracePostFx && firstTarget->samples == 1 && pixelViewCount >= 2) {
-            noteCompositeCandidate(psHash, ps->info, pixelViewCount);
+        } else if (ps && (rectangles || count <= 6) && tracePostFx && firstTarget->samples == 1 && pixelViewCount >= 2) {
+            noteCompositeCandidate(psHash, ps->info, pixelViewCount, *firstTarget);
         }
         if (!bound.sharedValid || std::memcmp(&shared, &bound.shared, sizeof(shared)) != 0) {
             bound.shared = shared;
@@ -2957,7 +3021,9 @@ struct XenosBackend::Impl {
                 release(resource);
             }
         }
-        if ((psHash == kSceneCompositeShader || psHash == kSceneCompositeHdrShader) && renderer.hdrOutput()) copySceneOnly(*firstTarget, hostScissor);
+        const bool hdrComposite = ps && isHdrComposite(vsHash, psHash, ps->info);
+        if (hdrComposite && postEffects.enabled()) processAfterHdrComposite(*firstTarget, hostScissor);
+        if ((psHash == kSceneCompositeShader || hdrComposite) && renderer.hdrOutput()) copySceneOnly(*firstTarget, hostScissor);
         addTime(hostTime[5], drawStart);
         if (statistics) {
             context->End(statistics);
@@ -3212,7 +3278,9 @@ struct XenosBackend::Impl {
                     context->PSSetConstantBuffers(0, 1, &copyConstants);
                     context->Draw(3, 0);
                     target->rawDepthValid = false;
-                    if (depthSource && float24 && destX == 0 && destY == 0) {
+                    // Full-size only (98% of 1280x720, guest pixels): not a later partial or half-size depth.
+                    if (depthSource && float24 && destX == 0 && destY == 0 && rect.right - rect.left >= 1254 &&
+                        rect.bottom - rect.top >= 705) {
                         sceneDepthAddress = base;  // the HDR composite's stand-in depth
                         sceneDepthFrame = frames;
                     }
