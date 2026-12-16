@@ -10,6 +10,7 @@
 #include "xenos_backend.h"
 #include "gpu/registers.h"
 #include "gpu/xenos/vertex_templates.h"
+#include "gpu/xenos/dxbc_emitter.h"
 #include "gpu/d3d11/texture_cache.h"
 #include "gpu/d3d11/post_effects.h"
 #include "kernel/kernel.h"
@@ -987,6 +988,18 @@ struct XenosBackend::Impl {
     }
 
     // LOLLIPOP_QUICK_SHADERS=0 turns the unoptimized first-use tier off.
+    // LOLLIPOP_DXBC_EMIT=0: first-use pixel shaders compile with FXC instead of being emitted
+    // as bytecode directly (xenos/dxbc_emitter.h); =only keeps the emitted code for the whole
+    // session (no optimized upgrade), to compare screenshots against =0.
+    static int emitShaders() {
+        static const int value = [] {
+            char setting[8]{};
+            if (!GetEnvironmentVariableA("LOLLIPOP_DXBC_EMIT", setting, sizeof(setting))) return 1;
+            return setting[0] == '0' ? 0 : std::strcmp(setting, "only") == 0 ? 2 : 1;
+        }();
+        return value;
+    }
+
     static bool quickShaders() {
         static const bool value = [] {
             char setting[8]{};
@@ -1082,6 +1095,26 @@ struct XenosBackend::Impl {
             }
         } compileTimer{translateStart, hash}; // Include translation and disk reads, not only FXC/device creation.
         bool recovered = false;
+        // First use of an uncached pixel shader: bytecode emitted straight from the microcode
+        // (well under a millisecond), until FXC's optimized compile replaces it.
+        if (!code && mode == BuildMode::Quick && pixel && emitShaders() && override.empty()) {
+            const auto emitStart = std::chrono::steady_clock::now();
+            const xenos::DxbcShader emitted = xenos::emitDxbc(xenos::decode(type, words), translated);
+            if (!emitted.code.empty()) {
+                const HRESULT result =
+                    device->CreatePixelShader(emitted.code.data(), emitted.code.size() * 4, nullptr, &entry.pixel);
+                if (SUCCEEDED(result)) {
+                    entry.quick = emitShaders() == 1;
+                    LC_TRACE("compile", "[d3d11] pixel shader %016llX emitted in %.2f ms", (unsigned long long)hash,
+                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - emitStart).count());
+                    return;
+                }
+                logf("[d3d11] emitted pixel shader %016llX rejected by device: %08X", (unsigned long long)hash, unsigned(result));
+            } else {
+                LC_TRACE("compile", "[d3d11] pixel shader %016llX not emitted: %s", (unsigned long long)hash,
+                         emitted.error.c_str());
+            }
+        }
         if (!code && mode == BuildMode::Quick && !pixel && !translated.info.memexport &&
             buildFromTemplate(hash, words, translated.info, entry))
             return;
