@@ -7,11 +7,13 @@
 //   control: scriptcount / scriptstop <file>   count calls in between, write them sorted
 //            scriptlog <n>                    log the next n calls in order
 #include "script_trace.h"
+#include "host/settings.h"
 #include "host/trainer.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -113,6 +115,60 @@ float loadFloat(uint32_t address) {
     float value;
     memcpy(&value, &bits, 4);
     return value;
+}
+
+// Field of view ([graphics] field_of_view): Camera.GetFOVAngle's result is widened while a
+// gameplay camera mode (ASH_CameraMode*.CalcCamera) ran recently, so cutscene cameras keep
+// their framing. Scaling tan(fov / 2) widens the view like a wider screen and keeps zooms
+// (aiming, effects) proportional. Functions are matched by name index (+0x2C) first.
+struct FovHook {
+    std::atomic<uint32_t> getFovName{UINT32_MAX}, calcCameraName{UINT32_MAX};
+    std::atomic<uint64_t> lastResolve{0}, lastGameplayCamera{0};
+    std::atomic<uint32_t> cameraGetFov{0};  // the UFunction Camera.GetFOVAngle, once seen
+};
+FovHook g_fov;
+
+void resolveFovNames() {
+    const uint64_t now = traceTime();
+    if (now - g_fov.lastResolve.load(std::memory_order_relaxed) < 1000) return;
+    g_fov.lastResolve = now;
+    const uint32_t names = load32(kNames), count = load32(kNames + 4);
+    for (uint32_t index = 0; index < count && index < 0x200000; ++index) {
+        const uint32_t entry = load32(names + index * 4);
+        if (!entry) continue;
+        const char* text = reinterpret_cast<const char*>(memory->host(entry + 8));
+        if (std::strcmp(text, "GetFOVAngle") == 0) g_fov.getFovName = index;
+        else if (std::strcmp(text, "CalcCamera") == 0) g_fov.calcCameraName = index;
+    }
+}
+
+void fovAfterCall(uint32_t function, uint32_t result) {
+    const int percent = host::settings().fieldOfView;
+    if (percent == 100 || !function) return;
+    if (g_fov.getFovName.load(std::memory_order_relaxed) == UINT32_MAX ||
+        g_fov.calcCameraName.load(std::memory_order_relaxed) == UINT32_MAX)
+        resolveFovNames();
+    const uint32_t name = load32(function + kObjectName);
+    if (name == g_fov.calcCameraName.load(std::memory_order_relaxed)) {
+        const uint32_t outer = load32(function + kObjectOuter);
+        if (outer && objectName(outer).rfind("ASH_CameraMode", 0) == 0) g_fov.lastGameplayCamera = traceTime();
+        return;
+    }
+    if (name != g_fov.getFovName.load(std::memory_order_relaxed) || !result) return;
+    if (function != g_fov.cameraGetFov.load(std::memory_order_relaxed)) {
+        const uint32_t outer = load32(function + kObjectOuter);
+        if (!outer || objectName(outer) != "Camera") return;
+        g_fov.cameraGetFov = function;
+    }
+    if (traceTime() - g_fov.lastGameplayCamera.load(std::memory_order_relaxed) > 250) return;
+    const float fov = loadFloat(result);
+    if (!(fov > 1.0f && fov < 170.0f)) return;
+    constexpr float kHalfRadians = 3.14159265f / 360.0f;
+    const float wider = std::atan(std::tan(fov * kHalfRadians) * (percent / 100.0f)) / kHalfRadians;
+    const float clamped = (std::min)(wider, 170.0f);
+    uint32_t bits;
+    std::memcpy(&bits, &clamped, 4);
+    store32(result, bits);
 }
 
 }  // namespace
@@ -219,6 +275,7 @@ LC_OVERRIDE(8227D538) {
     __imp__sub_8227D538(ctx, base);
     if (watched) --script::watchDepth();
     trainer::afterScript(object, function, result);
+    script::fovAfterCall(function, result);
     if (scalarResult)
         logf("[script-result] ms=%llu object=%08X function=%08X %s caller=%08X result=%08X bits=%08X float=%.9g",
              (unsigned long long)script::traceTime(), object, function, resultName.c_str(), caller, result,

@@ -162,6 +162,20 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   its disk cache. Cold Stage 5 at 4K with prepared shaders: play-window vertex waits
   767 -> 123-318 ms, 1% low 19 -> 31-37 fps, average 59.6-59.8. What is left: frames
   where several new shaders arrive at once (10-15 ms each: file read + driver create).
+- Shaders on first use skip FXC: gpu/xenos/dxbc_emitter.cpp writes SM 5.0 bytecode
+  straight from the microcode (~0.1-0.3 ms; containers hold only ISGN/OSGN/SHEX, with our own
+  checksum), mirroring translator.cpp's HLSL statement by statement, and FXC's optimized
+  compile replaces it later as before. LOLLIPOP_DXBC_EMIT=0 off (FXC skip-opt as before),
+  =only keeps emitted code all session (compare screenshots against =0; creates are slow in
+  that mode, ~46 ms: the driver compiles the bulky emitted code at draw time). Vertex shaders
+  with a prepared template use it first; memexport and vertex templates are not emitted.
+  Cold Stage 5 at 4K, no cache: pixel waits over the run 12.0 s -> 0.15 s, vertex 13.2 s ->
+  0.27 s; play window 1% low 12.8 -> 46.6 fps, max frame 264 -> 41 ms.
+  Test: tools/run_dxbc_diff.ps1 <dir of .translation files> [--vertex|--all] renders every
+  shader on WARP against FXC's compile of the HLSL (pixel: 15 passes: alpha tests, swizzles,
+  param gen, ...; vertex: stream output); 224/225 pixel and 157/157 vertex of the cache pass. F8112DA0A31358BC differs on 83 values: its Samples sit in
+  divergent `if (p)` blocks (undefined derivatives). Opcode/operand encodings: Microsoft's
+  d3d11TokenizedProgramFormat.hpp (resource dimensions 1D 2, 2D 3, 3D 5, cube 6).
 - The disk cache is preloaded at start (startPreload, half the workers below normal
   priority); a draw that asks first takes the job over. LOLLIPOP_PRELOAD_SHADERS=0.
 - Translator emits r0..r63 variables unless aL-relative addressing occurs. Never index
@@ -210,7 +224,9 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   `share_registers`, 103 C++/SEH funclets that read their caller's registers (they keep
   registers in ctx; callers store locals before, reload and restore ctx after:
   xenonrecomp-lollipop-share-registers.patch). Locals start from ctx (PPC_CONFIG_SHARE_
-  REGISTERS keeps the ctx fields). r0/r11/r12 locals (non_argument_as_local) are untried.
+  REGISTERS keeps the ctx fields). r0/r2/r11/r12/f0 as locals (loaded from ctx on entry,
+  stored back before every call) gave no measurable gain over 10 runs (2026-12-16):
+  docs/experiments/xenonrecomp-scratch-locals.patch, not adopted.
   A crash after a generator or config change: bisect with every function shared except a
   range (a sharing function needs no locals to be right). /fp:precise: no gain, keep strict.
 - Guest loads/stores (runtime/guest/ppc_context.template.h) are plain host accesses with
@@ -227,6 +243,13 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   texture cache's mip generation via pipelineChanges). LOLLIPOP_TRACE=cpstats counts packets.
 - Never block the title's threads on host devices: gamepad.cpp publishes snapshots; SDL
   calls (enumeration, rumble) ran under the title's lock and caused 30-250 ms hitches.
+- No stalls in D3D11 writes (2026-12-16): constant blocks go into one 128 MB ring bound by
+  offset (VS/PSSetConstantBuffers1, NO_OVERWRITE, fenced quarters; ~1,500 DISCARD maps a
+  frame ran out of driver renames), and mirror pages go through a 32 MB dynamic staging ring
+  plus CopySubresourceRegion (UpdateSubresource into the in-use mirror blocked 12-15 ms).
+  Uncapped 4K Stage 5: 109 -> 115 fps, frames over 20 ms 300 -> 220 (GPU bound); capped 60:
+  0 frames over 20 ms warm. LOLLIPOP_TRACE=nocbring / nomirrorstage; hosttime's "gpu waits"
+  is time spent on the rings' fences.
 - The upload ring must not wrap inside a draw: wrapping maps with DISCARD (renames the
   buffer), so streams copied before the wrap are gone for that draw. Draws reserve their
   total upload first (reserveUploads). This was the remaining one-tile glitch source.
@@ -276,6 +299,13 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   MSAA override: host sample count of the 2x targets (keys and guest sizes stay 2x). The
   present scales with Catmull-Rom (up) or a box filter (down). Offline tests of the passes
   are easy: post_effects.cpp only needs host::settings, logf and traceEnabled.
+- Field of view ([graphics] field_of_view, percent, F1 > Graphics; LOLLIPOP_FIELD_OF_VIEW for
+  tests): script_trace.cpp's CallFunction override widens Camera.GetFOVAngle's float result
+  (tan(fov/2) scaled) while an ASH_CameraMode*.CalcCamera ran in the last 250 ms, so
+  cutscene cameras keep theirs. Functions are matched by GNames index first (cheap).
+  Note (2026-12-16): the scene composite 7582CB38B8D839B4 that AO/CAS hook is not drawn in
+  Stage 5 gameplay nor in the checkpoint window ("composites: 0 processed"): those effects
+  only reach some scenes; other stages' composites are not identified yet.
 - HDR: ResizeBuffers needs the back buffer unbound (the F1 menu re-presents). The HUD mask
   is a copy of the composite's target taken right after the composite (the HUD follows in
   the same target); the present's blit writes "still matches" into alpha

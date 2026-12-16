@@ -68,6 +68,9 @@ sharpening = 0
 ; At resolution_scale 2 and above, bloom samples the scene averaged to 720p like the
 ; original, instead of sparkling on small highlights.
 stable_bloom = true
+; Field of view of the gameplay camera in percent of the original (75-150; cutscenes
+; keep theirs). Widens the view the way a wider screen would.
+field_of_view = 100
 ; Multisample anti-aliasing of the 3D scene: 2 (the original), 4 or 8 samples. Applied
 ; at the next start; more samples need more video memory (at most 4 from resolution_scale 3).
 msaa = 2
@@ -183,6 +186,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "indirect_light") settings.indirectLight = parseBool(value);
             else if (key == "sharpening") settings.sharpening = std::clamp(std::stoi(value), 0, 100);
             else if (key == "stable_bloom") settings.stableBloom = parseBool(value);
+            else if (key == "field_of_view") settings.fieldOfView = std::clamp(std::stoi(value), 75, 150);
             else if (key == "msaa") {
                 const int samples = std::stoi(value);
                 settings.msaa = samples >= 8 ? 8 : samples >= 4 ? 4 : 2;
@@ -247,6 +251,8 @@ Settings& instance() {
             apply(result, "graphics", "msaa", value);
         if (GetEnvironmentVariableA("LOLLIPOP_AO", value, sizeof(value)))
             apply(result, "graphics", "ambient_occlusion", value);
+        if (GetEnvironmentVariableA("LOLLIPOP_FIELD_OF_VIEW", value, sizeof(value)))
+            apply(result, "graphics", "field_of_view", value);
         return result;
     }();
     return instance;
@@ -339,6 +345,7 @@ void saveSettings() {
         {"graphics", "indirect_light", text(s.indirectLight)},
         {"graphics", "sharpening", std::to_string(s.sharpening)},
         {"graphics", "stable_bloom", text(s.stableBloom)},
+        {"graphics", "field_of_view", std::to_string(s.fieldOfView)},
         {"graphics", "msaa", std::to_string(s.msaa)},
         {"audio", "volume", std::to_string(s.volume)},
         {"audio", "mute", text(s.mute)},

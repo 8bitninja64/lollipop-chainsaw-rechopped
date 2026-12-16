@@ -10,6 +10,7 @@
 #include "xenos_backend.h"
 #include "gpu/registers.h"
 #include "gpu/xenos/vertex_templates.h"
+#include "gpu/xenos/dxbc_emitter.h"
 #include "gpu/d3d11/texture_cache.h"
 #include "gpu/d3d11/post_effects.h"
 #include "kernel/kernel.h"
@@ -258,6 +259,7 @@ struct XenosBackend::Impl {
     // on: a draw's uploads span at most two), and writing into it again waits for that event.
     static constexpr uint32_t kRingQuarter = kRingSize / 4;
     ID3D11Query* ringFences[4]{};
+    std::chrono::steady_clock::duration ringWaitTime{};  // per frame (trace 'hosttime'): waits for the GPU
     bool ringFenceSet[4]{};
     uint32_t ringQuarter = 0;
     bool ringStarted = false;
@@ -305,6 +307,78 @@ struct XenosBackend::Impl {
         pageSeen.assign(Memory::kPhysicalPages, 0);
         pageHotUntil.assign(Memory::kPhysicalPages, 0);
         hotBits.assign(Memory::kPhysicalPages / 64, 0);
+        createMirrorStage();
+    }
+
+    // Mirror uploads go through a dynamic staging ring and a GPU copy: UpdateSubresource
+    // into the mirror while the GPU still read it stalled the CPU for 12-15 ms (a frame in
+    // ~10 uncapped at 4K). Quarters are fenced like the upload ring. LOLLIPOP_TRACE=nomirrorstage.
+    static constexpr uint32_t kStageSize = 32 << 20, kStageQuarter = kStageSize / 4;
+    ID3D11Buffer* mirrorStage = nullptr;
+    uint32_t stageOffset = 0, stageQuarter = 0;
+    ID3D11Query* stageFences[4]{};
+    bool stageFenceSet[4]{};
+    bool stageStarted = false;
+
+    void createMirrorStage() {
+        if (!mirror || traceEnabled("nomirrorstage")) return;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = kStageSize;
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        device->CreateBuffer(&desc, nullptr, &mirrorStage);
+    }
+
+    void enterStageQuarter(uint32_t target) {
+        while (stageQuarter != target) {
+            stageQuarter = (stageQuarter + 1) % 4;
+            const uint32_t retired = (stageQuarter + 2) % 4;
+            if (!stageFences[retired]) {
+                const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+                device->CreateQuery(&desc, &stageFences[retired]);
+            }
+            if (stageFences[retired]) {
+                context->End(stageFences[retired]);
+                stageFenceSet[retired] = true;
+            }
+            if (stageFenceSet[stageQuarter]) {
+                BOOL done = FALSE;
+                const auto waitStart = std::chrono::steady_clock::now();
+                while (context->GetData(stageFences[stageQuarter], &done, sizeof(done), 0) == S_FALSE) YieldProcessor();
+                ringWaitTime += std::chrono::steady_clock::now() - waitStart;
+                stageFenceSet[stageQuarter] = false;
+            }
+        }
+    }
+
+    // Copies guest bytes into the mirror at `offset` (ordered with earlier draws).
+    void uploadMirror(uint32_t offset, const void* data, uint32_t size) {
+        if (!mirrorStage || size > kStageQuarter) {
+            const D3D11_BOX box{offset, 0, 0, offset + size, 1, 1};
+            context->UpdateSubresource(mirror, 0, &box, data, 0, 0);
+            return;
+        }
+        if (stageOffset + size > kStageSize) stageOffset = 0;
+        const uint32_t last = (stageOffset + size - 1) / kStageQuarter;
+        if (stageStarted && (stageOffset / kStageQuarter != stageQuarter || last != stageQuarter)) {
+            enterStageQuarter(last);
+            stageOffset = last * kStageQuarter;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context->Map(mirrorStage, 0, stageStarted ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, 0,
+                                &mapped))) {
+            const D3D11_BOX box{offset, 0, 0, offset + size, 1, 1};
+            context->UpdateSubresource(mirror, 0, &box, data, 0, 0);
+            return;
+        }
+        stageStarted = true;
+        std::memcpy(static_cast<uint8_t*>(mapped.pData) + stageOffset, data, size);
+        context->Unmap(mirrorStage, 0);
+        const D3D11_BOX box{stageOffset, 0, 0, stageOffset + size, 1, 1};
+        context->CopySubresourceRegion(mirror, 0, offset, 0, 0, mirrorStage, 0, &box);
+        stageOffset = (stageOffset + size + 255) & ~255u;
     }
 
     bool rangeHot(uint32_t first, uint32_t last) const {
@@ -333,8 +407,7 @@ struct XenosBackend::Impl {
             if (!run) continue;
             const uint32_t runFirst = page - run;
             memory->watchPages(Memory::kWatchMirror, runFirst, run);  // before copying: later writes fault
-            const D3D11_BOX box{runFirst * 0x1000u, 0, 0, page * 0x1000u, 1, 1};
-            context->UpdateSubresource(mirror, 0, &box, memory->host(Memory::fromPhysical(runFirst * 0x1000u)), 0, 0);
+            uploadMirror(runFirst * 0x1000u, memory->host(Memory::fromPhysical(runFirst * 0x1000u)), run * 0x1000u);
             mirroredBytes += uint64_t(run) * 0x1000;
             for (uint32_t p = runFirst; p < page; ++p) {
                 if (pageSeen[p] && pageUploads[p] < 255) ++pageUploads[p];
@@ -381,7 +454,9 @@ struct XenosBackend::Impl {
             }
             if (ringFenceSet[ringQuarter]) {
                 BOOL done = FALSE;
+                const auto waitStart = stamp();
                 while (context->GetData(ringFences[ringQuarter], &done, sizeof(done), 0) == S_FALSE) YieldProcessor();
+                ringWaitTime += stamp() - waitStart;
                 ringFenceSet[ringQuarter] = false;
             }
         }
@@ -488,10 +563,106 @@ struct XenosBackend::Impl {
     }
     uint32_t bufferWrites[3] = {};  // per frame (trace 'hosttime'): shared, vertex, pixel constants
 
-    // Writes one of the three constant blocks (0 vertex, 1 pixel, 2 shared).
+    // Constant ring (D3D11.1 offsets): ~1,500 constant writes a frame each renamed a small
+    // DISCARD buffer, and with several frames in flight the driver ran out of renames and
+    // stalled (a 20-25 ms frame every few frames uncapped at 4K). The three blocks are
+    // appended to one buffer with NO_OVERWRITE and bound by offset; quarters are fenced like
+    // the upload ring, and entering a quarter re-uploads all three blocks, so no binding can
+    // point into a quarter being overwritten. LOLLIPOP_TRACE=nocbring: the old buffers.
+    static constexpr uint32_t kConstantRingSize = 128 << 20, kConstantQuarter = kConstantRingSize / 4;
+    ID3D11Buffer* constantRing = nullptr;
+    ID3D11DeviceContext1* context1 = nullptr;
+    uint32_t constantOffset = 0, constantQuarter = 0;
+    ID3D11Query* constantFences[4]{};
+    bool constantFenceSet[4]{};
+    bool constantRingStarted = false;
+    UINT constantFirst[3]{}, constantCount[3]{};  // per block, in 16-byte constants
+    const void* constantData[3]{};                 // the last contents of each block
+    UINT constantSize[3]{};
+
+    void createConstantRing() {
+        if (traceEnabled("nocbring")) return;
+        D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+        if (FAILED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) ||
+            !options.ConstantBufferOffsetting || !options.MapNoOverwriteOnDynamicConstantBuffer)
+            return;
+        if (FAILED(context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&context1)))) return;
+        constantRing = createConstantBuffer(kConstantRingSize);
+        if (!constantRing) release(context1);
+    }
+
+    void bindConstantBlock(int slot) {
+        if (!constantData[slot]) return;
+        if (slot == 0) context1->VSSetConstantBuffers1(0, 1, &constantRing, &constantFirst[0], &constantCount[0]);
+        else if (slot == 1) context1->PSSetConstantBuffers1(0, 1, &constantRing, &constantFirst[1], &constantCount[1]);
+        else {
+            context1->VSSetConstantBuffers1(1, 1, &constantRing, &constantFirst[2], &constantCount[2]);
+            context1->PSSetConstantBuffers1(1, 1, &constantRing, &constantFirst[2], &constantCount[2]);
+        }
+    }
+
+    // Appends a block to the ring and binds it. Blocks are 256-byte aligned and sized.
+    void appendConstants(int slot, const void* data, UINT size) {
+        const UINT aligned = (size + 255) & ~255u;
+        if (constantOffset + aligned > kConstantRingSize) constantOffset = 0;
+        const uint32_t quarter = constantOffset / kConstantQuarter;
+        const uint32_t lastQuarter = (constantOffset + aligned - 1) / kConstantQuarter;
+        if (constantRingStarted && (quarter != constantQuarter || lastQuarter != constantQuarter)) {
+            enterConstantQuarter(lastQuarter);
+            constantOffset = lastQuarter * kConstantQuarter;
+            // Re-upload every other block into the new quarter (the one being written follows).
+            for (int other = 0; other < 3; ++other)
+                if (other != slot && constantData[other]) writeConstantBlock(other, constantData[other], constantSize[other]);
+        }
+        writeConstantBlock(slot, data, size);
+    }
+
+    void writeConstantBlock(int slot, const void* data, UINT size) {
+        const UINT aligned = (size + 255) & ~255u;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context->Map(constantRing, 0, constantRingStarted ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD,
+                                0, &mapped)))
+            return;
+        constantRingStarted = true;
+        std::memcpy(static_cast<uint8_t*>(mapped.pData) + constantOffset, data, size);
+        context->Unmap(constantRing, 0);
+        constantFirst[slot] = constantOffset / 16;
+        constantCount[slot] = aligned / 16;
+        constantData[slot] = data;
+        constantSize[slot] = size;
+        constantOffset += aligned;
+        bindConstantBlock(slot);
+    }
+
+    // Fences the quarter two back and waits until the GPU is done with the one entered.
+    void enterConstantQuarter(uint32_t target) {
+        while (constantQuarter != target) {
+            constantQuarter = (constantQuarter + 1) % 4;
+            const uint32_t retired = (constantQuarter + 2) % 4;
+            if (!constantFences[retired]) {
+                const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+                device->CreateQuery(&desc, &constantFences[retired]);
+            }
+            if (constantFences[retired]) {
+                context->End(constantFences[retired]);
+                constantFenceSet[retired] = true;
+            }
+            if (constantFenceSet[constantQuarter]) {
+                BOOL done = FALSE;
+                const auto waitStart = stamp();
+                while (context->GetData(constantFences[constantQuarter], &done, sizeof(done), 0) == S_FALSE) YieldProcessor();
+                ringWaitTime += stamp() - waitStart;
+                constantFenceSet[constantQuarter] = false;
+            }
+        }
+    }
+
+    // Writes one of the three constant blocks (0 vertex, 1 pixel, 2 shared). `data` must stay
+    // valid until the next write of the block (the ring re-uploads it from there).
     void writeConstants(int slot, const void* data, UINT size) {
         bufferWrites[slot == 2 ? 0 : slot == 0 ? 1 : 2]++;
-        writeBuffer(slot == 0 ? vertexConstants : slot == 1 ? pixelConstants : sharedConstants, data, size);
+        if (constantRing) appendConstants(slot, data, size);
+        else writeBuffer(slot == 0 ? vertexConstants : slot == 1 ? pixelConstants : sharedConstants, data, size);
     }
 
     void writeBuffer(ID3D11Buffer* buffer, const void* data, size_t size) {
@@ -987,6 +1158,18 @@ struct XenosBackend::Impl {
     }
 
     // LOLLIPOP_QUICK_SHADERS=0 turns the unoptimized first-use tier off.
+    // LOLLIPOP_DXBC_EMIT=0: first-use shaders compile with FXC instead of being emitted
+    // as bytecode directly (xenos/dxbc_emitter.h); =only keeps the emitted code for the whole
+    // session (no optimized upgrade), to compare screenshots against =0.
+    static int emitShaders() {
+        static const int value = [] {
+            char setting[8]{};
+            if (!GetEnvironmentVariableA("LOLLIPOP_DXBC_EMIT", setting, sizeof(setting))) return 1;
+            return setting[0] == '0' ? 0 : std::strcmp(setting, "only") == 0 ? 2 : 1;
+        }();
+        return value;
+    }
+
     static bool quickShaders() {
         static const bool value = [] {
             char setting[8]{};
@@ -1082,9 +1265,33 @@ struct XenosBackend::Impl {
             }
         } compileTimer{translateStart, hash}; // Include translation and disk reads, not only FXC/device creation.
         bool recovered = false;
+        // A vertex shader with a prepared template runs the template code first.
         if (!code && mode == BuildMode::Quick && !pixel && !translated.info.memexport &&
             buildFromTemplate(hash, words, translated.info, entry))
             return;
+        // First use of an uncached shader: bytecode emitted straight from the microcode
+        // (well under a millisecond), until FXC's optimized compile replaces it.
+        if (!code && mode == BuildMode::Quick && emitShaders() && override.empty() && !translated.info.memexport) {
+            const auto emitStart = std::chrono::steady_clock::now();
+            const xenos::DxbcShader emitted = xenos::emitDxbc(xenos::decode(type, words), translated);
+            const char* kind = pixel ? "pixel" : "vertex";
+            if (!emitted.code.empty()) {
+                const size_t size = emitted.code.size() * 4;
+                const HRESULT result = pixel ? device->CreatePixelShader(emitted.code.data(), size, nullptr, &entry.pixel)
+                                             : device->CreateVertexShader(emitted.code.data(), size, nullptr, &entry.vertex);
+                if (SUCCEEDED(result)) {
+                    entry.quick = emitShaders() == 1;
+                    LC_TRACE("compile", "[d3d11] %s shader %016llX emitted in %.2f ms", kind, (unsigned long long)hash,
+                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - emitStart).count());
+                    return;
+                }
+                logf("[d3d11] emitted %s shader %016llX rejected by device: %08X", kind, (unsigned long long)hash,
+                     unsigned(result));
+            } else {
+                LC_TRACE("compile", "[d3d11] %s shader %016llX not emitted: %s", kind, (unsigned long long)hash,
+                         emitted.error.c_str());
+            }
+        }
         if (!code && mode == BuildMode::Quick) {
             // Not cached: an unoptimized compile now (about half the time), the optimized
             // one later on a worker. Quick code is never written to the disk cache.
@@ -1577,6 +1784,7 @@ struct XenosBackend::Impl {
         view.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
         device->CreateShaderResourceView(ring, &view, &ringView);
         createMirror();
+        createConstantRing();
         vertexConstants = createConstantBuffer(256 * 16);
         pixelConstants = createConstantBuffer(256 * 16);
         sharedConstants = createConstantBuffer((sizeof(SharedConstants) + 15) & ~15u);
@@ -2357,7 +2565,7 @@ struct XenosBackend::Impl {
         if (!bound.sharedValid || std::memcmp(&shared, &bound.shared, sizeof(shared)) != 0) {
             bound.shared = shared;
             bound.sharedValid = true;
-            writeConstants(2, &shared, sizeof(shared));
+            writeConstants(2, &bound.shared, sizeof(shared));
         }
         // User clip planes: PA_CL_CLIP_CNTL enables them unless clipping is disabled.
         // UCP_CULL_ONLY (bit 17, whole primitives culled) is approximated by clipping.
@@ -2386,13 +2594,13 @@ struct XenosBackend::Impl {
         if (alwaysConstants || constantsWritten[0].exchange(false, std::memory_order_relaxed)) {
             if (alwaysConstants || std::memcmp(lastVertexConstants, constantRegisters, 256 * 16) != 0) {
                 std::memcpy(lastVertexConstants, constantRegisters, 256 * 16);
-                writeConstants(0, constantRegisters, 256 * 16);
+                writeConstants(0, lastVertexConstants, 256 * 16);
             }
         }
         if (ps && (alwaysConstants || constantsWritten[1].exchange(false, std::memory_order_relaxed))) {
             if (alwaysConstants || std::memcmp(lastPixelConstants, constantRegisters + 1024, 256 * 16) != 0) {
                 std::memcpy(lastPixelConstants, constantRegisters + 1024, 256 * 16);
-                writeConstants(1, constantRegisters + 1024, 256 * 16);
+                writeConstants(1, lastPixelConstants, 256 * 16);
             }
         }
         addTime(hostTime[4], constantsStart);
@@ -2414,6 +2622,8 @@ struct XenosBackend::Impl {
             context->VSSetConstantBuffers(0, 3, vsBuffers);
             ID3D11Buffer* psBuffers[2] = {pixelConstants, sharedConstants};
             context->PSSetConstantBuffers(0, 2, psBuffers);
+            if (constantRing)
+                for (int slot = 0; slot < 3; ++slot) bindConstantBlock(slot);
         }
         if (!bound.valid || std::memcmp(colorViews, bound.colors, sizeof(colorViews)) != 0 || depthView != bound.depth) {
             context->OMSetRenderTargets(4, colorViews, depthView);
@@ -3353,10 +3563,11 @@ struct XenosBackend::Impl {
         if (traceEnabled("hosttime")) {
             auto ms = [](std::chrono::steady_clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
             logf("[hosttime] draws %.1f ms (textures %.1f, constants %.1f, Draw %.1f), resolves %.1f, present %.1f, "
-                 "uploads %.1f MB, mirrored %.1f MB, buffer writes %u/%u/%u, draws %llu, shader waits %.1f ms", ms(hostTime[1]), ms(hostTime[0]),
+                 "uploads %.1f MB, mirrored %.1f MB, buffer writes %u/%u/%u, draws %llu, shader waits %.1f ms, gpu waits %.1f ms", ms(hostTime[1]), ms(hostTime[0]),
                  ms(hostTime[4]), ms(hostTime[5]), ms(hostTime[2]), ms(hostTime[3]), uploadedBytes / 1048576.0,
-                 mirroredBytes / 1048576.0, bufferWrites[0], bufferWrites[1], bufferWrites[2], (unsigned long long)draws, ms(hostTime[6]));
+                 mirroredBytes / 1048576.0, bufferWrites[0], bufferWrites[1], bufferWrites[2], (unsigned long long)draws, ms(hostTime[6]), ms(ringWaitTime));
             std::fill(std::begin(bufferWrites), std::end(bufferWrites), 0u);
+            ringWaitTime = {};
         }
         if (traceEnabled("vbstats") && !vertexStats.empty()) {
             uint64_t unique = 0;
