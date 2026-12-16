@@ -299,6 +299,13 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   MSAA override: host sample count of the 2x targets (keys and guest sizes stay 2x). The
   present scales with Catmull-Rom (up) or a box filter (down). Offline tests of the passes
   are easy: post_effects.cpp only needs host::settings, logf and traceEnabled.
+- Field of view ([graphics] field_of_view, percent, F1 > Graphics; LOLLIPOP_FIELD_OF_VIEW for
+  tests): script_trace.cpp's CallFunction override widens Camera.GetFOVAngle's float result
+  (tan(fov/2) scaled) while an ASH_CameraMode*.CalcCamera ran in the last 250 ms, so
+  cutscene cameras keep theirs. Functions are matched by GNames index first (cheap).
+  Note (2026-12-16): the scene composite 7582CB38B8D839B4 that AO/CAS hook is not drawn in
+  Stage 5 gameplay nor in the checkpoint window ("composites: 0 processed"): those effects
+  only reach some scenes; other stages' composites are not identified yet.
 - HDR: ResizeBuffers needs the back buffer unbound (the F1 menu re-presents). The HUD mask
   is a copy of the composite's target taken right after the composite (the HUD follows in
   the same target); the present's blit writes "still matches" into alpha
