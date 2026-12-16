@@ -7,6 +7,11 @@
 #include <algorithm>
 #include <map>
 #include <shared_mutex>
+#ifndef _WIN32
+#include <cstring>
+#include <dirent.h>
+#include <sys/stat.h>
+#endif
 
 using namespace lc;
 
@@ -562,6 +567,18 @@ void listDirectory(FileObject& file) {
             file.listing.push_back({entry->name, entry->size, entry->directory, file.disc->fileTime()});
         return;
     }
+#ifndef _WIN32
+    if (DIR* directory = opendir(file.path.c_str())) {
+        while (const dirent* entry = readdir(directory)) {
+            if (!std::strcmp(entry->d_name, ".") || !std::strcmp(entry->d_name, "..")) continue;
+            struct stat info{};
+            if (stat((file.path / entry->d_name).c_str(), &info) != 0) continue;
+            file.listing.push_back({std::string(entry->d_name), uint64_t(info.st_size), S_ISDIR(info.st_mode) != 0,
+                                    lc::compat::fileTime(info.st_mtim)});
+        }
+        closedir(directory);
+    }
+#else
     WIN32_FIND_DATAW data;
     HANDLE find = FindFirstFileW((file.path / L"*").c_str(), &data);
     if (find == INVALID_HANDLE_VALUE) return;
@@ -573,6 +590,7 @@ void listDirectory(FileObject& file) {
                                 (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, data.ftLastWriteTime});
     } while (FindNextFileW(find, &data));
     FindClose(find);
+#endif
 }
 }  // namespace
 

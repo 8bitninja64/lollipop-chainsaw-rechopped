@@ -8,7 +8,7 @@
 # LOLLIPOP_SKIP_RECOMP=1 builds the runtime only (no disc needed), as for a release.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
-disc=${1:-"$root/Lollipop Chainsaw (USA, Europe) (En,Fr,De,Es,It).iso"}
+disc=${1:-"$root/Lollipop Chainsaw (USA, Europe) (En,Fr,De,Es,It,Pt,Ru).iso"}
 bdir=${2:-"$root/build/linux-clang"}
 cd "$root"
 

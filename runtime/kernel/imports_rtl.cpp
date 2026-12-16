@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <cwctype>
 
 using namespace lc;
 
@@ -331,7 +332,11 @@ LC_IMPORT(RtlUnicodeStringToAnsiString) {
 
 LC_IMPORT(RtlUpcaseUnicodeChar) {
     const uint16_t c = uint16_t(ctx.r3.u32);
+#ifdef _WIN32
     ctx.r3.u64 = uint16_t(CharUpperW(reinterpret_cast<LPWSTR>(uintptr_t(c))));
+#else
+    ctx.r3.u64 = uint16_t(std::towupper(wint_t(c)));
+#endif
 }
 
 LC_IMPORT(RtlCompareStringN) {

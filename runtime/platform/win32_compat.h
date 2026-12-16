@@ -100,6 +100,9 @@ inline DWORD GetEnvironmentVariableW(const wchar_t* name, wchar_t* buffer, DWORD
     std::fflush(nullptr);
     _exit(int(code));
 }
+#ifndef YieldProcessor
+inline void YieldProcessor() { _mm_pause(); }
+#endif
 inline void Sleep(DWORD milliseconds) {
     timespec duration{time_t(milliseconds / 1000), long(milliseconds % 1000) * 1000000L};
     while (nanosleep(&duration, &duration) == -1 && errno == EINTR) {
