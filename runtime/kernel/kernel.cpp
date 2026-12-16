@@ -282,13 +282,25 @@ bool traceEnabled(const char* category) {
 }
 
 void logf(const char* format, ...) {
+    // One write per line: stderr is unbuffered, and vfprintf + fputc cost two system calls
+    // (per-frame traces such as frametime showed up in uncapped profiles).
+    char line[1024];
     va_list args;
     va_start(args, format);
-    _lock_file(stderr);
-    vfprintf(stderr, format, args);
-    fputc('\n', stderr);
-    _unlock_file(stderr);
+    int length = vsnprintf(line, sizeof(line) - 1, format, args);
     va_end(args);
+    if (length < 0) return;
+    if (length >= int(sizeof(line)) - 1) {  // long line: the old path
+        va_start(args, format);
+        _lock_file(stderr);
+        vfprintf(stderr, format, args);
+        fputc('\n', stderr);
+        _unlock_file(stderr);
+        va_end(args);
+        return;
+    }
+    line[length++] = '\n';
+    fwrite(line, 1, size_t(length), stderr);
 }
 
 std::string guestBacktrace(const PPCContext& ctx, int depth) {

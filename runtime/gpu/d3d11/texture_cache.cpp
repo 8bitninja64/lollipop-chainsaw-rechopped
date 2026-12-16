@@ -347,7 +347,7 @@ void TextureCache::trimContent() {
 }
 
 void TextureCache::invalidate(uint32_t physicalAddress) {
-    for (auto& recent : recent_) recent = {};
+    ++recentGeneration_;  // forgets every recent_ slot
     // Keys start with the address: its entries are adjacent.
     auto it = entries_.lower_bound(std::make_tuple(physicalAddress, 0u, 0u, 0u, 0u));
     while (it != entries_.end() && std::get<0>(it->first) == physicalAddress) {
@@ -419,8 +419,11 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     const uint32_t layout = (fetch.words[0] & 0xFFC003FCu) | (fetch.endian() << 10) | (cube ? 1u << 12 : 0) |
                             (fetch.packedMips() ? 1u << 13 : 0);
     const auto key = std::make_tuple(address, fetch.format(), width, height, layout);
-    auto& recent = recent_[(address >> 12 ^ fetch.format() * 31 ^ width * 7 ^ height * 13 ^ (fetch.words[0] >> 22)) & 255];
-    if (!recent.entry || recent.key != key) recent = {key, &entries_[key]};
+    const uint32_t slotHash = (address >> 8) * 0x9E3779B1u ^ (fetch.format() | width << 6 | height << 19) * 0x85EBCA77u ^
+                              (fetch.words[0] >> 22) * 0xC2B2AE3Du;
+    auto& recent = recent_[(slotHash ^ slotHash >> 15) & (kRecentSlots - 1)];
+    if (!recent.entry || recent.generation != recentGeneration_ || recent.key != key)
+        recent = {key, &entries_[key], recentGeneration_};
     auto& entry = *recent.entry;
     const uint32_t firstPage = address >> 12, lastPage = uint32_t((address + guestSize - 1) >> 12);
     static const bool watch = !traceEnabled("nowatchtex");

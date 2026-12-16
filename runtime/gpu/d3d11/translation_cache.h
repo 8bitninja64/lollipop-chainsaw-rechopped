@@ -75,7 +75,9 @@ inline bool loadTranslation(const std::filesystem::path& path, std::string_view 
     }
     const auto flags=r.word(); if(flags&~7u) return false;
     info.writesDepth=flags&1; info.usesKill=flags&2; info.memexport=flags&4;
-    info.colorTargetMask=r.word(); if(info.colorTargetMask&~15u) return false;
+    // Bits 8-16: 256 - constantsRead (files from before the field read as all 256).
+    const auto targets=r.word(); if(targets&~0x1FF0Fu || (targets>>8)>256) return false;
+    info.colorTargetMask=targets&15; info.constantsRead=256-(targets>>8);
     parsed.hlsl=r.text(); parsed.error=r.text();
     if(!r.ok || r.at!=bytes.size() || parsed.hlsl.empty() ||
        info.vertexStreams.size()!=info.vertexFetchConstants.size()) return false;
@@ -120,7 +122,7 @@ inline void saveTranslation(const std::filesystem::path& path, std::string_view 
     put(bytes,uint32_t(info.textures.size()));
     for(const auto& t:info.textures) { put(bytes,t.fetchConstant); put(bytes,t.dimension); put(bytes,t.filters); }
     put(bytes,uint32_t(info.writesDepth)|(uint32_t(info.usesKill)<<1)|(uint32_t(info.memexport)<<2));
-    put(bytes,info.colorTargetMask); put(bytes,shader.hlsl); put(bytes,shader.error);
+    put(bytes,info.colorTargetMask|((256-(std::min)(info.constantsRead,256u))<<8)); put(bytes,shader.hlsl); put(bytes,shader.error);
     if(bytes.size()>maxBytes) return;
     const auto digest=checksum(std::string_view(bytes).substr(8));
     for(unsigned i=0;i<8;++i) bytes[i]=char(digest>>(8*i));

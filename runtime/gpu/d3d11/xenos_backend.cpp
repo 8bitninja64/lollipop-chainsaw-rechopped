@@ -572,6 +572,9 @@ struct XenosBackend::Impl {
     // Last contents written to the constant buffers; filled with a NaN pattern at
     // start-up so the first draw always uploads.
     float lastVertexConstants[256 * 4], lastPixelConstants[256 * 4];
+    // How many leading constants of the bound vertex/pixel block match the registers (as of
+    // the last constantsWritten check). Draws upload only the prefix their shader reads.
+    uint32_t constantsValid[2]{};
     std::vector<uint32_t> indexScratch, drawIndices;
     ID3D11Buffer* pixelConstants = nullptr;
     ID3D11Buffer* sharedConstants = nullptr;
@@ -630,7 +633,7 @@ struct XenosBackend::Impl {
     // Appends a block to the ring and binds it. Blocks are 256-byte aligned and sized.
     void appendConstants(int slot, const void* data, UINT size) {
         const UINT aligned = (size + 255) & ~255u;
-        if (constantOffset + aligned > kConstantRingSize) constantOffset = 0;
+        if (constantOffset + (std::max)(aligned, 4096u) > kConstantRingSize) constantOffset = 0;
         const uint32_t quarter = constantOffset / kConstantQuarter;
         const uint32_t lastQuarter = (constantOffset + aligned - 1) / kConstantQuarter;
         if (constantRingStarted && (quarter != constantQuarter || lastQuarter != constantQuarter)) {
@@ -645,6 +648,8 @@ struct XenosBackend::Impl {
 
     void writeConstantBlock(int slot, const void* data, UINT size) {
         const UINT aligned = (size + 255) & ~255u;
+        // Float constant blocks bind all 256 constants even when fewer are written.
+        const UINT bound = slot == 2 ? aligned : 256 * 16;
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(context->Map(constantRing, 0, constantRingStarted ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD,
                                 0, &mapped)))
@@ -653,7 +658,7 @@ struct XenosBackend::Impl {
         std::memcpy(static_cast<uint8_t*>(mapped.pData) + constantOffset, data, size);
         context->Unmap(constantRing, 0);
         constantFirst[slot] = constantOffset / 16;
-        constantCount[slot] = aligned / 16;
+        constantCount[slot] = bound / 16;
         constantData[slot] = data;
         constantSize[slot] = size;
         constantOffset += aligned;
@@ -1901,6 +1906,7 @@ struct XenosBackend::Impl {
         copyConstants = createConstantBuffer(32);
         std::memset(lastVertexConstants, 0xFF, sizeof(lastVertexConstants));
         std::memset(lastPixelConstants, 0xFF, sizeof(lastPixelConstants));
+        constantsValid[0] = constantsValid[1] = 0;
 
         const uint32_t white = 0xFFFFFFFF;
         D3D11_TEXTURE2D_DESC texture{};
@@ -1965,17 +1971,30 @@ struct XenosBackend::Impl {
                 data = reinterpret_cast<const uint8_t*>(request.inlineIndices.data());
                 endian = 2;  // immediate data is in big-endian packet dwords
             }
-            for (uint32_t i = 0; i < count; ++i) {
+            // Width and endianness are per draw: decide them once, not per index.
+            uint32_t* dst = indices.data();
+            auto decode = [&](auto swap) {
                 if (wide) {
-                    uint32_t raw;
-                    std::memcpy(&raw, data + i * 4, 4);
-                    indices[i] = gpuSwap(raw, endian);
-                } else {
-                    uint32_t raw;
-                    std::memcpy(&raw, data + (i & ~1u) * 2, 4);
-                    const uint32_t swapped = gpuSwap(raw, endian);
-                    indices[i] = (i & 1) ? swapped >> 16 : swapped & 0xFFFF;
+                    for (uint32_t i = 0; i < count; ++i) {
+                        uint32_t raw;
+                        std::memcpy(&raw, data + i * 4, 4);
+                        dst[i] = swap(raw);
+                    }
+                } else {  // two 16-bit indices per swapped dword: even index low, odd high
+                    for (uint32_t i = 0; i < count; i += 2) {
+                        uint32_t raw;
+                        std::memcpy(&raw, data + i * 2, 4);
+                        const uint32_t swapped = swap(raw);
+                        dst[i] = swapped & 0xFFFF;
+                        if (i + 1 < count) dst[i + 1] = swapped >> 16;
+                    }
                 }
+            };
+            switch (endian & 3) {
+            case 1: decode([](uint32_t v) { return ((v << 8) & 0xFF00FF00) | ((v >> 8) & 0x00FF00FF); }); break;
+            case 2: decode([](uint32_t v) { return uint32_t(_byteswap_ulong(v)); }); break;
+            case 3: decode([](uint32_t v) { return (v << 16) | (v >> 16); }); break;
+            default: decode([](uint32_t v) { return v; }); break;
             }
         }
         const uint32_t reset = reg(reg::VGT_MULTI_PRIM_IB_RESET_INDX) & (wide ? 0xFFFFFFFFu : 0xFFFFu);
@@ -1990,19 +2009,35 @@ struct XenosBackend::Impl {
         case 4: topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST; out.swap(indices); break;
         case 5:  // triangle fan
             topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-            for (uint32_t i = 1; i + 1 < count; ++i) out.insert(out.end(), {indices[0], indices[i], indices[i + 1]});
+            if (count >= 3) {
+                out.resize(size_t(count - 2) * 3);
+                uint32_t* o = out.data();
+                for (uint32_t i = 1; i + 1 < count; ++i, o += 3) {
+                    o[0] = indices[0];
+                    o[1] = indices[i];
+                    o[2] = indices[i + 1];
+                }
+            }
             break;
         case 6: {  // triangle strip, with primitive reset
             topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+            // At most count - 2 triangles; written through a pointer, trimmed at the end.
+            if (count < 3) break;
+            out.resize(size_t(count - 2) * 3);
+            uint32_t* o = out.data();
+            const uint32_t* in = indices.data();
             uint32_t start = 0;
             for (uint32_t i = 0; i <= count; ++i) {
-                if (i < count && indices[i] != reset) continue;
-                for (uint32_t k = start; k + 2 < i; ++k) {
-                    if ((k - start) & 1) out.insert(out.end(), {indices[k + 1], indices[k], indices[k + 2]});
-                    else out.insert(out.end(), {indices[k], indices[k + 1], indices[k + 2]});
+                if (i < count && in[i] != reset) continue;
+                for (uint32_t k = start; k + 2 < i; ++k, o += 3) {
+                    const bool odd = (k - start) & 1;
+                    o[0] = in[k + odd];
+                    o[1] = in[k + !odd];
+                    o[2] = in[k + 2];
                 }
                 start = i + 1;
             }
+            out.resize(size_t(o - out.data()));
             break;
         }
         case 8:  // rectangle list: expanded by the geometry shader
@@ -2012,8 +2047,15 @@ struct XenosBackend::Impl {
             break;
         case 13:  // quad list
             topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-            for (uint32_t i = 0; i + 3 < count; i += 4)
-                out.insert(out.end(), {indices[i], indices[i + 1], indices[i + 2], indices[i], indices[i + 2], indices[i + 3]});
+            out.resize(size_t(count / 4) * 6);
+            for (uint32_t i = 0, o = 0; i + 3 < count; i += 4, o += 6) {
+                out[o] = indices[i];
+                out[o + 1] = indices[i + 1];
+                out[o + 2] = indices[i + 2];
+                out[o + 3] = indices[i];
+                out[o + 4] = indices[i + 2];
+                out[o + 5] = indices[i + 3];
+            }
             break;
         default:
             return false;
@@ -2815,18 +2857,26 @@ struct XenosBackend::Impl {
         const auto* constantRegisters = reinterpret_cast<const uint32_t*>(registers) + reg::SHADER_CONSTANT_000_X;
         // Titles rewrite constants with the same values between draws: a 4 KB compare
         // with the last upload is much cheaper than mapping the buffer again.
-        if (alwaysConstants || constantsWritten[0].exchange(false, std::memory_order_relaxed)) {
-            if (alwaysConstants || std::memcmp(lastVertexConstants, constantRegisters, 256 * 16) != 0) {
-                std::memcpy(lastVertexConstants, constantRegisters, 256 * 16);
-                writeConstants(0, lastVertexConstants, 256 * 16);
+        // Only the prefix the shader reads (in 16-constant steps) is compared and uploaded; the
+        // binding still spans 256 constants. constantsValid says how much of the bound block is
+        // known to match: a later shader that reads more uploads again.
+        auto updateConstants = [&](int slot, const CompiledShader* shader, float* last, const uint32_t* source) {
+            const uint32_t used = alwaysConstants ? 256u : (std::min)((shader->info.constantsRead + 15) & ~15u, 256u);
+            const bool written = constantsWritten[slot].exchange(false, std::memory_order_relaxed);
+            if (!alwaysConstants && !written && constantsValid[slot] >= used) return;
+            if (used == 0) {  // reads no constants: nothing to upload, nothing known
+                if (written) constantsValid[slot] = 0;
+                return;
             }
-        }
-        if (ps && (alwaysConstants || constantsWritten[1].exchange(false, std::memory_order_relaxed))) {
-            if (alwaysConstants || std::memcmp(lastPixelConstants, constantRegisters + 1024, 256 * 16) != 0) {
-                std::memcpy(lastPixelConstants, constantRegisters + 1024, 256 * 16);
-                writeConstants(1, lastPixelConstants, 256 * 16);
+            const size_t bytes = size_t(used) * 16;
+            if (alwaysConstants || constantsValid[slot] < used || std::memcmp(last, source, bytes) != 0) {
+                std::memcpy(last, source, bytes);
+                writeConstants(slot, last, UINT(bytes));
             }
-        }
+            constantsValid[slot] = used;
+        };
+        updateConstants(0, vs, lastVertexConstants, constantRegisters);
+        if (ps) updateConstants(1, ps, lastPixelConstants, constantRegisters + 1024);
         addTime(hostTime[4], constantsStart);
         // LOLLIPOP_TRACE=judder: the first static-mesh draw's view-projection rows (c0-c3) per
         // frame, to follow where the player lands on screen (pair with trace 'playerpos').
