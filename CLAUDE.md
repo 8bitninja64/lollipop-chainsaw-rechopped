@@ -285,8 +285,14 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 - Texture uploads are shared by content (texture_cache.cpp content_, two hashes + fetch
   fields incl. mip setting): the title re-creates identical textures constantly.
   LOLLIPOP_TRACE=nosharetex / texslow. Note entries_ keys ignore the mip setting.
-- 120 fps at 1x is bound by the engine main thread (translated code, no hot spot);
-  register locals gave +14%, PGO +2-3% (not adopted): docs/PROJECT_HANDOFF.md.
+- 120 fps at 1x (2026-12-17): the command processor thread is the limit, not the main thread
+  (gputime: cp idle ~1 ms of a ~9.7 ms frame; the swap thread waits ~1/3 of the time). Uploading
+  only the constants a shader reads (ShaderInfo::constantsRead), one constant-ring Map per draw,
+  faster buildIndices and a larger texture lookup cache took Killabilly uncapped 101 -> 124 fps.
+  A 120 cap still averages ~109 (the CP limiter's sleep costs headroom); pacing in VdSwap on the
+  game thread instead was worse (97). Runs vary +-10% here: alternate A/B builds. Remaining CP
+  cost: PM4 execute, D3D11 call overhead, texture lookups/watchPages.
+  Register locals gave +14%, PGO +2-3% (not adopted): docs/PROJECT_HANDOFF.md.
 - Resolved textures are allocated padded (resolve widths round up): fetches scale UVs by
   fetch size / host size (g_textureScale), or blur chains drift (lantern bloom offset).
 - Graphics extras ([graphics], F1 > Graphics, gpu/d3d11/post_effects.*): the scene composite
