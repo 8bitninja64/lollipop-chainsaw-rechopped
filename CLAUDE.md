@@ -243,6 +243,13 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   texture cache's mip generation via pipelineChanges). LOLLIPOP_TRACE=cpstats counts packets.
 - Never block the title's threads on host devices: gamepad.cpp publishes snapshots; SDL
   calls (enumeration, rumble) ran under the title's lock and caused 30-250 ms hitches.
+- No stalls in D3D11 writes (2026-12-16): constant blocks go into one 128 MB ring bound by
+  offset (VS/PSSetConstantBuffers1, NO_OVERWRITE, fenced quarters; ~1,500 DISCARD maps a
+  frame ran out of driver renames), and mirror pages go through a 32 MB dynamic staging ring
+  plus CopySubresourceRegion (UpdateSubresource into the in-use mirror blocked 12-15 ms).
+  Uncapped 4K Stage 5: 109 -> 115 fps, frames over 20 ms 300 -> 220 (GPU bound); capped 60:
+  0 frames over 20 ms warm. LOLLIPOP_TRACE=nocbring / nomirrorstage; hosttime's "gpu waits"
+  is time spent on the rings' fences.
 - The upload ring must not wrap inside a draw: wrapping maps with DISCARD (renames the
   buffer), so streams copied before the wrap are gone for that draw. Draws reserve their
   total upload first (reserveUploads). This was the remaining one-tile glitch source.
