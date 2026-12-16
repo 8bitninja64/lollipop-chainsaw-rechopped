@@ -3,6 +3,7 @@
 
 #include "gpu/d3d11/xenos_backend.h"
 #include "gpu/disc_shaders.h"
+#include "gpu/xenos/ucode.h"
 #include "kernel/kernel.h"
 #include "kernel/xdvdfs.h"
 
@@ -94,11 +95,10 @@ void run(std::shared_ptr<DiscImage> disc, std::filesystem::path folder, bool bac
     packages = files.size();
     state = State::Reading;
 
-    // Packages are decompressed whole; a few at a time keeps memory bounded.
-    // LOLLIPOP_DUMP_DISC_VS=<file>: the disc's vertex shaders instead, for analysis.
-    const char* vertexDump = std::getenv("LOLLIPOP_DUMP_DISC_VS");
-    std::vector<std::vector<uint32_t>> programs;
-    std::unordered_set<uint64_t> seen;
+    // Packages are decompressed whole; a few at a time keeps memory bounded. Pixel shaders
+    // compile as they are, vertex shaders as templates (xenos/vertex_templates.h).
+    std::vector<std::vector<uint32_t>> pixelPrograms, vertexPrograms;
+    std::unordered_set<uint64_t> seenPixel, seenVertex;
     std::mutex found;
     std::atomic<size_t> next{0}, unreadable{0};
     auto scan = [&] {
@@ -108,11 +108,14 @@ void run(std::shared_ptr<DiscImage> disc, std::filesystem::path folder, bool bac
             if (!readShaderFile(disc, files[i], data)) {
                 ++unreadable;
             } else {
-                auto extracted = extractShaders(data, vertexDump != nullptr);
+                auto pixel = extractShaders(data, false);
+                auto vertex = extractShaders(data, true);
                 std::lock_guard lock(found);
-                for (auto& words : extracted)
-                    if (seen.insert(hashWords(words)).second) programs.push_back(std::move(words));
-                shaders = programs.size();
+                for (auto& words : pixel)
+                    if (seenPixel.insert(hashWords(words)).second) pixelPrograms.push_back(std::move(words));
+                for (auto& words : vertex)
+                    if (seenVertex.insert(hashWords(words)).second) vertexPrograms.push_back(std::move(words));
+                shaders = pixelPrograms.size() + vertexPrograms.size();
             }
             ++packagesRead;
         }
@@ -121,34 +124,46 @@ void run(std::shared_ptr<DiscImage> disc, std::filesystem::path folder, bool bac
     for (unsigned i = 1; i < (std::min)(threads, 4u); ++i) scanners.emplace_back(scan);
     scan();
     for (auto& thread : scanners) thread.join();
-    logf("[prepare] %zu packages (%zu unreadable), %zu unique %s shaders in %.1f s", files.size(), size_t(unreadable),
-         programs.size(), vertexDump ? "vertex" : "pixel", (nowMs() - startedAt) / 1000.0);
-    if (vertexDump && !cancelRequested) {
+    logf("[prepare] %zu packages (%zu unreadable), %zu pixel and %zu vertex shaders in %.1f s", files.size(),
+         size_t(unreadable), pixelPrograms.size(), vertexPrograms.size(), (nowMs() - startedAt) / 1000.0);
+    // LOLLIPOP_DUMP_DISC_VS=<file>: the disc's vertex shaders, for analysis.
+    if (const char* vertexDump = std::getenv("LOLLIPOP_DUMP_DISC_VS"); vertexDump && !cancelRequested) {
         if (std::FILE* out = std::fopen(vertexDump, "wb")) {
-            for (const auto& words : programs) {
+            for (const auto& words : vertexPrograms) {
                 const uint32_t count = uint32_t(words.size());
                 std::fwrite(&count, 4, 1, out);
                 std::fwrite(words.data(), 4, words.size(), out);
             }
             std::fclose(out);
         }
-        programs.clear();
     }
-    // LOLLIPOP_PREPARE_LIMIT=N: only the first N shaders (measurements).
-    if (const char* limit = std::getenv("LOLLIPOP_PREPARE_LIMIT"); limit && size_t(atoll(limit)) < programs.size())
-        programs.resize(size_t(atoll(limit)));
-    shaders = programs.size();
+    // LOLLIPOP_PREPARE_LIMIT=N: only the first N shaders of each kind (measurements).
+    if (const char* limit = std::getenv("LOLLIPOP_PREPARE_LIMIT")) {
+        const size_t count = size_t(atoll(limit));
+        if (count < pixelPrograms.size()) pixelPrograms.resize(count);
+        if (count < vertexPrograms.size()) vertexPrograms.resize(count);
+    }
+    shaders = pixelPrograms.size() + vertexPrograms.size();
 
-    if (!cancelRequested && !programs.empty()) {
+    if (!cancelRequested && shaders) {
         state = State::Compiling;
-        const auto result = XenosBackend::preparePixelShaders(
-            programs, threads, background, cancelRequested,
-            [](size_t count, size_t) { done = count; });
-        compiled = result.compiled;
-        cached = result.cached;
-        failed = result.failed;
-        logf("[prepare] %zu compiled, %zu cached, %zu failed, %.1f s total%s", result.compiled, result.cached,
-             result.failed, (nowMs() - startedAt) / 1000.0, cancelRequested ? " (cancelled)" : "");
+        // Vertex templates first: there are few, and they cover the stalls that are left
+        // once pixel shaders are prepared.
+        if (!vertexPrograms.empty()) XenosBackend::saveVertexTemplates(vertexPrograms);
+        const size_t vertexCount = vertexPrograms.size();
+        for (const auto type : {xenos::ShaderType::Vertex, xenos::ShaderType::Pixel}) {
+            const auto& programs = type == xenos::ShaderType::Vertex ? vertexPrograms : pixelPrograms;
+            if (cancelRequested || programs.empty()) continue;
+            const size_t base = type == xenos::ShaderType::Vertex ? 0 : vertexCount;
+            const auto result = XenosBackend::prepareShaders(
+                programs, type, threads, background, cancelRequested,
+                [base](size_t count, size_t) { done = base + count; });
+            compiled += result.compiled;
+            cached += result.cached;
+            failed += result.failed;
+        }
+        logf("[prepare] %zu compiled, %zu cached, %zu failed, %.1f s total%s", size_t(compiled), size_t(cached),
+             size_t(failed), (nowMs() - startedAt) / 1000.0, cancelRequested ? " (cancelled)" : "");
     }
     finishedAt = nowMs();
     state = cancelRequested ? State::Cancelled

@@ -233,7 +233,8 @@ if(WIN32)
 endif()
 
 # Shader microcode tools.
-add_library(LollipopXenos STATIC runtime/gpu/xenos/ucode.cpp runtime/gpu/xenos/translator.cpp)
+add_library(LollipopXenos STATIC runtime/gpu/xenos/ucode.cpp runtime/gpu/xenos/translator.cpp
+    runtime/gpu/xenos/vertex_templates.cpp)
 target_include_directories(LollipopXenos PUBLIC "${CMAKE_SOURCE_DIR}/runtime")
 if(NOT WIN32)
     target_include_directories(LollipopXenos PUBLIC "${LOLLIPOP_DXVK}/include/dxvk")

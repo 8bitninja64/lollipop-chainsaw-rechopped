@@ -42,6 +42,17 @@ struct TranslatedShader {
     std::string error;  // nonempty when the program uses unsupported features
 };
 
-TranslatedShader translate(const Program& program);
+struct TranslateOptions {
+    // Vertex shader template (gpu/xenos/vertex_templates.h): every vertex fetch reads its
+    // binding, stride, offset, format and destination swizzle from cbuffer b3 (g_fetch[k] (up to 32),
+    // k = position of the fetch among vertexFetchSlots()), and interpolator i is written from
+    // o[g_outputMap[i]] (16 = zero). One compiled template serves every game-patched copy.
+    bool vertexTemplate = false;
+};
+
+TranslatedShader translate(const Program& program, const TranslateOptions& options = {});
+
+// Slots of the program's vertex fetch instructions, ascending.
+std::vector<uint32_t> vertexFetchSlots(const Program& program);
 
 }  // namespace lc::xenos

@@ -1,6 +1,7 @@
 #include "translator.h"
 #include <windows.h>
 #include <cstdio>
+#include <algorithm>
 #include <map>
 #include <set>
 #include <cctype>
@@ -89,6 +90,52 @@ float3 CubeDirection(float3 coords) {
 }
 )";
 
+// Vertex shader templates (TranslateOptions::vertexTemplate): the fetch layout of each
+// game-patched copy. Branch-free: the CPU describes every component (vertex_templates.cpp
+// componentLayout), so the decoding is the same few instructions for every format.
+// fd.w (control): signed 6, integer (not normalized) 7, index rounding 8, exp adjust 9-14
+// (signed), destination swizzle 16-27. g_fetchLayout[k][c]: component c's dword 0-1, shift
+// 2-6, width 7-12 (0: absent, 0 for x-z, 1 for w), kind 13-14 (0 integer, 1 half, 2 float).
+const char* kTemplatePrelude = R"(cbuffer TemplateConstants : register(b3) {
+    uint4 g_fetch[32]; uint4 g_fetchLayout[32]; uint4 g_outputMap[4];
+};
+float TemplateComponent(uint4 words, uint layout, uint control, float absent) {
+    uint width = (layout >> 7) & 63, kind = (layout >> 13) & 3;
+    uint raw = words[layout & 3] >> ((layout >> 2) & 31);
+    bool isSigned = (control >> 6) & 1, normalized = ((control >> 7) & 1) == 0;
+    float value;
+    if (width == 0) {
+        value = absent;
+    } else if (kind == 2) {
+        value = asfloat(raw);
+    } else if (kind == 1) {
+        value = f16tof32(raw);
+    } else if (width == 32) {
+        value = isSigned ? float(int(raw)) : float(raw);
+        if (normalized) value = isSigned ? value / 2147483647.0 : value / 4294967295.0;
+    } else {
+        value = isSigned ? SignExtend(raw, width) : float(raw & ((1u << width) - 1));
+        if (normalized) {
+            float range = isSigned ? float((1u << (width - 1)) - 1) : float((1u << width) - 1);
+            value = isSigned ? max(value / range, -1.0) : value / range;
+        }
+    }
+    return value;
+}
+float4 TemplateVertexFetch(uint address, uint endian, uint control, uint4 layout) {
+    uint e = endian & 3;
+    uint4 words = uint4(SwapEndian(VertexLoad(address, endian), e), SwapEndian(VertexLoad(address + 4, endian), e),
+                        SwapEndian(VertexLoad(address + 8, endian), e), SwapEndian(VertexLoad(address + 12, endian), e));
+    float4 v = float4(TemplateComponent(words, layout.x, control, 0.0), TemplateComponent(words, layout.y, control, 0.0),
+                      TemplateComponent(words, layout.z, control, 0.0), TemplateComponent(words, layout.w, control, 1.0));
+    int expAdjust = int(control << 17) >> 26;
+    return v * exp2(float(expAdjust));
+}
+float FetchSelect(float4 v, uint select) {
+    return select == 0 ? v.x : select == 1 ? v.y : select == 2 ? v.z : select == 3 ? v.w : (select == 5 ? 1.0 : 0.0);
+}
+)";
+
 const char* kComponents = "xyzw";
 
 struct Emitter {
@@ -101,8 +148,15 @@ struct Emitter {
     std::map<uint32_t, uint32_t> textureBindings;  // fetch constant | filters << 8 -> t/s slot
     std::map<uint32_t, uint32_t> textureDimensions;
     uint32_t lastVertexFetchConstant = 0;
+    TranslateOptions options;
+    std::map<uint32_t, uint32_t> templateFetchIndex;  // slot -> g_fetch index (vertexTemplate)
 
-    explicit Emitter(const Program& p) : program(p), pixel(p.type == ShaderType::Pixel) {}
+    Emitter(const Program& p, const TranslateOptions& o) : program(p), pixel(p.type == ShaderType::Pixel), options(o) {
+        if (options.vertexTemplate && !pixel) {
+            for (const uint32_t slot : vertexFetchSlots(p))
+                templateFetchIndex.emplace(slot, uint32_t(templateFetchIndex.size()));
+        }
+    }
 
     void line(const std::string& text) {
         body.append(size_t(indent) * 4, ' ');
@@ -454,7 +508,37 @@ struct Emitter {
         return out;
     }
 
-    void emitVertexFetch(const FetchInstruction& fetch) {
+    // Template mode: the layout fields come from g_fetch (see TranslateOptions); the
+    // registers, source component and kept destination components stay in the code.
+    void emitTemplateVertexFetch(const FetchInstruction& fetch, uint32_t slot) {
+        const auto found = templateFetchIndex.find(slot);
+        const uint32_t index = found == templateFetchIndex.end() ? 0 : found->second;
+        line("{");
+        ++indent;
+        line("uint4 fd = g_fetch[" + std::to_string(index) + "];");
+        line("vfIndex = int(floor(" + tempRegister(fetch.sourceRegister(), fetch.sourceRelative()) + "." +
+             kComponents[fetch.vertexSourceComponent()] + " + ((fd.w >> 8) & 1 ? 0.5 : 0.0)));");
+        line("uint address = g_vertexBase[fd.x >> 2][fd.x & 3] + uint(vfIndex * int(fd.y) + int(fd.z)) * 4;");
+        line("float4 fetched = TemplateVertexFetch(address, g_vertexEndian[fd.x >> 2][fd.x & 3], fd.w, g_fetchLayout[" +
+             std::to_string(index) + "]);");
+        noteTempWrite(fetch.destRegister(), fetch.destRelative(), (fetch.destSwizzle() & 7) < 6);
+        const std::string dest = tempRegister(fetch.destRegister(), fetch.destRelative());
+        std::string out;
+        for (int i = 0; i < 4; ++i) {
+            if (((fetch.destSwizzle() >> (i * 3)) & 7) >= 6) continue;
+            out += dest + "." + kComponents[i] + " = FetchSelect(fetched, (fd.w >> " + std::to_string(16 + i * 3) +
+                   ") & 7); ";
+        }
+        line(out);
+        --indent;
+        line("}");
+    }
+
+    void emitVertexFetch(const FetchInstruction& fetch, uint32_t instructionSlot) {
+        if (options.vertexTemplate) {
+            emitTemplateVertexFetch(fetch, instructionSlot);
+            return;
+        }
         uint32_t constant = fetch.vertexConstant();
         if (fetch.isMiniFetch()) {
             constant = lastVertexFetchConstant;
@@ -665,7 +749,7 @@ struct Emitter {
                     line(std::string("if (") + (fetch.predicateCondition() ? "p" : "!p") + ") {");
                     ++indent;
                 }
-                if (fetch.opcode() == FetchOpcode::VertexFetch) emitVertexFetch(fetch);
+                if (fetch.opcode() == FetchOpcode::VertexFetch) emitVertexFetch(fetch, slot);
                 else if (fetch.opcode() == FetchOpcode::TextureFetch) emitTextureFetch(fetch);
                 else if (fetch.opcode() == FetchOpcode::GetWeights) emitTextureFetch(fetch, true);
                 else if (fetch.opcode() == FetchOpcode::SetTexLod || fetch.opcode() == FetchOpcode::SetGradientsH ||
@@ -951,6 +1035,7 @@ struct Emitter {
                     "    return (i & 1) ? word >> 16 : word & 0xFFFFu;\n}\n";
             for (const auto& [constant, slot] : vertexBindings)
                 hlsl += "// vertex binding " + std::to_string(slot) + ": fetch constant " + std::to_string(constant) + "\n";
+            if (options.vertexTemplate) hlsl += kTemplatePrelude;
         }
         const uint32_t textureBase = pixel ? 0 : 8;
         for (const auto& [key, slot] : textureBindings) {
@@ -980,7 +1065,10 @@ struct Emitter {
                     "                     : (g_draw.z & 1) ? MirrorIndex(vertexId) : guestData.Load(g_draw.x + vertexId * 4);\n";
             hlsl += relativeTemps ? "    r[0].x = float(vertexIndex + g_draw.y);\n" : "    r0.x = float(vertexIndex + g_draw.y);\n";
             hlsl += "    float4 oPos = float4(0, 0, 0, 1), oPoint = 0.0, oDiscard = 0.0;\n";
-            hlsl += "    float4 o[16];\n    [unroll] for (int j = 0; j < 16; ++j) o[j] = 0.0;\n";
+            if (options.vertexTemplate)
+                hlsl += "    float4 o[17];\n    [unroll] for (int j = 0; j < 17; ++j) o[j] = 0.0;\n";
+            else
+                hlsl += "    float4 o[16];\n    [unroll] for (int j = 0; j < 16; ++j) o[j] = 0.0;\n";
             hlsl += "    int vfIndex = 0;\n";
         } else {
             hlsl += "struct PixelOutput {\n    float4 color[4] : SV_Target0;\n";
@@ -1026,7 +1114,11 @@ struct Emitter {
                     "    [unroll] for (uint u = 0; u < 6; ++u) clip[u] = (g_clip.x >> u) & 1 ? dot(oPos, g_clipPlanes[u]) : 1.0;\n"
                     "    output.clip0 = float4(clip[0], clip[1], clip[2], clip[3]);\n"
                     "    output.clip1 = float2(clip[4], clip[5]);\n";
-            hlsl += "    output.t = o;\n    return output;\n}\n";
+            if (options.vertexTemplate)
+                hlsl += "    [unroll] for (uint m = 0; m < 16; ++m) output.t[m] = o[g_outputMap[m >> 2][m & 3]];\n"
+                        "    return output;\n}\n";
+            else
+                hlsl += "    output.t = o;\n    return output;\n}\n";
         } else {
             hlsl += "    // Fixed-function alpha test: 0 never, 1 <, 2 ==, 3 <=, 4 >, 5 !=, 6 >=, 7 always.\n";
             hlsl += "    uint alphaFunction = uint(g_alphaTest.x);\n";
@@ -1051,8 +1143,23 @@ struct Emitter {
 
 }  // namespace
 
-TranslatedShader translate(const Program& program) {
-    Emitter emitter(program);
+std::vector<uint32_t> vertexFetchSlots(const Program& program) {
+    std::vector<uint32_t> slots;
+    for (const auto& cf : program.controlFlow) {
+        if (!cf.isExec()) continue;
+        for (uint32_t n = 0; n < cf.execCount(); ++n) {
+            const uint32_t slot = cf.execAddress() + n;
+            if (cf.isFetch(n) && slot < program.slotCount() && program.fetch(slot).opcode() == FetchOpcode::VertexFetch)
+                slots.push_back(slot);
+        }
+    }
+    std::sort(slots.begin(), slots.end());
+    slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+    return slots;
+}
+
+TranslatedShader translate(const Program& program, const TranslateOptions& options) {
+    Emitter emitter(program, options);
     emitter.emit();
     return std::move(emitter.result);
 }
