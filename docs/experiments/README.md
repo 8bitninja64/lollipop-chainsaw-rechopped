@@ -33,3 +33,10 @@ patch header and the project handoff). It includes a synthetic-package unit test
 Follow-up (2026-12-16): the extractor is now in the runtime (runtime/gpu/disc_shaders.cpp),
 used up front by `LollipopChainsaw.exe --prepare-shaders` (compile everything before play,
 nothing competes with the game) instead of during play. See CLAUDE.md, Shader compilation.
+
+`xenonrecomp-scratch-locals.patch` (2026-12-16) is a generator option `scratch_as_local`: r0,
+r2, r11, r12 and f0 become function locals that start from ctx and are stored back before every
+call (a marker replaced after the body is generated). Correct (Stage 5 combat, identical shots),
+but 1x uncapped Stage 00 averaged 156.9 fps against 157.7 without it over 5+5 alternating runs
+on a quiet machine: no gain, not adopted. Apply to ../_Tools/XenonRecomp on top of the patches in
+tools/setup_generator.py, then add `scratch_as_local = true` to config/lollipop.toml.

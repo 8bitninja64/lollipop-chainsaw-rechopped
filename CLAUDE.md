@@ -224,7 +224,9 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   `share_registers`, 103 C++/SEH funclets that read their caller's registers (they keep
   registers in ctx; callers store locals before, reload and restore ctx after:
   xenonrecomp-lollipop-share-registers.patch). Locals start from ctx (PPC_CONFIG_SHARE_
-  REGISTERS keeps the ctx fields). r0/r11/r12 locals (non_argument_as_local) are untried.
+  REGISTERS keeps the ctx fields). r0/r2/r11/r12/f0 as locals (loaded from ctx on entry,
+  stored back before every call) gave no measurable gain over 10 runs (2026-12-16):
+  docs/experiments/xenonrecomp-scratch-locals.patch, not adopted.
   A crash after a generator or config change: bisect with every function shared except a
   range (a sharing function needs no locals to be right). /fp:precise: no gain, keep strict.
 - Guest loads/stores (runtime/guest/ppc_context.template.h) are plain host accesses with
