@@ -312,7 +312,11 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   processScene (gamma path, as for the original composite) with the frame's full-size float
   depth resolve (resolve() records sceneDepthAddress, >= 98% of 1280x720 only; no depth:
   sharpening only) and copies the result back before the HUD. Processing the FP16 scene
-  instead put dark AO blotches on Farm's translucent glows. UE3's infinite far plane
+  instead put dark AO blotches on Farm's translucent glows; a faint leafy pattern stays on
+  glows over foliage (sprites write no depth, so they take the occlusion behind them). Masking
+  translucents needs the base pass's end: the frame is light pre-pass (the depth resolve
+  0B058000 comes first, then lighting into an FP16 target, then materials), so the color at
+  the depth resolve is not the opaque scene. UE3's infinite far plane
   (a = 0.999, b = -near*a): the camera vote keeps a exact (a >= 0.998). The candidate log
   (LOLLIPOP_TRACE=postfx) names full-size RGBA8/FP16/10:10:10:2-input quads or rect lists
   into a full target (guest sizes); left unhooked: B9BFC7F0CF690A8F (draw 9, a 10:10:10:2
