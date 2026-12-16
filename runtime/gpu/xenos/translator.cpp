@@ -200,6 +200,7 @@ struct Emitter {
     // Constant operands are numbered in source order; each may be relative.
     std::string constantRegister(const AluInstruction& alu, uint32_t index, int constantOrdinal) {
         const bool relative = constantOrdinal == 0 ? alu.const0RelAbs() : alu.const1RelAbs();
+        result.info.constantsRead = (std::max)(result.info.constantsRead, relative ? 256u : (std::min)(index + 1, 256u));
         if (!relative) return "c[" + std::to_string(index) + "]";
         return std::string("c[clamp(int(") + std::to_string(index) + ") + " + (alu.addressAbsolute() ? "a0" : "aL") +
                ", 0, 255)]";

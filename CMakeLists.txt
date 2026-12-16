@@ -76,6 +76,7 @@ add_library(LollipopRuntime OBJECT
     runtime/kernel/script_trace.cpp
     runtime/kernel/host_profiler.cpp
     runtime/host/settings.cpp
+    runtime/host/aspect.cpp
     runtime/host/input.cpp
     runtime/host/gamepad.cpp
     runtime/host/overlay.cpp
@@ -109,16 +110,20 @@ set(LOLLIPOP_MSPACK_DIR "${CMAKE_SOURCE_DIR}/../_Tools/XenonRecomp/thirdparty/li
 if(NOT EXISTS "${LOLLIPOP_MSPACK_DIR}/lzxd.c")
     message(FATAL_ERROR "libmspack is missing at ${LOLLIPOP_MSPACK_DIR}: run tools/build.ps1 (or python tools/setup_generator.py)")
 endif()
-# The project has no C language (build directories configure clang-cl/clang++ only):
-# the C driver modes of the C++ compiler build these two files.
+# Windows build directories configure clang-cl only: its C mode (/TC) builds these two files as
+# CXX sources. clang++ refuses -x c with the C++ standard flag, so Linux enables C instead.
 set(LOLLIPOP_MSPACK_SOURCES "${LOLLIPOP_MSPACK_DIR}/lzxd.c" "${LOLLIPOP_MSPACK_DIR}/system.c")
-set_source_files_properties(${LOLLIPOP_MSPACK_SOURCES} PROPERTIES LANGUAGE CXX)
+if(MSVC)
+    set_source_files_properties(${LOLLIPOP_MSPACK_SOURCES} PROPERTIES LANGUAGE CXX)
+else()
+    enable_language(C)
+endif()
 add_library(LollipopMspack STATIC ${LOLLIPOP_MSPACK_SOURCES})
 target_include_directories(LollipopMspack PUBLIC "${LOLLIPOP_MSPACK_DIR}")
 if(MSVC)
     target_compile_options(LollipopMspack PRIVATE /TC /w)
 else()
-    target_compile_options(LollipopMspack PRIVATE -x c -w)
+    target_compile_options(LollipopMspack PRIVATE -w)
 endif()
 target_link_libraries(LollipopRuntime PUBLIC LollipopMspack)
 target_include_directories(LollipopRuntime PRIVATE "${LOLLIPOP_MSPACK_DIR}")

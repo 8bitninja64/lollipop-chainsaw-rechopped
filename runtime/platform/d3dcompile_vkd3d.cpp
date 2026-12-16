@@ -68,6 +68,7 @@ extern "C" HRESULT WINAPI D3DCompile(LPCVOID data, SIZE_T size, LPCSTR name, con
     static const char kPrelude[] =
         "#define isnan(x) ((x) != (x))\n"
         "#define isfinite(x) (abs(x) < asfloat(0x7f800000u))\n"
+        "#define isinf(x) (abs(x) == asfloat(0x7f800000u))\n"
         "#line 1\n";
     std::string text(kPrelude);
     text.append(static_cast<const char*>(data), size);

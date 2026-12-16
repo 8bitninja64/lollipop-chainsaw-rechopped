@@ -3,6 +3,7 @@
 #include "kernel/kernel.h"
 #include "kernel/control.h"
 #include "host/settings.h"
+#include "host/aspect.h"
 #include <d3dcompiler.h>
 #ifndef _WIN32
 #include <SDL3/SDL.h>
@@ -603,10 +604,11 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
         }
     }
     if (source) {
-        // Letterbox the 16:9 game image into the window.
+        // Letterbox the game image (16:9, or wider with [display] aspect_ratio) into the window.
+        const float aspect = host::pictureAspect();
         float width = float(width_), height = float(height_);
-        if (width / height > 16.0f / 9.0f) width = height * 16.0f / 9.0f;
-        else height = width * 9.0f / 16.0f;
+        if (width / height > aspect) width = height * aspect;
+        else height = width / aspect;
         const float black[4] = {0, 0, 0, 1};
         context_->ClearRenderTargetView(target, black);
         const D3D11_VIEWPORT viewport{(width_ - width) / 2, (height_ - height) / 2, width, height, 0, 1};
@@ -720,8 +722,21 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
         static auto lastGameFrame = std::chrono::steady_clock::now();
         static bool consecutive = false;
         const auto now = std::chrono::steady_clock::now();
-        if (!repeat && consecutive)
-            logf("[frametime] %.3f ms", std::chrono::duration<double, std::milli>(now - lastGameFrame).count());
+        // Written in batches of 32 lines: a write per frame to the unbuffered stderr cost the
+        // command processor ~10% at 120 fps and above (the numbers measured themselves).
+        static std::string pending;
+        static int pendingLines = 0;
+        if (!repeat && consecutive) {
+            char line[48];
+            snprintf(line, sizeof(line), "%s[frametime] %.3f ms", pending.empty() ? "" : "\n",
+                     std::chrono::duration<double, std::milli>(now - lastGameFrame).count());
+            pending += line;
+            if (++pendingLines >= 32) {
+                logf("%s", pending.c_str());
+                pending.clear();
+                pendingLines = 0;
+            }
+        }
         consecutive = !repeat; // Don't report the entire menu pause as a game-frame hitch.
         lastGameFrame = now;
     }

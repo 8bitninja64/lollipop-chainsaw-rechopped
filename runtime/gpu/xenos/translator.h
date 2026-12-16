@@ -34,6 +34,9 @@ struct ShaderInfo {
     bool usesKill = false;
     bool memexport = false;  // exports to eA/eM0-eM4 (dropped)
     uint32_t colorTargetMask = 0;  // pixel shader exports oC0-oC3
+    // Float constants read: c0 .. c(constantsRead - 1); 256 with relative addressing.
+    // The backend uploads only that prefix of the constant block.
+    uint32_t constantsRead = 0;
 };
 
 struct TranslatedShader {

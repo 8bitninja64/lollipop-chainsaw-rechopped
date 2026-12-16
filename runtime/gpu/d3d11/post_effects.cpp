@@ -1,6 +1,7 @@
 #include "gpu/d3d11/post_effects.h"
 #include "kernel/kernel.h"
 #include "host/settings.h"
+#include "host/aspect.h"
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <chrono>
@@ -27,7 +28,8 @@ struct PostConstants {
     int32_t blurStep[2];
     int32_t boxSize;
     float indirectStrength;
-    float unused[2];
+    float boxWidth;
+    float unused;
 };
 static_assert(sizeof(PostConstants) == 96, "PostFx layout");
 
@@ -56,6 +58,7 @@ cbuffer PostFx : register(b0) {
     int2 blurStep;         // (1, 0) or (0, 1)
     int boxSize;           // stable bloom: source texels per target texel and axis
     float indirectStrength;  // experimental bounce light; 0 = off
+    float boxWidth;        // stable bloom: source texels per target texel horizontally (ultrawide: wider)
 };
 SamplerState pointClamp : register(s0);
 static const float PI = 3.14159265, HALF_PI = 1.57079633;
@@ -267,14 +270,16 @@ float4 apply(float4 position : SV_Position) : SV_Target {
     return color;
 }
 
-// ---- Stable bloom: the average of each boxSize x boxSize block (one guest texel).
+// ---- Stable bloom: the average of each boxWidth x boxSize block (one guest texel; ultrawide
+// pictures are rendered wider, so boxWidth may be fractional: the block's columns are rounded).
 Texture2D boxIn : register(t0);
 float4 downsample(float4 position : SV_Position) : SV_Target {
-    int2 p = int2(position.xy) * boxSize;
+    int2 p = int2(int(floor(floor(position.x) * boxWidth + 0.5)), int(position.y) * boxSize);
+    int columns = max(1, int(floor((floor(position.x) + 1.0) * boxWidth + 0.5)) - p.x);
     float4 sum = 0.0;
     for (int y = 0; y < boxSize; ++y)
-        for (int x = 0; x < boxSize; ++x) sum += boxIn.Load(int3(p + int2(x, y), 0));
-    return sum / float(boxSize * boxSize);
+        for (int x = 0; x < columns; ++x) sum += boxIn.Load(int3(p + int2(x, y), 0));
+    return sum / float(boxSize * columns);
 }
 )";
 
@@ -301,7 +306,7 @@ bool extractProjection(const float m[4][4], float zScale, float zOffset, Project
     // a = f / (f - n) >= 1 for a far plane; UE3's infinite far plane is a = 1 - Z_PRECISION
     // (0.001), b = -near * a (Stage 5: 0.999, -9.99). Kept exact: rounding a up to 1 put
     // view depth 45% short at 8000 units. ViewZ treats z_ndc >= min(a, 1) as the sky.
-    if (!(px > 0.0f) || std::fabs(py / px - 16.0f / 9.0f) > 0.02f || a < 0.998f || a > 1.1f || !(b < 0.0f))
+    if (!(px > 0.0f) || std::fabs(py / px - host::pictureAspect()) > 0.02f || a < 0.998f || a > 1.1f || !(b < 0.0f))
         return false;
     out = {px, py, a, b, zScale, zOffset};
     return true;
@@ -588,6 +593,7 @@ ID3D11ShaderResourceView* PostEffects::bloomSource(ID3D11ShaderResourceView* sce
     bindCommonState();
     PostConstants k{};
     k.boxSize = int32_t(scale);
+    k.boxWidth = float(scale) * host::wideFactor();
     writeConstants(&k, sizeof(k));
     pass(downsample_, bloom_, &sceneView, 1);
     bloomScene_ = sceneView;

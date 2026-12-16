@@ -1,17 +1,41 @@
 #pragma once
 #include <d3d11.h>
 #include <d3dcompiler.h>
-#include <wrl/client.h>
 #include <map>
+#ifdef _WIN32
+#include <wrl/client.h>
+#endif
 
 namespace lc::gpu {
+#ifdef _WIN32
+template <class T> using LcComPtr = Microsoft::WRL::ComPtr<T>;
+#else
+// DXVK-native has no WRL: the little of ComPtr used here.
+template <class T> class LcComPtr {
+    T* pointer = nullptr;
+public:
+    LcComPtr() = default;
+    LcComPtr(const LcComPtr&) = delete;
+    LcComPtr& operator=(const LcComPtr&) = delete;
+    LcComPtr(LcComPtr&& other) noexcept : pointer(other.pointer) { other.pointer = nullptr; }
+    ~LcComPtr() { if (pointer) pointer->Release(); }
+    T* Get() const { return pointer; }
+    T* operator->() const { return pointer; }
+    explicit operator bool() const { return pointer != nullptr; }
+    T** operator&() {
+        if (pointer) pointer->Release();
+        pointer = nullptr;
+        return &pointer;
+    }
+};
+#endif
 // ClearDepthStencilView ignores scissor rectangles and stencil write masks.
 // XDK draw-based clears must preserve both, including other shadow-atlas cells.
 // Like the backend's copy passes, this helper invalidates bound graphics state.
 class DepthStencilClear {
-    Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex;
-    Microsoft::WRL::ComPtr<ID3D11RasterizerState> raster;
-    std::map<unsigned, Microsoft::WRL::ComPtr<ID3D11DepthStencilState>> states;
+    LcComPtr<ID3D11VertexShader> vertex;
+    LcComPtr<ID3D11RasterizerState> raster;
+    std::map<unsigned, LcComPtr<ID3D11DepthStencilState>> states;
 public:
     bool draw(ID3D11Device* device, ID3D11DeviceContext* context,
               ID3D11DepthStencilView* target, UINT width, UINT height,
@@ -22,8 +46,8 @@ public:
                 "float4 main(uint id:SV_VertexID):SV_Position {"
                 "float2 uv=float2((id<<1)&2,id&2);"
                 "return float4(uv*float2(2,-2)+float2(-1,1),0,1);}";
-            Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
-            if (FAILED(D3DCompile(source, sizeof(source), nullptr, nullptr, nullptr,
+            LcComPtr<ID3DBlob> code, errors;
+            if (FAILED(D3DCompile(source, sizeof(source) - 1, nullptr, nullptr, nullptr,
                                  "main", "vs_5_0", 0, 0, &code, &errors))) return false;
             if (FAILED(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(),
                                                   nullptr, &vertex))) return false;

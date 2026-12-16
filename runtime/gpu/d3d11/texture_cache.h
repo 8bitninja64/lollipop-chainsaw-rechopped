@@ -77,7 +77,8 @@ private:
         Key key{};
         Entry* entry = nullptr;
     };
-    Recent recent_[256];
+    static constexpr uint32_t kRecentSlots = 4096;  // power of two
+    Recent recent_[kRecentSlots];
     // Uploads by content: the title re-creates the same texture data at other or the
     // same addresses (streaming and texture pool moves; ~90% of uploads in Stage 00).
     // A match shares the earlier D3D objects instead of untiling, creating and
