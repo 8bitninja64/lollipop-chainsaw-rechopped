@@ -9,6 +9,7 @@
 #include "shader_fingerprint.h"
 #include "xenos_backend.h"
 #include "gpu/registers.h"
+#include "gpu/xenos/vertex_templates.h"
 #include "gpu/d3d11/texture_cache.h"
 #include "gpu/d3d11/post_effects.h"
 #include "kernel/kernel.h"
@@ -30,6 +31,8 @@
 #include <set>
 
 namespace lc::gpu {
+
+constexpr uint32_t kVertexTemplatesMagic = 0x4C505456;  // 'VTPL'
 namespace {
 
 template <typename T> void release(T*& object) {
@@ -514,6 +517,10 @@ struct XenosBackend::Impl {
         std::atomic<bool> upgradeReady{false};
         ID3D11VertexShader* upgradeVertex = nullptr;
         ID3D11PixelShader* upgradePixel = nullptr;
+        // Vertex shader running a prepared disc template (xenos/vertex_templates.h) until
+        // its own code is compiled: the template's constants go to b3.
+        ID3D11Buffer* templateConstants = nullptr;
+        bool useTemplate = false;
     };
     enum class BuildMode { Normal, Quick, Upgrade };
     // Entries never move (workers fill them in); the map itself belongs to the
@@ -876,12 +883,107 @@ struct XenosBackend::Impl {
             if (entry.upgradeVertex) {
                 release(entry.vertex);
                 entry.vertex = std::exchange(entry.upgradeVertex, nullptr);
+                entry.useTemplate = false;  // its constants stay alive: they may still be bound
             }
             entry.quick = false;
             LC_TRACE("compile", "[d3d11] optimized shader %016llX swapped in", (unsigned long long)hash);
         }
         if (entry.failed) return nullptr;
         return &entry;
+    }
+
+    // ---- Vertex shader templates (xenos/vertex_templates.h) -------------------------
+    // The disc's vertex shaders, written by shader preparation (XenosBackend::
+    // saveVertexTemplates), indexed by templateKey. Loaded at the first vertex shader miss.
+    static std::filesystem::path vertexTemplatesPath() { return shaderCacheDirectory() / "vertex_templates.bin"; }
+    std::once_flag vertexTemplatesLoaded;
+    std::unordered_multimap<uint64_t, std::vector<uint32_t>> vertexTemplates;
+    std::atomic<uint64_t> templateHits{0}, templateMisses{0};
+
+    void loadVertexTemplates() {
+        std::FILE* file = _wfopen(vertexTemplatesPath().c_str(), L"rb");
+        if (!file) return;
+        uint32_t header[2] = {};
+        if (std::fread(header, 4, 2, file) == 2 && header[0] == kVertexTemplatesMagic) {
+            for (uint32_t i = 0; i < header[1]; ++i) {
+                uint32_t count = 0;
+                if (std::fread(&count, 4, 1, file) != 1 || count > 0x10000) break;
+                std::vector<uint32_t> words(count);
+                if (std::fread(words.data(), 4, count, file) != count) break;
+                const uint64_t key = xenos::templateKey(words);
+                vertexTemplates.emplace(key, std::move(words));
+            }
+        }
+        std::fclose(file);
+        logf("[d3d11] %zu vertex shader templates", vertexTemplates.size());
+    }
+
+    // A first-use vertex shader the game derived from a prepared template: the template's
+    // compiled code with this shader's constants, while the shader's own code compiles
+    // (entry.quick: the upgrade queue). False when there is no prepared match.
+    bool buildFromTemplate(uint64_t hash, const std::vector<uint32_t>& words, const xenos::ShaderInfo& info,
+                           CompiledShader& entry) {
+        static const bool enabled = [] {
+            char value[8]{};
+            return !(GetEnvironmentVariableA("LOLLIPOP_VS_TEMPLATES", value, sizeof(value)) && value[0] == '0');
+        }();
+        if (!enabled) return false;
+        std::call_once(vertexTemplatesLoaded, [this] { loadVertexTemplates(); });
+        if (vertexTemplates.empty()) return false;
+        const auto start = std::chrono::steady_clock::now();
+        const auto [first, last] = vertexTemplates.equal_range(xenos::templateKey(words));
+        for (auto it = first; it != last; ++it) {
+            xenos::TemplateConstants constants;
+            if (!xenos::deriveTemplateConstants(it->second, words, info.vertexFetchConstants, constants)) continue;
+            xenos::TranslateOptions options;
+            options.vertexTemplate = true;
+            const auto translated = xenos::translate(xenos::decode(xenos::ShaderType::Vertex, it->second), options);
+            if (!translated.error.empty()) continue;
+            const auto translatedAt = std::chrono::steady_clock::now();
+            const auto path = compiledCachePath(translated.hlsl, "vs_5_0", compileFlags());
+            std::vector<char> code;
+            if (std::FILE* file = _wfopen(path.c_str(), L"rb")) {
+                std::fseek(file, 0, SEEK_END);
+                const long size = std::ftell(file);
+                std::fseek(file, 0, SEEK_SET);
+                if (size > 0) {
+                    code.resize(size_t(size));
+                    if (std::fread(code.data(), 1, code.size(), file) != code.size()) code.clear();
+                }
+                std::fclose(file);
+            }
+            if (code.empty()) continue;  // this template was not prepared
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = sizeof(constants);
+            desc.Usage = D3D11_USAGE_IMMUTABLE;
+            desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            const D3D11_SUBRESOURCE_DATA data{&constants, 0, 0};
+            if (FAILED(device->CreateBuffer(&desc, &data, &entry.templateConstants))) return false;
+            const auto readAt = std::chrono::steady_clock::now();
+            if (FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, &entry.vertex))) {
+                release(entry.templateConstants);
+                return false;
+            }
+            auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+            LC_TRACE("compile", "[d3d11] template steps: match+translate %.1f ms, read %.1f ms, create %.1f ms, %zu bytes",
+                     ms(start, translatedAt), ms(translatedAt, readAt), ms(readAt, std::chrono::steady_clock::now()),
+                     code.size());
+            entry.useTemplate = true;
+            // The shader's own code follows through the upgrade queue. LOLLIPOP_VS_TEMPLATES=only
+            // keeps the template (testing it against the shader's own code).
+            static const bool only = [] {
+                char value[8]{};
+                return GetEnvironmentVariableA("LOLLIPOP_VS_TEMPLATES", value, sizeof(value)) && value[0] == 'o';
+            }();
+            entry.quick = !only;
+            ++templateHits;
+            LC_TRACE("compile", "[d3d11] vertex shader %016llX from a template in %.2f ms", (unsigned long long)hash,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+            return true;
+        }
+        ++templateMisses;
+        LC_TRACE("compile", "[d3d11] vertex shader %016llX: no prepared template", (unsigned long long)hash);
+        return false;
     }
 
     // LOLLIPOP_QUICK_SHADERS=0 turns the unoptimized first-use tier off.
@@ -980,6 +1082,9 @@ struct XenosBackend::Impl {
             }
         } compileTimer{translateStart, hash}; // Include translation and disk reads, not only FXC/device creation.
         bool recovered = false;
+        if (!code && mode == BuildMode::Quick && !pixel && !translated.info.memexport &&
+            buildFromTemplate(hash, words, translated.info, entry))
+            return;
         if (!code && mode == BuildMode::Quick) {
             // Not cached: an unoptimized compile now (about half the time), the optimized
             // one later on a worker. Quick code is never written to the disk cache.
@@ -1801,6 +1906,7 @@ struct XenosBackend::Impl {
         UINT stencilRef = 0;
         D3D11_PRIMITIVE_TOPOLOGY topology{};
         ID3D11VertexShader* vertex = nullptr;
+        ID3D11Buffer* vertexTemplate = nullptr;  // b3 (CompiledShader::templateConstants)
         ID3D11GeometryShader* geometry = nullptr;
         ID3D11PixelShader* pixel = nullptr;
         bool texturesValid = false;  // D3D unbinds views that alias new render targets
@@ -2381,6 +2487,11 @@ struct XenosBackend::Impl {
         if (!bound.valid || vs->vertex != bound.vertex) {
             context->VSSetShader(vs->vertex, nullptr, 0);
             bound.vertex = vs->vertex;
+        }
+        if (ID3D11Buffer* templateConstants = vs->useTemplate ? vs->templateConstants : nullptr;
+            !bound.valid || templateConstants != bound.vertexTemplate) {
+            context->VSSetConstantBuffers(3, 1, &templateConstants);
+            bound.vertexTemplate = templateConstants;
         }
         if (!bound.texturesValid) {
             ID3D11ShaderResourceView* vertexData[2] = {ringView, mirrorView};
@@ -3332,30 +3443,91 @@ void XenosBackend::presentAgain() {
 }
 
 
-XenosBackend::PrepareResult XenosBackend::preparePixelShaders(
-    const std::vector<std::vector<uint32_t>>& programs, unsigned threads, bool lowPriority,
+void XenosBackend::saveVertexTemplates(const std::vector<std::vector<uint32_t>>& programs) {
+    const auto path = Impl::vertexTemplatesPath();
+    auto temporary = path;
+    temporary += ".tmp";
+    std::FILE* file = _wfopen(temporary.c_str(), L"wb");
+    if (!file) return;
+    const uint32_t header[2] = {kVertexTemplatesMagic, uint32_t(programs.size())};
+    bool written = std::fwrite(header, 4, 2, file) == 2;
+    for (const auto& words : programs) {
+        const uint32_t count = uint32_t(words.size());
+        written = written && std::fwrite(&count, 4, 1, file) == 1 && std::fwrite(words.data(), 4, count, file) == count;
+    }
+    written = std::fclose(file) == 0 && written;
+    std::error_code error;
+    if (written) std::filesystem::rename(temporary, path, error);
+    if (!written || error) std::filesystem::remove(temporary, error);
+}
+
+namespace {
+// A device on the GPU the game uses (the renderer's choice), for warming the driver's
+// shader cache: creating a template's vertex shader the first time costs the driver
+// 100-300 ms; after that it comes from the driver's disk cache in a few ms.
+ID3D11Device* createWarmingDevice() {
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    IDXGIAdapter1* preferred = nullptr;
+    IDXGIFactory6* factory6 = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory6), reinterpret_cast<void**>(&factory6)))) {
+        factory6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1),
+                                             reinterpret_cast<void**>(&preferred));
+        factory6->Release();
+    }
+    ID3D11Device* device = nullptr;
+    HRESULT created = D3D11CreateDevice(preferred, preferred ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                        0, levels, 2, D3D11_SDK_VERSION, &device, nullptr, nullptr);
+    if (FAILED(created) && preferred)
+        D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &device, nullptr,
+                          nullptr);
+    if (preferred) preferred->Release();
+    return device;
+}
+}  // namespace
+
+XenosBackend::PrepareResult XenosBackend::prepareShaders(
+    const std::vector<std::vector<uint32_t>>& programs, xenos::ShaderType type, unsigned threads, bool lowPriority,
     const std::atomic<bool>& cancel, const std::function<void(size_t done, size_t total)>& progress) {
     PrepareResult result;
     result.total = programs.size();
+    const bool pixel = type == xenos::ShaderType::Pixel;
+    const char* profile = pixel ? "ps_5_0" : "vs_5_0";
+    xenos::TranslateOptions options;
+    options.vertexTemplate = !pixel;  // vertex shaders: the disc's templates
     std::atomic<size_t> next{0}, done{0}, compiled{0}, cached{0}, failed{0};
     std::mutex progressMutex;
+    // Vertex templates also go through the driver once (createWarmingDevice).
+    ID3D11Device* warming = pixel ? nullptr : createWarmingDevice();
+    auto warm = [&](const void* code, size_t size) {
+        ID3D11VertexShader* shader = nullptr;
+        if (warming && SUCCEEDED(warming->CreateVertexShader(code, size, nullptr, &shader))) shader->Release();
+    };
     auto work = [&] {
         if (lowPriority) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         for (size_t i; !cancel && (i = next.fetch_add(1)) < programs.size();) {
-            const auto translated = xenos::translate(xenos::decode(xenos::ShaderType::Pixel, programs[i]));
+            const auto translated = xenos::translate(xenos::decode(type, programs[i]), options);
             const UINT flags = Impl::compileFlags();
-            const auto path = Impl::compiledCachePath(translated.hlsl, "ps_5_0", flags);
+            const auto path = Impl::compiledCachePath(translated.hlsl, profile, flags);
             std::error_code error;
-            if (std::filesystem::exists(path, error)) {
+            if (!translated.error.empty() || translated.info.memexport) {
+                ++failed;  // never used as a template either (buildFromTemplate)
+            } else if (std::filesystem::exists(path, error)) {
                 ++cached;
+                if (warming) {
+                    if (std::FILE* file = _wfopen(path.c_str(), L"rb")) {
+                        std::vector<char> code(size_t(std::filesystem::file_size(path, error)));
+                        if (!error && std::fread(code.data(), 1, code.size(), file) == code.size()) warm(code.data(), code.size());
+                        std::fclose(file);
+                    }
+                }
             } else {
                 ID3DBlob* code = nullptr;
                 ID3DBlob* errors = nullptr;
                 bool recovered = false;
                 const auto compileStart = std::chrono::steady_clock::now();
-                const HRESULT compiledResult = compileShader(translated.hlsl.data(), translated.hlsl.size(), "ps_5_0", flags,
+                const HRESULT compiledResult = compileShader(translated.hlsl.data(), translated.hlsl.size(), profile, flags,
                                                              &code, &errors, recovered);
-                LC_TRACE("compile", "[prepare] %016llX: %zu words, %zu bytes HLSL, %.0f ms%s", (unsigned long long)i,
+                LC_TRACE("compile", "[prepare] %s %zu: %zu words, %zu bytes HLSL, %.0f ms%s", profile, i,
                          programs[i].size(), translated.hlsl.size(),
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compileStart).count(),
                          SUCCEEDED(compiledResult) ? "" : " (failed)");
@@ -3370,6 +3542,7 @@ XenosBackend::PrepareResult XenosBackend::preparePixelShaders(
                     }
                     if (written) std::filesystem::rename(temporary, path, error);
                     if (!written || error) std::filesystem::remove(temporary, error);
+                    warm(code->GetBufferPointer(), code->GetBufferSize());
                     ++compiled;
                 } else {
                     ++failed;
@@ -3388,6 +3561,7 @@ XenosBackend::PrepareResult XenosBackend::preparePixelShaders(
     for (unsigned i = 1; i < (std::max)(threads, 1u); ++i) workers.emplace_back(work);
     work();
     for (auto& worker : workers) worker.join();
+    if (warming) warming->Release();
     result.compiled = compiled;
     result.cached = cached;
     result.failed = failed;

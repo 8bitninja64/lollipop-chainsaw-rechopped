@@ -27,7 +27,7 @@ int prepareShaders() {
         if (percent != last) {
             last = percent;
             if (p.state == prep::State::Reading)
-                std::printf("\r  packages %zu/%zu, %zu pixel shaders found", p.packagesRead, p.packages, p.shaders);
+                std::printf("\r  packages %zu/%zu, %zu shaders found", p.packagesRead, p.packages, p.shaders);
             else
                 std::printf("\r  compiling %3d%%  %zu/%zu          ", percent - 100, p.done, p.shaders);
         }

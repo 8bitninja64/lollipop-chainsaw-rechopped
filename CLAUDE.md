@@ -143,10 +143,25 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   shots skip frames while it is open, so capture the window and post F1/mouse messages to it.
   Here: 13 min on 12 threads, 419 MB. Cold Stage 5 at 4K, 40 s of play: pixel shader waits
   1,837 -> 136 ms, vertex 921 -> 767 ms (now most of what is left); frames over 20 ms 22 -> 13.
-  Vertex shaders (LOLLIPOP_DUMP_DISC_VS=<file> with --prepare-shaders dumps the disc's 1,468):
-  none of 195 runtime ones is byte-equal to a disc one; 171 differ in 2-15 words, all in fetch
-  slots, and the edits touch the fetch constant, format, swizzle, stride/offset and even the
-  destination register, so making the fetch fields dynamic would not give one HLSL per shader.
+  Vertex shaders (LOLLIPOP_DUMP_DISC_VS=<file> with --prepare-shaders dumps the disc's 1,468)
+  are templates: their vfetches have no stride/offset/format. The game's D3D fills those in from
+  the vertex declaration, sorts each clause's fetches by offset, renumbers interpolator exports
+  to the pixel shader's inputs and blanks unread exports (ALU C8000000 00000000 02000000). 186
+  of 195 runtime shaders are a template plus exactly those edits (gpu/xenos/vertex_templates.cpp:
+  templateKey, deriveTemplateConstants). Preparation compiles every template translated with
+  TranslateOptions::vertexTemplate (fetch layout and destination swizzle from cbuffer b3
+  g_fetch[k], outputs through g_outputMap) and writes shadercache/vertex_templates.bin. A
+  first-use vertex shader with a prepared template runs the template code at once
+  (buildFromTemplate) while its own code compiles as an upgrade. LOLLIPOP_VS_TEMPLATES=0 off,
+  =only keeps templates for the whole session (compare screenshots against =0).
+  The template decoder is branch-free (the CPU describes each component's dword, shift,
+  width and kind in g_fetchLayout): a branchy per-format decoder took FXC up to 60 s per
+  template. Templates compile in ~1.3 s each (~9 min of the preparation here); up to 32
+  fetches. Preparation also creates each template on a device of the game's GPU: the
+  driver's first CreateVertexShader of a template costs 100-300 ms, later ones 6-9 ms from
+  its disk cache. Cold Stage 5 at 4K with prepared shaders: play-window vertex waits
+  767 -> 123-318 ms, 1% low 19 -> 31-37 fps, average 59.6-59.8. What is left: frames
+  where several new shaders arrive at once (10-15 ms each: file read + driver create).
 - The disk cache is preloaded at start (startPreload, half the workers below normal
   priority); a draw that asks first takes the job over. LOLLIPOP_PRELOAD_SHADERS=0.
 - Translator emits r0..r63 variables unless aL-relative addressing occurs. Never index

@@ -411,16 +411,15 @@ bool drawDisplay(Settings& st) {
 
 // Effects the original does not have (gpu/d3d11/post_effects.h): on the 3D scene only,
 // before the HUD is drawn; they apply live.
-// Compiling the disc's pixel shaders ahead of play (gpu/shader_prepare.h).
+// Compiling the disc's shaders ahead of play (gpu/shader_prepare.h).
 void drawShaderPreparation() {
     namespace prep = gpu::shader_prepare;
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextColored(kGold, "Shader preparation");
-    ImGui::TextWrapped("Compiles every pixel shader on the disc once, so a stage does not stutter the first "
-                       "time it shows new effects. About 15 minutes and 420 MB; it runs in the background "
-                       "while you play (expect a little stutter until it finishes). Vertex shaders still "
-                       "compile on first use.");
+    ImGui::TextWrapped("Compiles every shader on the disc once, so a stage does not stutter the first "
+                       "time it shows new effects. About 15 minutes and 450 MB; it runs in the background "
+                       "while you play (expect a little stutter until it finishes).");
     const auto p = prep::progress();
     const bool active = p.state == prep::State::Reading || p.state == prep::State::Compiling;
     if (active) {
