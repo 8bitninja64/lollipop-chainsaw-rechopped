@@ -6,11 +6,11 @@
 // renders both and compares them. Token encodings follow Microsoft's
 // d3d11TokenizedProgramFormat.hpp (values cross-checked with Xenia's dxbc.h, BSD-3).
 //
-// Pixel shaders only for now: vertex shaders return an error and stay on FXC.
 #include "dxbc_emitter.h"
 #include <algorithm>
 #include <cstring>
 #include <initializer_list>
+#include <cmath>
 #include <map>
 
 namespace lc::xenos {
@@ -27,7 +27,8 @@ enum Opcode : uint32_t {
     kRoundZ = 67, kRsq = 68, kSample = 69, kSampleL = 72, kSqrt = 75, kSwitch = 76, kSinCos = 77,
     kUShr = 85, kUToF = 86, kDclResource = 88, kDclConstantBuffer = 89, kDclSampler = 90,
     kDclInputPS = 98, kDclInputPSSgv = 99, kDclInputPSSiv = 100, kDclOutput = 101, kDclTemps = 104,
-    kDclIndexableTemp = 105, kDclGlobalFlags = 106, kUbfe = 138,
+    kDclIndexableTemp = 105, kDclGlobalFlags = 106, kUbfe = 138, kIbfe = 139, kDp4 = 17, kIMad = 35,
+    kF16ToF32 = 131, kDclResourceRaw = 161, kLdRaw = 165, kDclInputSgv = 96, kDclOutputSiv = 103,
 };
 constexpr uint32_t kSaturate = 1u << 13;
 constexpr uint32_t kTestNonZero = 1u << 18;
@@ -95,11 +96,16 @@ constexpr uint32_t kT = 70;        // 70-75: scratch
 constexpr uint32_t kColor = 76;    // 76-79: oC0-oC3
 constexpr uint32_t kDepth = 80;    // oDepth
 constexpr uint32_t kFlow = 81;     // x: pc, y: loop depth, z: call depth, w: guard
-constexpr uint32_t kTempCount = 82;
+// Vertex shaders: oPos, o0-o15, the fetch index (x, int) and the fetch's words.
+constexpr uint32_t kPos = 82;
+constexpr uint32_t kOut = 83;      // 83-98
+constexpr uint32_t kFetch = 99;    // x: vfIndex, y: address, z: flags
+constexpr uint32_t kWords = 100;   // fetched words
+constexpr uint32_t kTempCount = 101;
 
 // SharedConstants (cbuffer b1) rows, as translator.cpp's kPrelude declares them.
-constexpr uint32_t kBools = 0, kLoops = 2, kTextureSize = 26, kTextureSwizzle = 42, kPositionScale = 46,
-                   kAlphaTest = 48, kTextureScale = 49, kColorExponent = 58, kSharedRows = 59;
+constexpr uint32_t kBools = 0, kLoops = 2, kVertexEndian = 18, kVertexBase = 22, kDraw = 57, kTextureSize = 26, kTextureSwizzle = 42, kPositionScale = 46,
+                   kAlphaTest = 48, kTextureScale = 49, kColorExponent = 58, kSharedRows = 59, kClipRows = 7;
 
 Operand dst(uint32_t reg, uint32_t mask = 0xF) {
     Operand o;
@@ -273,6 +279,9 @@ struct Emitter {
     bool usesIndexableTemp = false;
     std::map<uint32_t, uint32_t> textureBindings;  // fetch constant | filters << 8 -> slot
     std::vector<ShaderInfo::Texture> textures;
+    std::map<uint32_t, uint32_t> vertexBindings;   // vertex fetch constant -> slot
+    std::vector<uint32_t> vertexConstants;
+    uint32_t lastVertexConstant = 0, lastVertexStride = 0;
 
     Emitter(const Program& p, const TranslatedShader& t)
         : program(p), translated(t), pixel(p.type == ShaderType::Pixel) {}
@@ -657,8 +666,10 @@ struct Emitter {
     // other targets: the HLSL writes oDiscard, which is never read).
     bool exportRegister(uint32_t dest, uint32_t& reg) {
         if (!pixel) {
-            fail("vertex exports");
-            return false;
+            if (dest == 62) reg = kPos;
+            else if (dest < 16) reg = kOut + dest;
+            else return false;  // oPoint, memexport: never read
+            return true;
         }
         if (dest < 4) {
             reg = kColor + dest;
@@ -740,6 +751,175 @@ struct Emitter {
         set(0, lf(1.0f), t.neg(), s.neg());
     }
 
+    // ---- Vertex fetch ----
+
+    // SwapEndian(value, mode) in place; mode is a uint operand (0-3). Uses kT and kT+1.
+    void swapEndian(uint32_t reg, int c, const Operand& mode) {
+        const Operand v = one(reg, c);
+        inst(kAnd, {dst(kT, 1), v, lu(0x00FF00FF)});
+        inst(kIShl, {dst(kT, 1), one(kT, 0), lu(8)});
+        inst(kUShr, {dst(kT, 2), v, lu(8)});
+        inst(kAnd, {dst(kT, 2), one(kT, 1), lu(0x00FF00FF)});
+        inst(kOr, {dst(kT, 1), one(kT, 0), one(kT, 1)});  // mode 1: bytes swapped in each half
+        inst(kIShl, {dst(kT, 2), v, lu(16)});
+        inst(kUShr, {dst(kT, 4), v, lu(16)});
+        inst(kOr, {dst(kT, 2), one(kT, 1), one(kT, 2)});  // mode 3: halves swapped
+        inst(kIShl, {dst(kT, 4), one(kT, 0), lu(16)});
+        inst(kUShr, {dst(kT, 8), one(kT, 0), lu(16)});
+        inst(kOr, {dst(kT, 4), one(kT, 2), one(kT, 3)});  // mode 2: all bytes reversed
+        inst(kIEq, {dst(kT + 1, 7), mode, imm4(1, 2, 3, 0)});
+        const Operand out = dst(reg, 1u << c);
+        inst(kMovC, {out, one(kT + 1, 0), one(kT, 0), v});
+        inst(kMovC, {out, one(kT + 1, 1), one(kT, 2), one(reg, c)});
+        inst(kMovC, {out, one(kT + 1, 2), one(kT, 1), one(reg, c)});
+    }
+
+    void loadRaw(uint32_t reg, int c, const Operand& address, uint32_t resource) {
+        Operand r = src(resource, replicate(0));
+        r.type = kResource;
+        inst(kLdRaw, {dst(reg, 1u << c), address, r});
+    }
+
+    // vertexIndex + g_draw.y into r0.x (vertex prologue).
+    void vertexIndex() {
+        const Operand id = inputOne(0, 0), drawX = cbOne(1, kDraw, 0), drawZ = cbOne(1, kDraw, 2);
+        inst(kIEq, {dst(kT + 2, 1), drawX, lu(0xFFFFFFFFu)});
+        ifTrue(one(kT + 2, 0));
+        mov(dst(kFetch, 1), id);
+        inst(kElse, {});
+        inst(kAnd, {dst(kT + 2, 1), drawZ, lu(1)});
+        ifTrue(one(kT + 2, 0));
+        {
+            // MirrorIndex: the guest's index list in physical memory.
+            inst(kUbfe, {dst(kT + 2, 8), lu(2), lu(2), drawZ});
+            inst(kAnd, {dst(kT + 2, 1), drawZ, lu(2)});
+            ifTrue(one(kT + 2, 0));
+            inst(kIShl, {dst(kT + 2, 2), id, lu(2)});
+            inst(kIAdd, {dst(kT + 2, 2), one(kT + 2, 1), drawX});
+            loadRaw(kFetch, 0, one(kT + 2, 1), 1);
+            swapEndian(kFetch, 0, one(kT + 2, 3));
+            inst(kElse, {});
+            inst(kAnd, {dst(kT + 2, 2), id, lu(~1u)});
+            inst(kIShl, {dst(kT + 2, 2), one(kT + 2, 1), lu(1)});
+            inst(kIAdd, {dst(kT + 2, 2), one(kT + 2, 1), drawX});
+            loadRaw(kFetch, 0, one(kT + 2, 1), 1);
+            swapEndian(kFetch, 0, one(kT + 2, 3));
+            inst(kAnd, {dst(kT + 2, 4), id, lu(1)});
+            inst(kUShr, {dst(kT + 3, 1), one(kFetch, 0), lu(16)});
+            inst(kAnd, {dst(kT + 3, 2), one(kFetch, 0), lu(0xFFFF)});
+            inst(kMovC, {dst(kFetch, 1), one(kT + 2, 2), one(kT + 3, 0), one(kT + 3, 1)});
+            endIf();
+        }
+        inst(kElse, {});
+        inst(kIShl, {dst(kT + 2, 2), id, lu(2)});
+        inst(kIAdd, {dst(kT + 2, 2), one(kT + 2, 1), drawX});
+        loadRaw(kFetch, 0, one(kT + 2, 1), 0);
+        endIf();
+        endIf();
+        inst(kIAdd, {dst(kFetch, 1), one(kFetch, 0), cbOne(1, kDraw, 1)});
+        inst(kUToF, {dst(0, 1), one(kFetch, 0)});
+    }
+
+    static uint32_t vertexFormatWords(uint32_t format) {
+        switch (format) {
+        case 26: case 32: case 34: case 37: return 2;
+        case 35: case 38: return 4;
+        case 57: return 3;
+        default: return 1;
+        }
+    }
+
+    void emitVertexFetch(const FetchInstruction& fetch) {
+        uint32_t constant = fetch.vertexConstant();
+        if (fetch.isMiniFetch()) {
+            constant = lastVertexConstant;
+        } else {
+            lastVertexConstant = constant;
+            lastVertexStride = fetch.vertexStride();
+            const uint32_t reg = temp(fetch.sourceRegister(), fetch.sourceRelative());
+            const Operand x = one(reg, int(fetch.vertexSourceComponent()));
+            if (fetch.vertexIndexRounded()) inst(kAdd, {dst(kT + 4, 1), x, lf(0.5f)});
+            else mov(dst(kT + 4, 1), x);
+            inst(kRoundNi, {dst(kT + 4, 1), one(kT + 4, 0)});
+            inst(kFToI, {dst(kFetch, 1), one(kT + 4, 0)});
+        }
+        auto [it, inserted] = vertexBindings.emplace(constant, uint32_t(vertexBindings.size()));
+        if (inserted) vertexConstants.push_back(constant);
+        const uint32_t slot = it->second;
+        // address = g_vertexBase[slot] + uint(vfIndex * stride + offset) * 4
+        inst(kIMad, {dst(kFetch, 2), one(kFetch, 0), li(int32_t(lastVertexStride)), li(int32_t(fetch.vertexOffset()))});
+        inst(kIShl, {dst(kFetch, 2), one(kFetch, 1), lu(2)});
+        inst(kIAdd, {dst(kFetch, 2), one(kFetch, 1), cbOne(1, kVertexBase + slot / 4, int(slot % 4))});
+        mov(dst(kFetch, 4), cbOne(1, kVertexEndian + slot / 4, int(slot % 4)));
+        inst(kAnd, {dst(kFetch, 8), one(kFetch, 2), lu(3)});
+        inst(kAnd, {dst(kFetch, 4), one(kFetch, 2), lu(4)});
+        const uint32_t format = fetch.vertexFormat();
+        const uint32_t words = vertexFormatWords(format);
+        for (uint32_t n = 0; n < words; ++n) {
+            // VertexLoad: (flags & 4) ? guestMemory : guestData, then SwapEndian(flags & 3).
+            inst(kIAdd, {dst(kT + 2, 4), one(kFetch, 1), lu(n * 4)});
+            loadRaw(kT + 2, 0, one(kT + 2, 2), 0);
+            loadRaw(kT + 2, 1, one(kT + 2, 2), 1);
+            inst(kMovC, {dst(kWords, 1u << n), one(kFetch, 2), one(kT + 2, 1), one(kT + 2, 0)});
+            swapEndian(kWords, int(n), one(kFetch, 3));
+        }
+        const bool isSigned = fetch.vertexSigned(), normalized = !fetch.vertexInteger();
+        const uint32_t value = kT + 3;
+        mov(dst(value), lf4(0.0f, 0.0f, 0.0f, 1.0f));
+        // Component c from bits [offset, offset + width) of word n.
+        auto component = [&](int c, uint32_t n, uint32_t offset, uint32_t width) {
+            inst(isSigned ? kIbfe : kUbfe, {dst(kT + 4, 1u << c), lu(width), lu(offset), one(kWords, int(n))});
+            inst(isSigned ? kIToF : kUToF, {dst(value, 1u << c), one(kT + 4, c)});
+            if (normalized) {
+                const uint32_t range = isSigned ? (1u << (width - 1)) - 1 : (1u << width) - 1;
+                inst(kDiv, {dst(value, 1u << c), one(value, c), lf(float(range))});
+                if (isSigned) inst(kMax, {dst(value, 1u << c), one(value, c), lf(-1.0f)});
+            }
+        };
+        switch (format) {
+        case 6: for (int c = 0; c < 4; ++c) component(c, 0, 8 * c, 8); break;
+        case 7: component(0, 0, 0, 10); component(1, 0, 10, 10); component(2, 0, 20, 10); component(3, 0, 30, 2); break;
+        case 16: component(0, 0, 0, 11); component(1, 0, 11, 11); component(2, 0, 22, 10); break;
+        case 17: component(0, 0, 0, 10); component(1, 0, 10, 11); component(2, 0, 21, 11); break;
+        case 25: component(0, 0, 0, 16); component(1, 0, 16, 16); mov(dst(value, 4), lf(0.0f)); break;
+        case 26: component(0, 0, 0, 16); component(1, 0, 16, 16); component(2, 1, 0, 16); component(3, 1, 16, 16); break;
+        case 31: case 32:
+            inst(kUShr, {dst(kT + 4, 2), one(kWords, 0), lu(16)});
+            mov(dst(kT + 4, 1), one(kWords, 0));
+            if (format == 32) {
+                inst(kUShr, {dst(kT + 4, 8), one(kWords, 1), lu(16)});
+                mov(dst(kT + 4, 4), one(kWords, 1));
+                inst(kF16ToF32, {dst(value, 0xF), src(kT + 4)});
+            } else {
+                inst(kF16ToF32, {dst(value, 0x3), src(kT + 4)});
+                mov(dst(value, 4), lf(0.0f));
+            }
+            break;
+        case 33: case 34: case 35: {
+            const int count = format == 35 ? 4 : int(format) - 32;
+            for (int c = 0; c < count; ++c) {
+                inst(isSigned ? kIToF : kUToF, {dst(value, 1u << c), one(kWords, c)});
+                if (normalized)
+                    inst(kDiv, {dst(value, 1u << c), one(value, c), lf(isSigned ? 2147483647.0f : 4294967295.0f)});
+            }
+            break;
+        }
+        case 36: case 37: case 38: case 57: {
+            const int count = format == 57 ? 3 : format == 38 ? 4 : int(format) - 35;
+            mov(dst(value, (1u << count) - 1), src(kWords));
+            break;
+        }
+        default:
+            fail("vertex format " + std::to_string(format));
+            break;
+        }
+        if (fetch.vertexExpAdjust()) {
+            const int e = fetch.vertexExpAdjust();
+            inst(kMul, {dst(value), src(value), lf(std::ldexp(1.0f, e))});
+        }
+        fetchDestination(fetch, value);
+    }
+
     void emitTextureFetch(const FetchInstruction& fetch, bool weights) {
         const uint32_t constant = fetch.textureConstant();
         const uint32_t dimension = fetch.dimension() == 3 ? 4 : fetch.dimension() + 1;
@@ -780,7 +960,7 @@ struct Emitter {
             fetchDestination(fetch, kT + 2);
             return;
         }
-        Operand resource = src(slot);
+        Operand resource = src(slot + (pixel ? 0 : 8));
         resource.type = kResource;
         Operand sampler;
         sampler.type = kSampler;
@@ -846,7 +1026,10 @@ struct Emitter {
                 case FetchOpcode::TextureFetch: emitTextureFetch(fetch, false); break;
                 case FetchOpcode::GetWeights: emitTextureFetch(fetch, true); break;
                 case FetchOpcode::SetTexLod: case FetchOpcode::SetGradientsH: case FetchOpcode::SetGradientsV: break;
-                case FetchOpcode::VertexFetch: fail("vertex fetch"); break;
+                case FetchOpcode::VertexFetch:
+                    if (pixel) fail("vertex fetch in a pixel shader");
+                    else emitVertexFetch(fetch);
+                    break;
                 default: fail("fetch opcode " + std::to_string(uint32_t(fetch.opcode()))); break;
                 }
                 if (fetch.predicated()) endIf();
@@ -1144,6 +1327,11 @@ struct Emitter {
             Operand shared = cb(1, kSharedRows);
             code.push_back(kDclConstantBuffer | 4u << 24);
             shared.encode(code);
+            if (!pixel) {
+                Operand clip = cb(2, kClipRows);
+                code.push_back(kDclConstantBuffer | 4u << 24);
+                clip.encode(code);
+            }
         }
         for (uint32_t slot = 0; slot < textures.size(); ++slot) {
             Operand sampler;
@@ -1158,11 +1346,60 @@ struct Emitter {
             Operand resource;
             resource.type = kResource;
             resource.components = 0;
-            resource.index[0] = slot;
+            resource.index[0] = slot + (pixel ? 0 : 8);
             code.push_back(kDclResource | kDimension[textures[slot].dimension] << 11 | 4u << 24);
             resource.encode(code);
             code.push_back(0x5555);  // float x4
         }
+        if (pixel) pixelInputsOutputs();
+        else vertexInputsOutputs();
+        code.push_back(kDclTemps | 2u << 24);
+        code.push_back(kTempCount);
+        if (usesIndexableTemp) {
+            code.push_back(kDclIndexableTemp | 4u << 24);
+            code.push_back(0);
+            code.push_back(4);
+            code.push_back(4);
+        }
+        std::vector<uint32_t> result;
+        result.swap(code);
+        code = std::move(saved);
+        return result;
+    }
+
+    void vertexInputsOutputs() {
+        for (uint32_t n = 0; n < 2; ++n) {  // guestData, guestMemory
+            Operand resource;
+            resource.type = kResource;
+            resource.components = 0;
+            resource.index[0] = n;
+            code.push_back(kDclResourceRaw | 3u << 24);
+            resource.encode(code);
+        }
+        {
+            Operand o = input(0);
+            o.mode = 0;
+            o.select = 0x1;
+            code.push_back(kDclInputSgv | 4u << 24);
+            o.encode(code);
+            code.push_back(6);  // VERTEX_ID
+        }
+        code.push_back(kDclOutputSiv | 4u << 24);
+        output(0).encode(code);
+        code.push_back(1);  // POSITION
+        for (uint32_t n = 1; n <= 16; ++n) {
+            code.push_back(kDclOutput | 3u << 24);
+            output(n).encode(code);
+        }
+        code.push_back(kDclOutputSiv | 4u << 24);
+        output(17).encode(code);
+        code.push_back(2);  // CLIP_DISTANCE
+        code.push_back(kDclOutputSiv | 4u << 24);
+        output(18, 0x3).encode(code);
+        code.push_back(2);
+    }
+
+    void pixelInputsOutputs() {
         // v0: position (linear noperspective); v1-v16: interpolators; v17: front face.
         {
             Operand o = input(0);
@@ -1200,26 +1437,47 @@ struct Emitter {
             code.push_back(kDclOutput | 2u << 24);
             depth.encode(code);
         }
-        code.push_back(kDclTemps | 2u << 24);
-        code.push_back(kTempCount);
-        if (usesIndexableTemp) {
-            code.push_back(kDclIndexableTemp | 4u << 24);
-            code.push_back(0);
-            code.push_back(4);
-            code.push_back(4);
+    }
+
+    // ---- Vertex prologue and epilogue ----
+
+    std::vector<uint32_t> vertexPrologue() {
+        std::vector<uint32_t> body;
+        body.swap(code);
+        usedTemp[0] = true;
+        for (uint32_t n = 0; n < 64; ++n)
+            if (usedTemp[n]) mov(dst(n), lf(0.0f));
+        vertexIndex();
+        mov(dst(kPos), lf4(0.0f, 0.0f, 0.0f, 1.0f));
+        for (uint32_t n = 0; n < 16; ++n) mov(dst(kOut + n), lf(0.0f));
+        mov(dst(kState), lu(0));
+        std::vector<uint32_t> prologue;
+        prologue.swap(code);
+        code = std::move(body);
+        return prologue;
+    }
+
+    void vertexEpilogue() {
+        // position = float4(oPos.xyz * g_positionScale.xyz + g_positionOffset.xyz * oPos.w, oPos.w)
+        inst(kMul, {dst(kT, 7), src(kPos), cb(1, kPositionScale)});
+        inst(kMul, {dst(kT + 1, 7), cb(1, kPositionScale + 1), src(kPos, replicate(3))});
+        inst(kAdd, {dst(kT, 7), src(kT), src(kT + 1)});
+        mov(dst(kT, 8), one(kPos, 3));
+        mov(output(0), src(kT));
+        for (uint32_t n = 0; n < 16; ++n) mov(output(n + 1), src(kOut + n));
+        // clip[u] = (g_clip.x >> u) & 1 ? dot(oPos, g_clipPlanes[u]) : 1.0
+        for (uint32_t u = 0; u < 6; ++u) {
+            const uint32_t reg = u < 4 ? kT + 2 : kT + 3, c = u & 3;
+            inst(kDp4, {dst(kT + 4, 1), src(kPos), cb(2, u)});
+            inst(kAnd, {dst(kT + 4, 2), cbOne(2, 6, 0), lu(1u << u)});
+            inst(kMovC, {dst(reg, 1u << c), one(kT + 4, 1), one(kT + 4, 0), lf(1.0f)});
         }
-        std::vector<uint32_t> result;
-        result.swap(code);
-        code = std::move(saved);
-        return result;
+        mov(output(17), src(kT + 2));
+        mov(output(18, 0x3), src(kT + 3));
     }
 
     DxbcShader run() {
         DxbcShader out;
-        if (!pixel) {
-            out.error = "vertex shaders are not emitted yet";
-            return out;
-        }
         if (!translated.error.empty()) {
             out.error = "translation: " + translated.error;
             return out;
@@ -1227,9 +1485,10 @@ struct Emitter {
         if (!needsStateMachine()) emitLinear();
         else if (forwardJumpsOnly()) emitForward();
         else emitStateMachine();
-        pixelEpilogue();
+        if (pixel) pixelEpilogue();
+        else vertexEpilogue();
         inst(kRet, {});
-        const std::vector<uint32_t> prologue = pixelPrologue();
+        const std::vector<uint32_t> prologue = pixel ? pixelPrologue() : vertexPrologue();
         if (!error.empty()) {
             out.error = error;
             return out;
@@ -1244,20 +1503,32 @@ struct Emitter {
             out.error = "texture bindings differ from the HLSL translation";
             return out;
         }
-        std::vector<uint32_t> shex = {0x50 /* ps_5_0 */, 0};
+        if (!pixel && vertexConstants != translated.info.vertexFetchConstants) {
+            out.error = "vertex bindings differ from the HLSL translation";
+            return out;
+        }
+        std::vector<uint32_t> shex = {pixel ? 0x50u /* ps_5_0 */ : 0x10050u /* vs_5_0 */, 0};
         const auto decl = declarations();
         shex.insert(shex.end(), decl.begin(), decl.end());
         shex.insert(shex.end(), prologue.begin(), prologue.end());
         shex.insert(shex.end(), code.begin(), code.end());
         shex[1] = uint32_t(shex.size());
 
-        std::vector<Element> inputs = {{"SV_Position", 0, 1, 3, 0, 0xF, 0x7}};
-        for (uint32_t n = 0; n < 16; ++n)
-            inputs.push_back({"TEXCOORD", n, 0, 3, n + 1, 0xF, uint8_t(usedTemp[n] ? 0xF : 0)});
-        inputs.push_back({"SV_IsFrontFace", 0, 9, 1, 17, 0x1, 0x1});
-        std::vector<Element> outputs;
-        for (uint32_t t = 0; t < 4; ++t) outputs.push_back({"SV_Target", t, 0, 3, t, 0xF, 0});
-        if (translated.info.writesDepth) outputs.push_back({"SV_Depth", 0, 0, 3, 0xFFFFFFFF, 0x1, 0xE});
+        std::vector<Element> inputs, outputs;
+        if (pixel) {
+            inputs.push_back({"SV_Position", 0, 1, 3, 0, 0xF, 0x7});
+            for (uint32_t n = 0; n < 16; ++n)
+                inputs.push_back({"TEXCOORD", n, 0, 3, n + 1, 0xF, uint8_t(usedTemp[n] ? 0xF : 0)});
+            inputs.push_back({"SV_IsFrontFace", 0, 9, 1, 17, 0x1, 0x1});
+            for (uint32_t t = 0; t < 4; ++t) outputs.push_back({"SV_Target", t, 0, 3, t, 0xF, 0});
+            if (translated.info.writesDepth) outputs.push_back({"SV_Depth", 0, 0, 3, 0xFFFFFFFF, 0x1, 0xE});
+        } else {
+            inputs.push_back({"SV_VertexID", 0, 6, 1, 0, 0x1, 0x1});
+            outputs.push_back({"SV_Position", 0, 1, 3, 0, 0xF, 0});
+            for (uint32_t n = 0; n < 16; ++n) outputs.push_back({"TEXCOORD", n, 0, 3, n + 1, 0xF, 0});
+            outputs.push_back({"SV_ClipDistance", 0, 2, 3, 17, 0xF, 0});
+            outputs.push_back({"SV_ClipDistance", 1, 2, 3, 18, 0x3, 0xC});
+        }
         out.code = container({{fourcc("ISGN"), signature(inputs)},
                               {fourcc("OSGN"), signature(outputs)},
                               {fourcc("SHEX"), std::move(shex)}});

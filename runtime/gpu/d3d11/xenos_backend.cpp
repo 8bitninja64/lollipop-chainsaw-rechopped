@@ -988,7 +988,7 @@ struct XenosBackend::Impl {
     }
 
     // LOLLIPOP_QUICK_SHADERS=0 turns the unoptimized first-use tier off.
-    // LOLLIPOP_DXBC_EMIT=0: first-use pixel shaders compile with FXC instead of being emitted
+    // LOLLIPOP_DXBC_EMIT=0: first-use shaders compile with FXC instead of being emitted
     // as bytecode directly (xenos/dxbc_emitter.h); =only keeps the emitted code for the whole
     // session (no optimized upgrade), to compare screenshots against =0.
     static int emitShaders() {
@@ -1095,29 +1095,33 @@ struct XenosBackend::Impl {
             }
         } compileTimer{translateStart, hash}; // Include translation and disk reads, not only FXC/device creation.
         bool recovered = false;
-        // First use of an uncached pixel shader: bytecode emitted straight from the microcode
-        // (well under a millisecond), until FXC's optimized compile replaces it.
-        if (!code && mode == BuildMode::Quick && pixel && emitShaders() && override.empty()) {
-            const auto emitStart = std::chrono::steady_clock::now();
-            const xenos::DxbcShader emitted = xenos::emitDxbc(xenos::decode(type, words), translated);
-            if (!emitted.code.empty()) {
-                const HRESULT result =
-                    device->CreatePixelShader(emitted.code.data(), emitted.code.size() * 4, nullptr, &entry.pixel);
-                if (SUCCEEDED(result)) {
-                    entry.quick = emitShaders() == 1;
-                    LC_TRACE("compile", "[d3d11] pixel shader %016llX emitted in %.2f ms", (unsigned long long)hash,
-                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - emitStart).count());
-                    return;
-                }
-                logf("[d3d11] emitted pixel shader %016llX rejected by device: %08X", (unsigned long long)hash, unsigned(result));
-            } else {
-                LC_TRACE("compile", "[d3d11] pixel shader %016llX not emitted: %s", (unsigned long long)hash,
-                         emitted.error.c_str());
-            }
-        }
+        // A vertex shader with a prepared template runs the template code first.
         if (!code && mode == BuildMode::Quick && !pixel && !translated.info.memexport &&
             buildFromTemplate(hash, words, translated.info, entry))
             return;
+        // First use of an uncached shader: bytecode emitted straight from the microcode
+        // (well under a millisecond), until FXC's optimized compile replaces it.
+        if (!code && mode == BuildMode::Quick && emitShaders() && override.empty() && !translated.info.memexport) {
+            const auto emitStart = std::chrono::steady_clock::now();
+            const xenos::DxbcShader emitted = xenos::emitDxbc(xenos::decode(type, words), translated);
+            const char* kind = pixel ? "pixel" : "vertex";
+            if (!emitted.code.empty()) {
+                const size_t size = emitted.code.size() * 4;
+                const HRESULT result = pixel ? device->CreatePixelShader(emitted.code.data(), size, nullptr, &entry.pixel)
+                                             : device->CreateVertexShader(emitted.code.data(), size, nullptr, &entry.vertex);
+                if (SUCCEEDED(result)) {
+                    entry.quick = emitShaders() == 1;
+                    LC_TRACE("compile", "[d3d11] %s shader %016llX emitted in %.2f ms", kind, (unsigned long long)hash,
+                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - emitStart).count());
+                    return;
+                }
+                logf("[d3d11] emitted %s shader %016llX rejected by device: %08X", kind, (unsigned long long)hash,
+                     unsigned(result));
+            } else {
+                LC_TRACE("compile", "[d3d11] %s shader %016llX not emitted: %s", kind, (unsigned long long)hash,
+                         emitted.error.c_str());
+            }
+        }
         if (!code && mode == BuildMode::Quick) {
             // Not cached: an unoptimized compile now (about half the time), the optimized
             // one later on a worker. Quick code is never written to the disk cache.

@@ -162,15 +162,18 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   its disk cache. Cold Stage 5 at 4K with prepared shaders: play-window vertex waits
   767 -> 123-318 ms, 1% low 19 -> 31-37 fps, average 59.6-59.8. What is left: frames
   where several new shaders arrive at once (10-15 ms each: file read + driver create).
-- Pixel shaders on first use skip FXC: gpu/xenos/dxbc_emitter.cpp writes SM 5.0 bytecode
+- Shaders on first use skip FXC: gpu/xenos/dxbc_emitter.cpp writes SM 5.0 bytecode
   straight from the microcode (~0.1-0.3 ms; containers hold only ISGN/OSGN/SHEX, with our own
   checksum), mirroring translator.cpp's HLSL statement by statement, and FXC's optimized
   compile replaces it later as before. LOLLIPOP_DXBC_EMIT=0 off (FXC skip-opt as before),
-  =only keeps emitted code all session (compare screenshots against =0). Vertex shaders are
-  not emitted yet (FXC / templates). Cold Stage 5 at 4K: pixel waits over the run 12.0 s -> 0.15 s.
-  Test: tools/run_dxbc_diff.ps1 <dir of .translation files> renders every shader on WARP
-  against FXC's compile of the HLSL (15 passes: alpha tests, swizzles, param gen, ...);
-  224/225 of the cache pass. F8112DA0A31358BC differs on 83 values: its Samples sit in
+  =only keeps emitted code all session (compare screenshots against =0; creates are slow in
+  that mode, ~46 ms: the driver compiles the bulky emitted code at draw time). Vertex shaders
+  with a prepared template use it first; memexport and vertex templates are not emitted.
+  Cold Stage 5 at 4K, no cache: pixel waits over the run 12.0 s -> 0.15 s, vertex 13.2 s ->
+  0.27 s; play window 1% low 12.8 -> 46.6 fps, max frame 264 -> 41 ms.
+  Test: tools/run_dxbc_diff.ps1 <dir of .translation files> [--vertex|--all] renders every
+  shader on WARP against FXC's compile of the HLSL (pixel: 15 passes: alpha tests, swizzles,
+  param gen, ...; vertex: stream output); 224/225 pixel and 157/157 vertex of the cache pass. F8112DA0A31358BC differs on 83 values: its Samples sit in
   divergent `if (p)` blocks (undefined derivatives). Opcode/operand encodings: Microsoft's
   d3d11TokenizedProgramFormat.hpp (resource dimensions 1D 2, 2D 3, 3D 5, cube 6).
 - The disk cache is preloaded at start (startPreload, half the workers below normal
