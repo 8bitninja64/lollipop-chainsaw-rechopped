@@ -5,3 +5,5 @@
 82572130  # UWorld::SingleLineCheck (script_trace.cpp)
 8253A7C0  # ASH_GameEngine GetMaxTickRate: native PC pacing (frame_pacing.cpp)
 8227DA48  # UObject::ProcessInternal: evaluated script damage arguments (trainer)
+82623FB0  # FPerspectiveMatrix from CalcSceneView: ultrawide Hor+ (frame_pacing.cpp)
+826240B8  # locked-FOV projection from CalcSceneView: ultrawide Hor+ (frame_pacing.cpp)

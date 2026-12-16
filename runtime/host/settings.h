@@ -13,6 +13,7 @@ struct Settings {
     int windowWidth = 1280;
     int windowHeight = 720;
     bool vsync = true;
+    float aspectRatio = 16.0f / 9.0f;  // picture shape, width / height (0 = auto: the monitor's; host/aspect.h)
     float resolutionScale = 1;    // internal resolution multiplier (1 = 720p, 1.5 = 1080p, 2 = 1440p, 3 = 4K)
     int anisotropy = 16;          // texture filtering, 1 = off
     int frameRateLimit = 60;      // 30 = original pacing, 0 = unlimited
@@ -47,6 +48,12 @@ struct Settings {
     // Controller remapping: game control -> the physical button driving it (Xbox names).
     std::map<std::string, std::string> pad;
 };
+
+// Widest aspect_ratio accepted (three 16:9 monitors side by side).
+constexpr float kMaxAspectRatio = 48.0f / 9.0f;
+// "16:9", "21:9", "32:9", "auto" (0) or a number; false if the text is none of these.
+bool parseAspectRatio(const std::string& text, float& aspect);
+std::string aspectRatioText(float aspect);
 
 const Settings& settings();
 // The same settings for the F1 menu (command processor thread), and writing them

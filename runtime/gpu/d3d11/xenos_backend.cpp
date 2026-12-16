@@ -16,6 +16,7 @@
 #include "kernel/kernel.h"
 #include "kernel/control.h"
 #include "host/settings.h"
+#include "host/aspect.h"
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -87,15 +88,30 @@ float4 main(Interpolators input) : SV_Target { return float4(1, 0, 1, 1); }
 
 // Resolve copy: reads source texels with an optional red/blue swap, scaled by the copy's
 // exponent bias (RB_COPY_DEST_INFO bits 16-21: UE3 resolves its HDR scene with 2^-3).
+// MULTISAMPLED averages the samples of only the copied rectangle (ResolveSubresource always
+// resolved the whole EDRAM-sized target: 3840x6144 FP16 at 4K, 3 ms a frame in Killabilly).
 const char* kCopyShader = R"(
+#ifdef MULTISAMPLED
+Texture2DMS<float4> source : register(t0);
+#else
 Texture2D<float4> source : register(t0);
+#endif
 cbuffer Copy : register(b0) { int2 sourceOrigin; int2 destOrigin; uint swap; float scale; int step; uint unused; };
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 float4 ps(float4 position : SV_Position) : SV_Target {
-    float4 color = source.Load(int3((int2(position.xy) - destOrigin) * step + sourceOrigin, 0));
+    int2 coord = (int2(position.xy) - destOrigin) * step + sourceOrigin;
+#ifdef MULTISAMPLED
+    uint width, height, samples;
+    source.GetDimensions(width, height, samples);
+    float4 color = 0.0;
+    for (uint s = 0; s < samples; ++s) color += source.Load(coord, s);
+    color /= float(samples);
+#else
+    float4 color = source.Load(int3(coord, 0));
+#endif
     return (swap ? color.bgra : color) * scale;
 }
 )";
@@ -807,6 +823,7 @@ struct XenosBackend::Impl {
     ID3D11PixelShader* flatShader = nullptr;
     ID3D11VertexShader* copyVertexShader = nullptr;
     ID3D11PixelShader* copyPixelShader = nullptr;
+    ID3D11PixelShader* copyMsPixelShader = nullptr;  // kCopyShader with MULTISAMPLED
     ID3D11PixelShader* colorAliasShader = nullptr;
     ID3D11PixelShader* depthCopyShaders[2] = {};  // single-sample, multisampled source
     ID3D11Buffer* copyConstants = nullptr;
@@ -1174,7 +1191,13 @@ struct XenosBackend::Impl {
     static int emitShaders() {
         static const int value = [] {
             char setting[8]{};
+            // vkd3d ignores optimization flags, so an "optimized" upgrade is the same code compiled
+            // again (and new pipelines in DXVK): Linux keeps the emitted code.
+#ifdef _WIN32
             if (!GetEnvironmentVariableA("LOLLIPOP_DXBC_EMIT", setting, sizeof(setting))) return 1;
+#else
+            if (!GetEnvironmentVariableA("LOLLIPOP_DXBC_EMIT", setting, sizeof(setting))) return 2;
+#endif
             return setting[0] == '0' ? 0 : std::strcmp(setting, "only") == 0 ? 2 : 1;
         }();
         return value;
@@ -1183,7 +1206,11 @@ struct XenosBackend::Impl {
     static bool quickShaders() {
         static const bool value = [] {
             char setting[8]{};
+#ifdef _WIN32
             return !(GetEnvironmentVariableA("LOLLIPOP_QUICK_SHADERS", setting, sizeof(setting)) && setting[0] == '0');
+#else
+            return GetEnvironmentVariableA("LOLLIPOP_QUICK_SHADERS", setting, sizeof(setting)) && setting[0] == '1';
+#endif
         }();
         return value;
     }
@@ -1243,7 +1270,7 @@ struct XenosBackend::Impl {
         }();
         if (!dumpDirectory.empty()) {
             wchar_t name[40];
-            swprintf(name, 40, L"\\%016llX.%ls.hlsl", (unsigned long long)hash, type == xenos::ShaderType::Pixel ? L"ps" : L"vs");
+            swprintf(name, 40, L"/%016llX.%ls.hlsl", (unsigned long long)hash, type == xenos::ShaderType::Pixel ? L"ps" : L"vs");
             if (std::FILE* file = _wfopen((dumpDirectory + name).c_str(), L"wb")) {
                 std::fwrite(translated.hlsl.data(), 1, translated.hlsl.size(), file);
                 std::fclose(file);
@@ -1358,11 +1385,17 @@ struct XenosBackend::Impl {
     // size; guest coordinates are scaled only where they meet host resources.
     // Fractional at 1.5 (1080p): guest coordinates round to host pixels the same way
     // everywhere, so neighboring rectangles (tiles, resolves) still meet exactly.
+    // Ultrawide (host/aspect.h): horizontally everything is wideFactor times wider still, so the
+    // game's wider camera aspect lands on square host pixels (2D: squeezeX below).
     const float renderScale = std::clamp(host::settings().resolutionScale, 1.0f, 4.0f);
-    LONG scaled(LONG value) const { return LONG(std::lround(double(value) * renderScale)); }
-    UINT scaled(UINT value) const { return UINT(std::lround(double(value) * renderScale)); }
+    const float wideFactor = host::wideFactor();
+    const float renderScaleX = renderScale * wideFactor;
+    LONG scaledX(LONG value) const { return LONG(std::lround(double(value) * renderScaleX)); }
+    UINT scaledX(UINT value) const { return UINT(std::lround(double(value) * renderScaleX)); }
+    LONG scaledY(LONG value) const { return LONG(std::lround(double(value) * renderScale)); }
+    UINT scaledY(UINT value) const { return UINT(std::lround(double(value) * renderScale)); }
     D3D11_RECT scaled(const D3D11_RECT& rect) const {
-        return {scaled(rect.left), scaled(rect.top), scaled(rect.right), scaled(rect.bottom)};
+        return {scaledX(rect.left), scaledY(rect.top), scaledX(rect.right), scaledY(rect.bottom)};
     }
 
     // ---- MSAA override -----------------------------------------------------------------
@@ -1408,6 +1441,7 @@ struct XenosBackend::Impl {
         // Single-sample copy used by resolves of multisampled targets.
         ID3D11Texture2D* resolveScratch = nullptr;
         ID3D11ShaderResourceView* resolveScratchView = nullptr;
+        ID3D11ShaderResourceView* multisampleView = nullptr;  // color targets with host MSAA
         ID3D11ShaderResourceView* view = nullptr;  // single-sample targets only
         ID3D11ShaderResourceView* depthView = nullptr;  // depth targets (multisampled or not)
         UINT width = 0, height = 0, samples = 1;
@@ -1430,7 +1464,7 @@ struct XenosBackend::Impl {
             const uint32_t constants[4] = {format == 3 ? 1u : 0u, 0, 0, 0};
             writeBuffer(copyConstants, constants, sizeof(constants));
             context->OMSetRenderTargets(1, &target.color, nullptr);
-            const D3D11_VIEWPORT viewport{0, 0, float(scaled(target.width)), float(scaled(target.height)), 0, 1};
+            const D3D11_VIEWPORT viewport{0, 0, float(scaledX(target.width)), float(scaledY(target.height)), 0, 1};
             context->RSSetViewports(1, &viewport);
             context->RSSetState(nullptr);
             context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
@@ -1470,8 +1504,8 @@ struct XenosBackend::Impl {
         D3D11_TEXTURE2D_DESC desc{};
         const uint32_t guestHeight = (std::max)(16u, height / (samples >= 2 ? 2 : 1));
         const uint32_t hostSamples = samples == 2 ? msaaSamples : samples;
-        desc.Width = scaled(UINT(pitch));
-        desc.Height = scaled(UINT(guestHeight));
+        desc.Width = scaledX(UINT(pitch));
+        desc.Height = scaledY(UINT(guestHeight));
         desc.MipLevels = 1;
         desc.ArraySize = 1;
         desc.SampleDesc.Count = hostSamples;
@@ -1503,11 +1537,16 @@ struct XenosBackend::Impl {
         } else {
             device->CreateRenderTargetView(target.texture, nullptr, &target.color);
             if (hostSamples > 1) {
-                desc.SampleDesc.Count = 1;
-                desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                device->CreateTexture2D(&desc, nullptr, &target.resolveScratch);
-                if (target.resolveScratch)
-                    device->CreateShaderResourceView(target.resolveScratch, nullptr, &target.resolveScratchView);
+                // Resolves read the samples in the copy shader; the scratch for ResolveSubresource
+                // only exists if that view cannot be made.
+                if (FAILED(device->CreateShaderResourceView(target.texture, nullptr, &target.multisampleView)) ||
+                    !copyMsPixelShader) {
+                    desc.SampleDesc.Count = 1;
+                    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    device->CreateTexture2D(&desc, nullptr, &target.resolveScratch);
+                    if (target.resolveScratch)
+                        device->CreateShaderResourceView(target.resolveScratch, nullptr, &target.resolveScratchView);
+                }
             } else {
                 device->CreateShaderResourceView(target.texture, nullptr, &target.view);
             }
@@ -1578,8 +1617,8 @@ struct XenosBackend::Impl {
         }
         if (!entry.texture) {
             D3D11_TEXTURE2D_DESC desc{};
-            desc.Width = nativeSize ? width : scaled(UINT(width));
-            desc.Height = nativeSize ? height : scaled(UINT(height));
+            desc.Width = nativeSize ? width : scaledX(UINT(width));
+            desc.Height = nativeSize ? height : scaledY(UINT(height));
             desc.MipLevels = 1;
             desc.ArraySize = 1;
             desc.Format = format;
@@ -1649,8 +1688,8 @@ struct XenosBackend::Impl {
         if (entry.volume && entry.volumeFrame == entry.sliceFrame && entry.volumeSlices == depth) return entry.volumeView;
         D3D11_TEXTURE2D_DESC slice{};
         entry.slices[0]->GetDesc(&slice);
-        const UINT w = (std::min)(entry.nativeSize ? width : scaled(width), slice.Width);
-        const UINT h = (std::min)(entry.nativeSize ? height : scaled(height), slice.Height);
+        const UINT w = (std::min)(entry.nativeSize ? width : scaledX(width), slice.Width);
+        const UINT h = (std::min)(entry.nativeSize ? height : scaledY(height), slice.Height);
         D3D11_TEXTURE3D_DESC existing{};
         if (entry.volume) entry.volume->GetDesc(&existing);
         if (!entry.volume || existing.Width != w || existing.Height != h || existing.Depth != depth ||
@@ -1688,6 +1727,17 @@ struct XenosBackend::Impl {
     PostEffects postEffects;
     ID3D11Texture2D* whiteTexture = nullptr;
     ID3D11ShaderResourceView* whiteView = nullptr;
+    // Fallbacks of the type a shader declares (translator: Texture1D/3D/Cube) for textures we do
+    // not make (1D, volumes other than resolved LUTs). A 2D view in another slot type is undefined
+    // in D3D11: NVIDIA and DXVK read zero, AMD's driver the white texel (TenchuZ 99400e9).
+    ID3D11ShaderResourceView* blackView1D = nullptr;
+    ID3D11ShaderResourceView* blackView3D = nullptr;
+    ID3D11ShaderResourceView* blackViewCube = nullptr;
+    ID3D11ShaderResourceView* fallbackView(uint32_t dimension) const {
+        ID3D11ShaderResourceView* view = dimension == 1 ? blackView1D : dimension == 3 ? blackView3D
+                                       : dimension == 4 ? blackViewCube : whiteView;
+        return view ? view : whiteView;
+    }
 
     ID3D11BlendState* blendState(const uint32_t control[4], uint32_t colorMask) {
         const std::array<uint32_t, 5> key{control[0], control[1], control[2], control[3], colorMask};
@@ -1778,7 +1828,7 @@ struct XenosBackend::Impl {
     Impl(D3D11Renderer& r, const std::atomic<uint32_t>* regs, ShaderSource source)
         : renderer(r), device(r.device()), context(r.context()), registers(regs), shaderSource(std::move(source)) {
         logf("[d3d11] render scale %.2f (720p scene %ux%u), guest 2x MSAA -> host %ux, frame cap %d, vsync %d",
-             renderScale, scaled(UINT(1280)), scaled(UINT(720)), msaaSamples,
+             renderScale, scaledX(UINT(1280)), scaledY(UINT(720)), msaaSamples,
              host::settings().frameRateLimit, host::settings().vsync);
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = kRingSize;
@@ -1822,6 +1872,15 @@ struct XenosBackend::Impl {
             device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &copyPixelShader);
         release(code);
         release(errors);
+        {
+            const D3D_SHADER_MACRO multisampled[] = {{"MULTISAMPLED", "1"}, {nullptr, nullptr}};
+            if (SUCCEEDED(D3DCompile(kCopyShader, strlen(kCopyShader), "copyms", multisampled, nullptr, "ps", "ps_5_0", 0, 0,
+                                     &code, &errors)))
+                device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &copyMsPixelShader);
+            else logf("[d3d11] multisampled copy shader: %s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+            release(code);
+            release(errors);
+        }
         if (SUCCEEDED(D3DCompile(kColorAliasShader, sizeof(kColorAliasShader), "coloralias", nullptr, nullptr,
                                  "ps", "ps_5_0", 0, 0, &code, &errors)))
             device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &colorAliasShader);
@@ -1854,6 +1913,33 @@ struct XenosBackend::Impl {
         D3D11_SUBRESOURCE_DATA data{&white, 4, 4};
         device->CreateTexture2D(&texture, &data, &whiteTexture);
         device->CreateShaderResourceView(whiteTexture, nullptr, &whiteView);
+        {
+            const uint32_t black[6] = {};
+            D3D11_SUBRESOURCE_DATA faces[6];
+            for (auto& face : faces) face = {black, 4, 4};
+            D3D11_TEXTURE1D_DESC line{1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_IMMUTABLE,
+                                      D3D11_BIND_SHADER_RESOURCE, 0, 0};
+            ID3D11Texture1D* lineTexture = nullptr;
+            if (SUCCEEDED(device->CreateTexture1D(&line, faces, &lineTexture))) {
+                device->CreateShaderResourceView(lineTexture, nullptr, &blackView1D);
+                lineTexture->Release();
+            }
+            D3D11_TEXTURE3D_DESC volume{1, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_IMMUTABLE,
+                                        D3D11_BIND_SHADER_RESOURCE, 0, 0};
+            ID3D11Texture3D* volumeTexture = nullptr;
+            if (SUCCEEDED(device->CreateTexture3D(&volume, faces, &volumeTexture))) {
+                device->CreateShaderResourceView(volumeTexture, nullptr, &blackView3D);
+                volumeTexture->Release();
+            }
+            D3D11_TEXTURE2D_DESC cube = texture;
+            cube.ArraySize = 6;
+            cube.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
+            ID3D11Texture2D* cubeTexture = nullptr;
+            if (SUCCEEDED(device->CreateTexture2D(&cube, faces, &cubeTexture))) {
+                device->CreateShaderResourceView(cubeTexture, nullptr, &blackViewCube);
+                cubeTexture->Release();
+            }
+        }
         textures.initialize(device, context);
         postEffects.initialize(device, context);
         startPreload();
@@ -1941,7 +2027,7 @@ struct XenosBackend::Impl {
                       ID3D11SamplerState** states) {
         const UINT count = UINT((std::min)(info.textures.size(), size_t(16)));
         for (UINT slot = 0; slot < count; ++slot) {
-            views[slot] = whiteView;
+            views[slot] = fallbackView(info.textures[slot].dimension);
             states[slot] = defaultSampler();
         }
         for (size_t slot = 0; slot < count; ++slot) {
@@ -1985,15 +2071,27 @@ struct XenosBackend::Impl {
                     continue;
                 }
             }
+            // Resolves are 2D and the texture cache makes 2D and cube views: other pairings keep the
+            // fallback of the declared type.
+            const uint32_t shaderDimension = info.textures[slot].dimension;
+            const bool cacheMatches = (shaderDimension == 2 && fetch.dimension() == 1) ||
+                                      (shaderDimension == 4 && fetch.dimension() == 3);
+            if (shaderDimension != 2 && !cacheMatches) {
+                if (traceFrame())
+                    logf("[draw]   texture %u UNSUPPORTED: shader dimension %u (fetch dimension %u format %u %ux%u)",
+                         uint32_t(slot), shaderDimension, fetch.dimension(), fetch.format(), fetch.width(), fetch.height());
+                continue;
+            }
             static const bool noRawDepth = traceEnabled("norawdepth");  // LOLLIPOP_TRACE=norawdepth: comparison
-            if (it != resolved.end() && it->second.view && fetch.format() == 23 && it->second.rawDepthValid && !noRawDepth) {
+            if (shaderDimension == 2 && it != resolved.end() && it->second.view && fetch.format() == 23 &&
+                it->second.rawDepthValid && !noRawDepth) {
                 views[slot] = it->second.rawDepthView;
                 shared.textureScale[slot][0] = float(fetch.width()) / float((std::max)(1u, it->second.width));
                 shared.textureScale[slot][1] = float(fetch.height()) / float((std::max)(1u, it->second.height));
                 if (traceFrame()) logf("[draw]   texture %u uses resolved float depth %08X", uint32_t(slot), it->first);
                 continue;
             }
-            if (it != resolved.end() && it->second.view) {
+            if (shaderDimension == 2 && it != resolved.end() && it->second.view) {
                 if (traceFrame())
                     logf("[draw]   texture %u uses resolved %08X (%ux%u; fetch %ux%u, format %u, exp %d)", uint32_t(slot),
                          it->first, it->second.width, it->second.height, fetch.width(), fetch.height(), fetch.format(),
@@ -2008,7 +2106,12 @@ struct XenosBackend::Impl {
                      fetch.baseAddress(), fetch.format(), fetch.width(), fetch.height(), fetch.swizzle(), fetch.endian(),
                      (fetch.words[0] >> 2) & 0xFF);
             const auto textureStart = stamp();
-            if (auto* view = textures.view(fetch)) {
+            // A cube texture read by a 2D fetch: the hardware addresses the first face, which is an
+            // ordinary 2D surface at the base address (a Stadium material, ps EEA30CD4D67CC2B7).
+            TextureFetch faceFetch = fetch;
+            const bool cubeFace = shaderDimension == 2 && fetch.dimension() == 3;
+            if (cubeFace) faceFetch.words[5] = (faceFetch.words[5] & ~(3u << 9)) | (1u << 9);
+            if (auto* view = cacheMatches ? textures.view(fetch) : cubeFace ? textures.view(faceFetch) : nullptr) {
                 views[slot] = view;
                 // Native SNORM views have already decoded signed texels before filtering.
                 if (fetch.signedFormat() != DXGI_FORMAT_UNKNOWN)
@@ -2058,6 +2161,17 @@ struct XenosBackend::Impl {
         }
     }
 
+    bool sceneComposited = false;  // a scene composite was drawn this frame
+    bool lastFrameComposited = false;
+    uint32_t squeezedDraws = 0;
+    static constexpr float kGuestFrameCenter = 640.0f;  // the 1280-wide front buffer's middle
+    // Draws into a frame-wide target that are 2D: after this frame's composite, or in frames
+    // that have none (judged by the previous frame: the composite comes late in a frame).
+    bool squeezeX(const RenderTarget& target) const {
+        if (wideFactor <= 1.0f || target.width < 1280) return false;
+        return sceneComposited || !lastFrameComposited;
+    }
+
     // A draw with the HDR composites' vertex shader is one only with their input shape: a
     // grading LUT volume on fetch constant 3 (whatever else might share the vertex shader).
     static bool isHdrComposite(uint64_t vsHash, uint64_t psHash, const xenos::ShaderInfo& info) {
@@ -2079,8 +2193,8 @@ struct XenosBackend::Impl {
     ID3D11ShaderResourceView* compositeCopyView = nullptr;
     uint64_t hdrCompositeCalls = 0;  // a fresh cache key per call: the copy's view never changes
     void processAfterHdrComposite(const RenderTarget& target, const D3D11_RECT& scissor) {
-        UINT width = (std::min)(UINT(scissor.right), scaled(UINT(target.width)));
-        UINT height = (std::min)(UINT(scissor.bottom), scaled(UINT(target.height)));
+        UINT width = (std::min)(UINT(scissor.right), scaledX(UINT(target.width)));
+        UINT height = (std::min)(UINT(scissor.bottom), scaledY(UINT(target.height)));
         if (scissor.left || scissor.top || target.samples != 1 || !width || !height || !target.texture) {
             postEffects.skipped("the HDR composite does not cover a single-sample target");
             return;
@@ -2099,7 +2213,7 @@ struct XenosBackend::Impl {
         if (depth) {
             D3D11_TEXTURE2D_DESC depthDesc{};
             depth->texture->GetDesc(&depthDesc);
-            const UINT targetWidth = scaled(UINT(target.width)), targetHeight = scaled(UINT(target.height));
+            const UINT targetWidth = scaledX(UINT(target.width)), targetHeight = scaledY(UINT(target.height));
             if (depthDesc.Width <= targetWidth && depthDesc.Height <= targetHeight) {
                 width = depthDesc.Width;
                 height = depthDesc.Height;
@@ -2471,7 +2585,7 @@ struct XenosBackend::Impl {
                 if (flags) {
                     const D3D11_RECT hostRect = scaled(rect);
                     if (!rectangleDepthClear.draw(device, context, depthView,
-                            scaled(firstTarget->width), scaled(firstTarget->height), hostRect,
+                            scaledX(firstTarget->width), scaledY(firstTarget->height), hostRect,
                             flags, depth, UINT8(stencil), UINT8(stencil >> 16)))
                         logf("[d3d11] failed to create rectangle depth/stencil clear pipeline");
                 }
@@ -2589,6 +2703,14 @@ struct XenosBackend::Impl {
         const bool nativeLookup = nativeShadow || isColorLookupAtlas(firstTarget->format, firstTarget->samples, depthControl,
                                                      scale[0], scale[1], offset[0], offset[1]);
         firstTarget->nativeLookup = nativeLookup;
+        // Ultrawide: 2D (the HUD after the scene composite; whole frames without one: menus,
+        // movies, loading screens) is squeezed back to 16:9 around the picture's middle.
+        const bool squeeze = !nativeLookup && squeezeX(*firstTarget);
+        if (squeeze) {
+            ++squeezedDraws;
+            scale[0] /= wideFactor;
+            offset[0] = kGuestFrameCenter + (offset[0] - kGuestFrameCenter) / wideFactor;
+        }
         if ((reg(reg::PA_SU_SC_MODE_CNTL) >> 16) & 1) {
             const uint32_t windowOffset = reg(reg::PA_SC_WINDOW_OFFSET);
             offset[0] += float(int32_t(windowOffset << 17) >> 17);
@@ -2733,8 +2855,8 @@ struct XenosBackend::Impl {
             bound.depth = depthView;
             forgetTextureBindings();
         }
-        const D3D11_VIEWPORT viewport{0, 0, nativeLookup ? width : float(scaled(UINT(width))),
-                                     nativeLookup ? height : float(scaled(UINT(height))), 0, 1};
+        const D3D11_VIEWPORT viewport{0, 0, nativeLookup ? width : float(scaledX(UINT(width))),
+                                     nativeLookup ? height : float(scaledY(UINT(height))), 0, 1};
         if (!bound.valid || std::memcmp(&viewport, &bound.viewport, sizeof(viewport)) != 0) {
             context->RSSetViewports(1, &viewport);
             bound.viewport = viewport;
@@ -2750,6 +2872,13 @@ struct XenosBackend::Impl {
             scissor.right = (std::max)(LONG(0), scissor.right + dx);
             scissor.top = (std::max)(LONG(0), scissor.top + dy);
             scissor.bottom = (std::max)(LONG(0), scissor.bottom + dy);
+        }
+        if (squeeze) {  // HUD clip rectangles follow their squeezed elements
+            auto squeezed = [&](LONG x) {
+                return LONG(std::lround(kGuestFrameCenter + (float(x) - kGuestFrameCenter) / wideFactor));
+            };
+            scissor.left = (std::max)(LONG(0), squeezed(scissor.left));
+            scissor.right = (std::max)(scissor.left, squeezed(scissor.right));
         }
         if (aliased4x) {
             scissor.left *= 2;
@@ -3022,6 +3151,7 @@ struct XenosBackend::Impl {
             }
         }
         const bool hdrComposite = ps && isHdrComposite(vsHash, psHash, ps->info);
+        if (hdrComposite || psHash == kSceneCompositeShader) sceneComposited = true;
         if (hdrComposite && postEffects.enabled()) processAfterHdrComposite(*firstTarget, hostScissor);
         if ((psHash == kSceneCompositeShader || hdrComposite) && renderer.hdrOutput()) copySceneOnly(*firstTarget, hostScissor);
         addTime(hostTime[5], drawStart);
@@ -3187,7 +3317,8 @@ struct XenosBackend::Impl {
         const D3D11_RECT clearRect = rect;
         if (source && command != 3 && rect.right > rect.left && rect.bottom > rect.top) {
             const bool nativeLookup = source->nativeLookup;
-            auto resolveCoordinate = [&](LONG value) { return nativeLookup ? value : scaled(value); };
+            auto resolveX = [&](LONG value) { return nativeLookup ? value : scaledX(value); };
+            auto resolveY = [&](LONG value) { return nativeLookup ? value : scaledY(value); };
             rect.right = (std::min)(LONG(source->width) / step, rect.right);
             rect.bottom = (std::min)(LONG(source->height) / step, rect.bottom);
             const uint32_t destination = reg(reg::RB_COPY_DEST_BASE) & 0x1FFFFFFF;
@@ -3238,7 +3369,10 @@ struct XenosBackend::Impl {
                     ID3D11Texture2D* single = nullptr;
                     ID3D11ShaderResourceView* sourceView = depthSource ? source->depthView : source->view;
                     ID3D11PixelShader* copyShader = depthSource ? depthCopyShaders[source->samples > 1] : copyPixelShader;
-                    if (source->samples > 1 && !depthSource) {
+                    if (source->samples > 1 && !depthSource && source->multisampleView) {
+                        sourceView = source->multisampleView;
+                        copyShader = copyMsPixelShader;
+                    } else if (source->samples > 1 && !depthSource) {
                         if (!source->resolveScratch) return;
                         context->ResolveSubresource(source->resolveScratch, 0, source->texture, 0, source->format);
                         single = source->resolveScratch;
@@ -3257,14 +3391,14 @@ struct XenosBackend::Impl {
                     const float scale = depthSource || (floatDest && !applyFloatResolveBias) ? 1.0f : std::ldexp(1.0f, bias);
                     int32_t scaleBits;
                     std::memcpy(&scaleBits, &scale, 4);
-                    const int32_t constants[8] = {int32_t(resolveCoordinate(rect.left * step)), int32_t(resolveCoordinate(rect.top * step)),
-                                                  int32_t(resolveCoordinate(LONG(destX))), int32_t(resolveCoordinate(LONG(destY))),
+                    const int32_t constants[8] = {int32_t(resolveX(rect.left * step)), int32_t(resolveY(rect.top * step)),
+                                                  int32_t(resolveX(LONG(destX))), int32_t(resolveY(LONG(destY))),
                                                   swap || float24 ? 1 : 0, scaleBits, int32_t(step), 0};
                     writeBuffer(copyConstants, constants, sizeof(constants));
                     context->OMSetRenderTargets(1, &target->target, nullptr);
-                    const D3D11_VIEWPORT viewport{float(resolveCoordinate(LONG(destX))), float(resolveCoordinate(LONG(destY))),
-                                                  float(resolveCoordinate(rect.right) - resolveCoordinate(rect.left)),
-                                                  float(resolveCoordinate(rect.bottom) - resolveCoordinate(rect.top)), 0, 1};
+                    const D3D11_VIEWPORT viewport{float(resolveX(LONG(destX))), float(resolveY(LONG(destY))),
+                                                  float(resolveX(rect.right) - resolveX(rect.left)),
+                                                  float(resolveY(rect.bottom) - resolveY(rect.top)), 0, 1};
                     context->RSSetViewports(1, &viewport);
                     context->RSSetState(nullptr);
                     context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
@@ -3480,8 +3614,8 @@ struct XenosBackend::Impl {
 
     void copySceneOnly(const RenderTarget& target, const D3D11_RECT& scissor) {
         // The front buffer is resolved from the target's top left corner.
-        const UINT width = (std::min)(UINT(scissor.right), scaled(UINT(target.width)));
-        const UINT height = (std::min)(UINT(scissor.bottom), scaled(UINT(target.height)));
+        const UINT width = (std::min)(UINT(scissor.right), scaledX(UINT(target.width)));
+        const UINT height = (std::min)(UINT(scissor.bottom), scaledY(UINT(target.height)));
         if (scissor.left || scissor.top || target.samples != 1 || !width || !height) return;
         D3D11_TEXTURE2D_DESC desc{};
         if (sceneOnly) sceneOnly->GetDesc(&desc);
@@ -3658,7 +3792,7 @@ struct XenosBackend::Impl {
         if (it != resolved.end() && sceneOnly && sceneOnlyFrame == frames) {
             D3D11_TEXTURE2D_DESC desc{};
             sceneOnly->GetDesc(&desc);
-            if (desc.Width == scaled(UINT(it->second.width)) && desc.Height == scaled(UINT(it->second.height)))
+            if (desc.Width == scaledX(UINT(it->second.width)) && desc.Height == scaledY(UINT(it->second.height)))
                 scene = sceneOnlyView;
         }
         gpuPass(kPassPresent);
@@ -3713,6 +3847,9 @@ struct XenosBackend::Impl {
         draws = 0;
         tileDraws[0] = tileDraws[1] = resolves = 0;
         std::fill(std::begin(dropped), std::end(dropped), 0);
+        lastFrameComposited = sceneComposited;
+        sceneComposited = false;
+        squeezedDraws = 0;
         ++frames;
         selectedCaptureCount = 0;
         updateHotPages();
@@ -3790,6 +3927,9 @@ namespace {
 // shader cache: creating a template's vertex shader the first time costs the driver
 // 100-300 ms; after that it comes from the driver's disk cache in a few ms.
 ID3D11Device* createWarmingDevice() {
+#ifndef _WIN32
+    return nullptr;  // DXVK compiles pipelines at draw time: a second device warms nothing
+#endif
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
     IDXGIAdapter1* preferred = nullptr;
     IDXGIFactory6* factory6 = nullptr;

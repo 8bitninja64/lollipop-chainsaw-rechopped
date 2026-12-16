@@ -324,6 +324,20 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   shader's constants. Level-select routes from the Cathedral cursor: Killabilly right,
   Stadium right x2, Highschool right x2 down, Farm right x2 up, Fulci right x2 up left,
   Parking down; then a, 2.5 s, a, ~40 s load, start, a.
+- Aspect ratio ([graphics] aspect_ratio, F1 > Graphics, LOLLIPOP_ASPECT_RATIO=21:9 etc.;
+  host/aspect.*): Hor+ widening. FPerspectiveMatrix sub_82623FB0 (f1 half FOV X, f3 mult X; M00
+  at +0) and the locked-FOV variant sub_826240B8 are overridden in frame_pacing.cpp; only the main
+  view's calls from sub_8261FEE0 (CalcSceneView, return addresses 0x82620454 / 0x82620378) get M00
+  divided by host::wideFactor() (other callers such as sub_82633A00 keep theirs). The renderer
+  letterboxes to the picture aspect, the HUD stays 16:9 in the middle, post effects use the
+  wider box (boxWidth). 16:9 is untouched (factor <= 1 does nothing).
+- A cube texture fetched by a 2D sample (Stadium ps EEA30CD4D67CC2B7, DXT 256x256) reads face 0,
+  as Xenos does: xenos_backend binds the fetch as dimension 2D (was the black fallback).
+  Fallback views are typed per dimension (1D/3D/cube black views), never a 2D view for a cube.
+- MSAA resolves read the multisampled target directly over the copied region (Texture2DMS copy
+  shader, MULTISAMPLED) instead of ResolveSubresource of the whole target; no measured gain.
+- 4K numbers on this laptop are thermally limited (RTX 3070 Laptop at 86-88 C runs 1.2-1.4 GHz;
+  identical 4K runs varied 24-52 fps). bench.sh logs nvidia-smi: compare only runs at similar clocks.
 - HDR: ResizeBuffers needs the back buffer unbound (the F1 menu re-presents). The HUD mask
   is a copy of the composite's target taken right after the composite (the HUD follows in
   the same target); the present's blit writes "still matches" into alpha
@@ -358,6 +372,9 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   22.04 container, CI), tools/package_linux.sh (LOLLIPOP_MAX_GLIBC=2.35). Dependencies:
   tools/install_linux_deps.sh (apt), tools/setup_linux_deps.sh (pinned sources into
   build/deps-linux or LOLLIPOP_DEPS_DIR; work tree LOLLIPOP_DEPS_WORK, default ~/tenchu-deps).
+- 2026-12-16: the runtime builds again on WSL (clang 21, TenchuZ's build/deps-linux); every
+  translated shader of a Killabilly dump (915) and all embedded runtime shaders compile with
+  vkd3d. The Linux module + lavapipe run were not redone.
 - WSL testing (Ubuntu 26.04, lavapipe, WSLg): scripts in build/linux (build_runtime.sh,
   module_build.sh, run_title.sh with a control file; nav_hideout.txt). Copy saves into
   ~/.local/share/LollipopChainsawRecomp/content or the game starts at character creation.
