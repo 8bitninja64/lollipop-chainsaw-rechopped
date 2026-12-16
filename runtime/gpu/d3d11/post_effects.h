@@ -29,7 +29,7 @@ public:
     void noteProjection(const float* constants, float zScale, float zOffset);
     // The composite's scene input with the effects applied (a texture of the same size and
     // format), or nullptr to leave the frame as the title drew it. scene is the resolved
-    // RGBA8 scene, depth the resolved R32 depth (20e4 floats as unorm, xenos_backend.cpp
+    // RGBA8 (gamma) or FP16 (linear HDR, before the tone map) scene, depth the resolved R32 depth (20e4 floats as unorm, xenos_backend.cpp
     // Float20e4AsUnorm) of the same size. generation changes whenever guest resolves ran,
     // so a second composite of the same inputs reuses the result.
     ID3D11ShaderResourceView* processScene(ID3D11Texture2D* scene, ID3D11ShaderResourceView* sceneView,

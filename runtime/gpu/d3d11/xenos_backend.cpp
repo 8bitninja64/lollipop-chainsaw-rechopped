@@ -234,6 +234,11 @@ D3D11_COMPARISON_FUNC comparison(uint32_t function) {
 // into the 1280-pitch target): the last 3D draw of a gameplay frame; the HUD follows it
 // in the same target, then the target is resolved to the front buffer.
 constexpr uint64_t kSceneCompositeShader = 0x7582CB38B8D839B4ull;
+// The HDR scene composite of Stage 5 (and other night stages): DOF lerp, bloom, tone map,
+// grain and the grading LUT in one full-screen pass over the FP16 linear scene on fetch
+// constant 0. It reads no depth: the frame's full-size float depth resolve (taken for fog,
+// soft particles and the DOF gather) stands in.
+constexpr uint64_t kSceneCompositeHdrShader = 0xB8E03C77A398F0AAull;
 // The bloom chain's first step: 16 taps of the 1280x720 scene (fetch constant 1) into 320x180.
 constexpr uint64_t kBloomShrinkShader = 0x723D9B291D342106ull;
 
@@ -2048,6 +2053,37 @@ struct XenosBackend::Impl {
         }
     }
 
+    // The HDR composite (kSceneCompositeHdrShader): the FP16 scene on fetch constant 0, and
+    // this frame's full-size float depth resolve, which the composite itself does not read.
+    void substituteHdrCompositeScene(const xenos::ShaderInfo& info, ID3D11ShaderResourceView** views, UINT count) {
+        int sceneSlot = -1;
+        for (UINT slot = 0; slot < count; ++slot)
+            if (info.textures[slot].fetchConstant == 0) sceneSlot = int(slot);
+        ResolvedTexture* scene = sceneSlot >= 0 ? resolvedBinding(info, UINT(sceneSlot)) : nullptr;
+        if (!scene || views[sceneSlot] != scene->view) {
+            postEffects.skipped("the HDR composite does not read a resolved scene");
+            return;
+        }
+        ResolvedTexture* depth = nullptr;
+        if (sceneDepthFrame == frames) {
+            auto it = resolved.find(sceneDepthAddress);
+            if (it != resolved.end() && it->second.view && it->second.format == DXGI_FORMAT_R32_FLOAT) depth = &it->second;
+        }
+        if (!depth) {
+            postEffects.skipped("no full depth resolve this frame");
+            return;
+        }
+        gpuPass(kPassPostFx);
+        auto* view = postEffects.processScene(scene->texture, scene->view, depth->texture, depth->view, resolveGeneration);
+        if (!view) return;
+        views[sceneSlot] = view;
+        forgetBoundState();
+        if (dumpFrame()) {
+            CreateDirectoryA("build/resolved", nullptr);
+            saveTexture(postEffects.output(), "build/resolved/postfx_scene.bmp");
+        }
+    }
+
     // Stable bloom ([graphics] stable_bloom): at resolution scales above 1 the bloom shrink
     // reads the scene box-filtered back to its guest size, the footprint its taps were made
     // for (post_effects.h). Normalized UVs, so the binding's texture scale stays right.
@@ -2556,6 +2592,8 @@ struct XenosBackend::Impl {
         }
         if (ps && psHash == kSceneCompositeShader) {
             if (postEffects.enabled()) substituteCompositeScene(ps->info, pixelViews, pixelViewCount);
+        } else if (ps && psHash == kSceneCompositeHdrShader) {
+            if (postEffects.enabled()) substituteHdrCompositeScene(ps->info, pixelViews, pixelViewCount);
         } else if (ps && psHash == kBloomShrinkShader) {
             if (renderScale >= 2 && host::settings().stableBloom)
                 substituteBloomSource(ps->info, pixelViews, pixelViewCount);
@@ -2919,7 +2957,7 @@ struct XenosBackend::Impl {
                 release(resource);
             }
         }
-        if (psHash == kSceneCompositeShader && renderer.hdrOutput()) copySceneOnly(*firstTarget, hostScissor);
+        if ((psHash == kSceneCompositeShader || psHash == kSceneCompositeHdrShader) && renderer.hdrOutput()) copySceneOnly(*firstTarget, hostScissor);
         addTime(hostTime[5], drawStart);
         if (statistics) {
             context->End(statistics);
@@ -2984,6 +3022,9 @@ struct XenosBackend::Impl {
     const bool flickerLog = traceEnabled("flickerlog") || traceEnabled("blackwatch");
     const bool tracePostFx = traceEnabled("postfx");
     uint64_t resolveGeneration = 0;  // counts every resolve (post effects reuse results within one)
+    // The last full float depth resolve (20e4 as unorm) of this frame: frames counts swaps.
+    uint32_t sceneDepthAddress = 0;
+    uint64_t sceneDepthFrame = ~0ull;
     std::vector<std::string> frameLog, previousFrameLog;  // flickerlog: this and the last good frame
     // Draws skipped since the last swap: mode, count, shader, indices, target, upload, primitive.
     uint64_t dropped[7] = {};
@@ -3171,6 +3212,10 @@ struct XenosBackend::Impl {
                     context->PSSetConstantBuffers(0, 1, &copyConstants);
                     context->Draw(3, 0);
                     target->rawDepthValid = false;
+                    if (depthSource && float24 && destX == 0 && destY == 0) {
+                        sceneDepthAddress = base;  // the HDR composite's stand-in depth
+                        sceneDepthFrame = frames;
+                    }
                     if (depthSource && float24) {
                         D3D11_TEXTURE2D_DESC desc{};
                         target->texture->GetDesc(&desc);
