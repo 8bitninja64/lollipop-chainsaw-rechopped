@@ -76,9 +76,7 @@ private:
     struct Recent {
         Key key{};
         Entry* entry = nullptr;
-        uint64_t generation = 0;  // valid only while equal to recentGeneration_
     };
-    uint64_t recentGeneration_ = 1;
     static constexpr uint32_t kRecentSlots = 4096;  // power of two
     Recent recent_[kRecentSlots];
     // Uploads by content: the title re-creates the same texture data at other or the

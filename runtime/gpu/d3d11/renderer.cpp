@@ -722,8 +722,21 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
         static auto lastGameFrame = std::chrono::steady_clock::now();
         static bool consecutive = false;
         const auto now = std::chrono::steady_clock::now();
-        if (!repeat && consecutive)
-            logf("[frametime] %.3f ms", std::chrono::duration<double, std::milli>(now - lastGameFrame).count());
+        // Written in batches of 32 lines: a write per frame to the unbuffered stderr cost the
+        // command processor ~10% at 120 fps and above (the numbers measured themselves).
+        static std::string pending;
+        static int pendingLines = 0;
+        if (!repeat && consecutive) {
+            char line[48];
+            snprintf(line, sizeof(line), "%s[frametime] %.3f ms", pending.empty() ? "" : "\n",
+                     std::chrono::duration<double, std::milli>(now - lastGameFrame).count());
+            pending += line;
+            if (++pendingLines >= 32) {
+                logf("%s", pending.c_str());
+                pending.clear();
+                pendingLines = 0;
+            }
+        }
         consecutive = !repeat; // Don't report the entire menu pause as a game-frame hitch.
         lastGameFrame = now;
     }

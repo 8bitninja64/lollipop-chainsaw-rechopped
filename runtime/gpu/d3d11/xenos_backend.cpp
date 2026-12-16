@@ -650,19 +650,43 @@ struct XenosBackend::Impl {
         const UINT aligned = (size + 255) & ~255u;
         // Float constant blocks bind all 256 constants even when fewer are written.
         const UINT bound = slot == 2 ? aligned : 256 * 16;
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(context->Map(constantRing, 0, constantRingStarted ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD,
-                                0, &mapped)))
-            return;
+        if (!constantMapped) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(context->Map(constantRing, 0,
+                                    constantRingStarted ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+                return;
+            constantMapped = static_cast<uint8_t*>(mapped.pData);
+        }
         constantRingStarted = true;
-        std::memcpy(static_cast<uint8_t*>(mapped.pData) + constantOffset, data, size);
-        context->Unmap(constantRing, 0);
+        std::memcpy(constantMapped + constantOffset, data, size);
         constantFirst[slot] = constantOffset / 16;
         constantCount[slot] = bound / 16;
         constantData[slot] = data;
         constantSize[slot] = size;
         constantOffset += aligned;
-        bindConstantBlock(slot);
+        if (constantBatch) {
+            pendingConstantBinds |= 1u << slot;
+        } else {
+            context->Unmap(constantRing, 0);
+            constantMapped = nullptr;
+            bindConstantBlock(slot);
+        }
+    }
+
+    // A draw's constant writes share one Map of the ring; the blocks bind after the Unmap.
+    uint8_t* constantMapped = nullptr;
+    bool constantBatch = false;
+    uint32_t pendingConstantBinds = 0;
+    void beginConstantBatch() { constantBatch = true; }
+    void endConstantBatch() {
+        constantBatch = false;
+        if (constantMapped) {
+            context->Unmap(constantRing, 0);
+            constantMapped = nullptr;
+        }
+        for (int slot = 0; slot < 3; ++slot)
+            if ((pendingConstantBinds >> slot) & 1) bindConstantBlock(slot);
+        pendingConstantBinds = 0;
     }
 
     // Fences the quarter two back and waits until the GPU is done with the one entered.
@@ -2828,6 +2852,7 @@ struct XenosBackend::Impl {
         } else if (ps && (rectangles || count <= 6) && tracePostFx && firstTarget->samples == 1 && pixelViewCount >= 2) {
             noteCompositeCandidate(psHash, ps->info, pixelViewCount, *firstTarget);
         }
+        beginConstantBatch();
         if (!bound.sharedValid || std::memcmp(&shared, &bound.shared, sizeof(shared)) != 0) {
             bound.shared = shared;
             bound.sharedValid = true;
@@ -2877,6 +2902,7 @@ struct XenosBackend::Impl {
         };
         updateConstants(0, vs, lastVertexConstants, constantRegisters);
         if (ps) updateConstants(1, ps, lastPixelConstants, constantRegisters + 1024);
+        endConstantBatch();
         addTime(hostTime[4], constantsStart);
         // LOLLIPOP_TRACE=judder: the first static-mesh draw's view-projection rows (c0-c3) per
         // frame, to follow where the player lands on screen (pair with trace 'playerpos').
