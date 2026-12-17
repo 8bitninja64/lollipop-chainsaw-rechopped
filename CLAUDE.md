@@ -355,6 +355,13 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   movie: package unpack with disc_shaders.cpp's decompressPackage, OptionMenu_kis_common.xxx.
   The F1 menu reads the physical pad, not the control file: test it with keys posted to the
   LollipopChainsawRecomp window class (the console window also belongs to the process).
+  Font: every text field of the movie draws embedded outlines (DefineEditText useOutlines) of
+  $AshUIFont01, imported from the disc's UI_Fontlib/gfxfontlib.swf (UI_Fontlib_<LANG>_SF.xxx:
+  Arial Narrow 7,648 glyphs, FTT-NewCinemaA/FTT-Cezanne/Comic Sans 918-1,125, CCJoeKubert ~115).
+  Scaleform is guest code and the runtime has no host font provider, so the page looks the same on
+  Windows and Linux. Checked 2026-12-17: INT, DEU and RUS libraries cover every character of the
+  page's labels and values; a character outside them would draw nothing on every system, so keep
+  new labels to plain ASCII (or check them against the fontlib's code tables).
 - Aspect ratio ([graphics] aspect_ratio, F1 > Graphics, LOLLIPOP_ASPECT_RATIO=21:9 etc.;
   host/aspect.*): Hor+ widening. FPerspectiveMatrix sub_82623FB0 (f1 half FOV X, f3 mult X; M00
   at +0) and the locked-FOV variant sub_826240B8 are overridden in frame_pacing.cpp; only the main

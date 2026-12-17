@@ -9,6 +9,10 @@
 // by the next ASHUS_GetGameBGMVolume call, whose result the host replaces.
 // The game's rows: 0 Vibration ... 6 Subtitles, 7 the Recomp Settings row added here.
 // On the page, row 0 picks the page and rows 1-7 show its settings.
+//
+// Text is drawn by the game's Scaleform with the disc's own font ($AshUIFont01 from
+// UI_Fontlib/gfxfontlib.swf, embedded outlines), never a system font: the page looks the same on
+// every platform. Keep labels and values to plain ASCII, which that font library covers.
 
 var rcsTl = this;
 var rcsMode = false;
