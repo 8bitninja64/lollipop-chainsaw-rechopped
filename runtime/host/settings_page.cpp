@@ -11,6 +11,7 @@
 #include <functional>
 #include <mutex>
 #include <utility>
+#include <map>
 #include <vector>
 
 namespace lc::audio {
@@ -131,24 +132,29 @@ std::vector<Item> buildItems() {
     add(choice<int>("Graphics", "Texture filtering", &Settings::anisotropy, {1, 2, 4, 8, 16}, {"Off", "2x", "4x", "8x", "16x"}));
     add(range("Graphics", "Sharpening", &Settings::sharpening, 0, 100, 10, "%d%%", "Off"));
     add(range("Graphics", "Scene haze", &Settings::sceneHaze, 0, 100, 10, "%d%%"));
-    add(toggle("Graphics", "Stable bloom", &Settings::stableBloom));
+    add(range("Graphics", "Brightness", &Settings::brightness, 50, 150, 5, "%d%%"));
     add(range("Graphics", "Field of view", &Settings::fieldOfView, 75, 150, 5, "%d%%"));
-    add(toggle("Graphics", "Ambient occlusion", &Settings::ambientOcclusion));
-    add(range("Graphics", "AO strength", &Settings::aoStrength, 0, 200, 10, "%d%%"));
+    add(toggle("Graphics", "Stable bloom", &Settings::stableBloom));
 
-    // Lighting and HDR.
+    // Lighting (ambient occlusion).
+    add(toggle("Lighting", "Ambient occlusion", &Settings::ambientOcclusion));
+    add(range("Lighting", "AO strength", &Settings::aoStrength, 0, 200, 10, "%d%%"));
     add(choice<int>("Lighting", "AO radius", &Settings::aoRadius, {10, 20, 40, 60, 80, 100, 120, 160, 200, 250, 300, 400},
                     {"10", "20", "40", "60", "80", "100", "120", "160", "200", "250", "300", "400"}));
     add(toggle("Lighting", "Indirect light", &Settings::indirectLight));
-    add(toggle("Lighting", "HDR", &Settings::hdr));
-    add(range("Lighting", "HDR peak", &Settings::hdrPeakNits, 400, 4000, 200, "%d nits", "Auto"));
-    add(range("Lighting", "HDR paper white", &Settings::hdrPaperWhiteNits, 80, 400, 20, "%d nits", "Auto"));
-    add(range("Lighting", "HDR highlights", &Settings::hdrHighlights, 0, 200, 10, "%d%%"));
 
-    // Sound and controls.
+    // HDR.
+    add(toggle("HDR", "HDR", &Settings::hdr));
+    add(range("HDR", "HDR peak", &Settings::hdrPeakNits, 400, 4000, 200, "%d nits", "Auto"));
+    add(range("HDR", "HDR paper white", &Settings::hdrPaperWhiteNits, 80, 400, 20, "%d nits", "Auto"));
+    add(range("HDR", "HDR highlights", &Settings::hdrHighlights, 0, 200, 10, "%d%%"));
+
+    // Sound and controls (at most 7 items per page: the movie has 7 rows).
     add(range("Sound & Controls", "Volume", &Settings::volume, 0, 100, 5, "%d%%"));
     add(toggle("Sound & Controls", "Mute", &Settings::mute));
+    add(toggle("Sound & Controls", "Mute in background", &Settings::muteInBackground));
     add(range("Sound & Controls", "Rumble", &Settings::rumble, 0, 100, 10, "%d%%", "Off"));
+    add(range("Sound & Controls", "Stick deadzone", &Settings::stickDeadzone, 0, 30, 5, "%d%%", "Off"));
     {
         std::vector<float> values;
         std::vector<std::string> labels;
@@ -161,8 +167,11 @@ std::vector<Item> buildItems() {
         add(choice<float>("Sound & Controls", "Mouse speed", &Settings::mouseSensitivity, values, labels));
     }
     add(toggle("Sound & Controls", "Invert mouse Y", &Settings::invertMouseY));
-    add(toggle("Sound & Controls", "Skip intro movies", &Settings::skipIntro));
-    add(toggle("Sound & Controls", "Update check", &Settings::updateCheck));
+
+    // Game.
+    add(toggle("Game", "Pause in background", &Settings::pauseInBackground));
+    add(toggle("Game", "Skip intro movies", &Settings::skipIntro));
+    add(toggle("Game", "Update check", &Settings::updateCheck));
 
     // Cheats (start off every session; money, purchases and unlocks persist through autosave).
     add(cheat("Cheats", "Unlimited health", trainer::health));
@@ -198,6 +207,10 @@ std::vector<Item> buildItems() {
     const Settings defaults;
     for (Item& item : items)
         if (item.kind != Kind::Action) item.defaultChoice = item.live ? 0 : item.get(defaults);
+    // The movie has 7 rows per page: an eighth item would never show.
+    std::map<std::string, int> perPage;
+    for (const auto& item : items)
+        if (++perPage[item.page] == 8) logf("[options] page %s has more than 7 items", item.page);
     return items;
 }
 

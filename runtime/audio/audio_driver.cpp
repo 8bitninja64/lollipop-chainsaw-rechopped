@@ -227,10 +227,21 @@ void audioMain() {
     auto next = std::chrono::steady_clock::now();
     bool paused = false;
     for (;;) {
-        // The menu pauses the game: no mixing and no sound until it closes.
-        if (host::overlay::isOpen() != paused) {
+        // The menu (or the window in the background) pauses the game: no mixing and no sound.
+        if (host::gamePaused() != paused) {
             paused = !paused;
             if (outputReady) output.pause(paused);
+        }
+        // mute_in_background: silent while another window is in front.
+        {
+            static bool backgroundMuted = false;
+            const bool mute = host::settings().muteInBackground && !host::windowFocused() &&
+                              GetEnvironmentVariableA("LOLLIPOP_CONTROL", nullptr, 0) == 0;
+            if (mute != backgroundMuted && outputReady) {
+                backgroundMuted = mute;
+                std::lock_guard lock(output.mutex);
+                output.setVolume(mute || host::settings().mute ? 0.0f : host::settings().volume / 100.0f);
+            }
         }
         if (paused) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));

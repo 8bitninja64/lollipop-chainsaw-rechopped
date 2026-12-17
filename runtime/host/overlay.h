@@ -24,6 +24,8 @@ bool isOpen();
 void openFromGame(int section = 0);
 // True once after the menu paused the game (the next frame's time excludes the pause).
 bool takePause();
+// The game paused for another reason (window in the background): the next frame time excludes it.
+void markPaused();
 bool ownsInput();  // the game sees neutral controls (open, or buttons still held from closing)
 // Game's controller read: opens the menu on Back + Start; true when the game must
 // see neutral controls instead (the combo itself never reaches it).

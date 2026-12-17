@@ -173,7 +173,11 @@ bool handleInputMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
         return false;
 #endif
     }
+    case WM_SETFOCUS:
+        setWindowFocused(true);
+        return false;
     case WM_KILLFOCUS:
+        setWindowFocused(false);
         setCapture(s, false);
         s.keys.fill(false);
         return false;

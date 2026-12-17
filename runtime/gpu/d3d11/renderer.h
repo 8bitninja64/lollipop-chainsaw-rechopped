@@ -37,6 +37,7 @@ private:
     DisplayGamma displayGamma_;
     std::mutex displayGammaMutex_;
     bool displayGammaDirty_ = true;
+    int uploadedBrightness_ = 100;
     ID3D11Buffer* displayGammaConstants_ = nullptr;
     // HDR10 output (settings hdr, with Windows HDR on for the window's monitor): the game
     // image and the F1 menu are drawn into SDR textures, then expanded into the HDR back

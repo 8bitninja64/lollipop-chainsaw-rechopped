@@ -391,6 +391,14 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   blurred scene (fetch 2, from D1411FAC8BA2C6E6 on Parking; its alpha is the sharp weight, ~0.5 in
   most of the picture) to the full scene. A variant (maskVariant kind 1000 + percent, 10% steps)
   sets that alpha to 1 - (1 - a) * percent. The prologue's composite 7582CB38B8D839B4 is not covered.
+- More options (2026-12-17): pause_in_background / mute_in_background ([game]; host::gamePaused() =
+  the F1 menu or an unfocused window, used by VdSwap, the CP's re-present, the audio driver and
+  rumble; never with LOLLIPOP_CONTROL set), F12 screenshots (PNG via SDL_SavePNG into the Pictures
+  known folder\Lollipop Chainsaw, from captureIfRequested before the menu is drawn), brightness
+  ([display], 50-150: a gamma curve applied to the title's display table at upload), stick_deadzone
+  ([input], radial, physical pads only). The game's own Options already has camera inversion and
+  vibration. Recomp Settings pages hold at most 7 items (the movie's rows): settings_page logs a page
+  that has more.
 - Frame rate limit -1 = "Match display": activeFrameRateLimit() uses the refresh rate the renderer
   reads every 120 presents (host::setDisplayRefresh; 60 until known).
 - Aspect ratio ([graphics] aspect_ratio, F1 > Graphics, LOLLIPOP_ASPECT_RATIO=21:9 etc.;

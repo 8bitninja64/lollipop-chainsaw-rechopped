@@ -336,6 +336,8 @@ bool drawDisplay(Settings& st) {
         ImGui::TextColored(kGold, "Switching to or from 30 fps applies on the next start.");
     changed |= ImGui::Checkbox("VSync", &st.vsync);
     changed |= ImGui::Checkbox("Show FPS counter", &st.showFps);
+    changed |= ImGui::SliderInt("Brightness", &st.brightness, 50, 150, st.brightness == 100 ? "100%% (original)" : "%d%%");
+    ImGui::TextDisabled("F12 saves a screenshot to Pictures\\Lollipop Chainsaw.");
     // HDR10: switches live; needs Windows HDR ("Use HDR" in Display settings) on this monitor.
     changed |= ImGui::Checkbox("HDR", &st.hdr);
     if (st.hdr && !hdrAvailable())
@@ -519,6 +521,8 @@ bool drawAudio(Settings& st) {
     focusFirstOption();
     if (ImGui::SliderInt("Volume", &st.volume, 0, 100, "%d%%")) changed = true;
     if (ImGui::Checkbox("Mute", &st.mute)) changed = true;
+    changed |= ImGui::Checkbox("Mute in background", &st.muteInBackground);
+    changed |= ImGui::Checkbox("Pause in background", &st.pauseInBackground);
     if (changed) audio::setOutputVolume(st.mute ? 0.0f : st.volume / 100.0f);
     return changed;
 }
@@ -589,6 +593,7 @@ bool drawControls(Settings& st) {
         changed = true;
     }
     changed |= ImGui::SliderInt("Vibration", &st.rumble, 0, 100, st.rumble ? "%d%%" : "off");
+    changed |= ImGui::SliderInt("Stick deadzone", &st.stickDeadzone, 0, 30, st.stickDeadzone ? "%d%%" : "off");
     ImGui::Separator();
     ImGui::TextUnformatted("Keyboard and mouse (player 1):");
     int count = 0;
@@ -900,6 +905,7 @@ void openFromGame(int section) {
     setOpen(true);
 }
 bool takePause() { return g_paused.exchange(false); }
+void markPaused() { g_paused = true; }
 
 bool filterGamePad(uint16_t buttons) {
     static bool comboHeld = false;
@@ -929,6 +935,11 @@ bool handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     // Reserve F1 for the native menu, including while rebinding a game control.
     if (wParam == VK_F1 && (keyDown || message == WM_KEYUP || message == WM_SYSKEYUP)) {
         if (keyDown && !repeat && !g_popupOpen) setOpen(!g_open.load());
+        return true;
+    }
+    // F12: screenshot (PNG in Pictures\Lollipop Chainsaw).
+    if (wParam == VK_F12 && (keyDown || message == WM_KEYUP || message == WM_SYSKEYUP)) {
+        if (keyDown && !repeat) requestScreenshot();
         return true;
     }
     // Esc also opens the menu and frees the captured mouse cursor.

@@ -212,7 +212,7 @@ void inputMain() {
         }
         // The game's motor speeds, scaled by the vibration setting; still while the menu pauses
         // the game (its effects resume when it closes).
-        const bool paused = overlay::isOpen();
+        const bool paused = gamePaused();
         const uint32_t strength = uint32_t(settings().rumble);
         for (int i = 0; i < kPads; ++i) {
             Pad& pad = g.pads[i];

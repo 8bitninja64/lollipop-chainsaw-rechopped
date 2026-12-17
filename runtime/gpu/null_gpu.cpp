@@ -819,7 +819,7 @@ void commandProcessorMain() {
             // last one with the menu over it.
             const auto ready = [] { return gs.ringDwords && gs.registers[kRegRbWptr] != gs.readIndex; };
             while (!gs.wake.wait_for(lock, std::chrono::milliseconds(16), ready)) {
-                if (!host::overlay::isOpen()) continue;
+                if (!host::gamePaused()) continue;
                 lock.unlock();
                 if (auto* active = activeBackend()) active->presentAgain();
                 lock.lock();
@@ -1074,7 +1074,7 @@ LC_IMPORT(VdSwap) {
     }
     // The F1 menu pauses the game here, between two frames; the command processor
     // keeps presenting the last one under the menu.
-    while (host::overlay::isOpen()) {
+    while (host::gamePaused()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     ctx.r3.u64 = 0;

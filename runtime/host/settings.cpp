@@ -1,4 +1,5 @@
 #include "host/settings.h"
+#include "host/overlay.h"
 
 #include <windows.h>
 
@@ -25,6 +26,9 @@ disc =
 update_check = true
 ; Skip the publisher and middleware logo movies at startup (straight to the title screen).
 skip_intro = true
+; Pause the game, and silence it, while its window is not in front (Alt+Tab).
+pause_in_background = true
+mute_in_background = true
 
 [display]
 ; Borderless fullscreen (Alt+Enter or F11 toggles it while playing).
@@ -47,6 +51,8 @@ anisotropic_filtering = 16
 frame_rate_limit = 60
 ; Frame rate counter in the top left corner (also in the F1 menu).
 show_fps = false
+; Picture brightness in percent (50-150; 100 = the original). Blacks and whites stay put.
+brightness = 100
 ; HDR10 output on monitors with Windows HDR turned on: highlights are expanded up to
 ; hdr_peak_nits (0 = the display's own peak); mid tones and the F1 menu sit at
 ; hdr_paper_white_nits (0 = Windows' "SDR content brightness").
@@ -95,6 +101,9 @@ mouse_sensitivity = 1.0
 invert_mouse_y = false
 ; Controller vibration strength in percent (0 = off).
 rumble = 100
+; Extra deadzone of the controller sticks in percent (0-30; 0 = only the game's own), for
+; worn sticks that drift.
+stick_deadzone = 0
 
 ; Controller buttons: each game control (left) is driven by the controller button on
 ; the right, named by position on an Xbox pad: a, b, x, y, lb, rb, lt, rt, start, back,
@@ -175,6 +184,8 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             if (key == "disc") settings.disc = value;
             else if (key == "update_check") settings.updateCheck = parseBool(value);
             else if (key == "skip_intro") settings.skipIntro = parseBool(value);
+            else if (key == "pause_in_background") settings.pauseInBackground = parseBool(value);
+            else if (key == "mute_in_background") settings.muteInBackground = parseBool(value);
         } else if (section == "display") {
             if (key == "fullscreen") settings.fullscreen = parseBool(value);
             else if (key == "window_width") settings.windowWidth = (std::max)(320, std::stoi(value));
@@ -185,6 +196,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "anisotropic_filtering") settings.anisotropy = std::clamp(std::stoi(value), 1, 16);
             else if (key == "frame_rate_limit") settings.frameRateLimit = (std::max)(-1, std::stoi(value));
             else if (key == "show_fps") settings.showFps = parseBool(value);
+            else if (key == "brightness") settings.brightness = std::clamp(std::stoi(value), 50, 150);
             else if (key == "hdr") settings.hdr = parseBool(value);
             else if (key == "hdr_peak_nits") settings.hdrPeakNits = automatic(std::stoi(value), 80, 10000);
             else if (key == "hdr_paper_white_nits") settings.hdrPaperWhiteNits = automatic(std::stoi(value), 80, 1000);
@@ -210,6 +222,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             if (key == "mouse_sensitivity") settings.mouseSensitivity = std::stof(value);
             else if (key == "invert_mouse_y") settings.invertMouseY = parseBool(value);
             else if (key == "rumble") settings.rumble = std::clamp(std::stoi(value), 0, 100);
+            else if (key == "stick_deadzone") settings.stickDeadzone = std::clamp(std::stoi(value), 0, 30);
         } else if (section == "keyboard") {
             settings.keys[key] = value;
         } else if (section == "controller") {
@@ -306,6 +319,22 @@ void setHdrAutoNits(int peak, int paperWhite) {
 int hdrAutoPeakNits() { return hdrAutoPeak.load(std::memory_order_relaxed); }
 int hdrAutoPaperWhiteNits() { return hdrAutoPaperWhite.load(std::memory_order_relaxed); }
 
+static std::atomic<bool> focused{true};
+static std::atomic<bool> screenshotRequested{false};
+void setWindowFocused(bool value) {
+    // Leaving the window pauses like the F1 menu: the next frame time excludes the pause.
+    if (!focused.exchange(value, std::memory_order_relaxed) == !value) return;
+    if (!value && settings().pauseInBackground) overlay::markPaused();
+}
+bool windowFocused() { return focused.load(std::memory_order_relaxed); }
+bool gamePaused() {
+    // Automated runs (control file) never pause: their window is rarely in front.
+    static const bool automated = GetEnvironmentVariableA("LOLLIPOP_CONTROL", nullptr, 0) != 0;
+    return overlay::isOpen() || (settings().pauseInBackground && !windowFocused() && !automated);
+}
+void requestScreenshot() { screenshotRequested.store(true, std::memory_order_relaxed); }
+bool takeScreenshotRequest() { return screenshotRequested.exchange(false, std::memory_order_relaxed); }
+
 static std::atomic<int> displayRefresh{0};
 void setDisplayRefresh(int hertz) { displayRefresh.store(hertz, std::memory_order_relaxed); }
 
@@ -383,6 +412,8 @@ void saveSettings() {
         {"game", "disc", s.disc},
         {"game", "update_check", text(s.updateCheck)},
         {"game", "skip_intro", text(s.skipIntro)},
+        {"game", "pause_in_background", text(s.pauseInBackground)},
+        {"game", "mute_in_background", text(s.muteInBackground)},
         {"display", "fullscreen", text(s.fullscreen)},
         {"display", "vsync", text(s.vsync)},
         {"display", "aspect_ratio", aspectRatioText(s.aspectRatio)},
@@ -390,6 +421,7 @@ void saveSettings() {
         {"display", "anisotropic_filtering", std::to_string(s.anisotropy)},
         {"display", "frame_rate_limit", std::to_string(s.frameRateLimit)},
         {"display", "show_fps", text(s.showFps)},
+        {"display", "brightness", std::to_string(s.brightness)},
         {"display", "hdr", text(s.hdr)},
         {"display", "hdr_peak_nits", std::to_string(s.hdrPeakNits)},
         {"display", "hdr_paper_white_nits", std::to_string(s.hdrPaperWhiteNits)},
@@ -409,6 +441,7 @@ void saveSettings() {
         {"input", "mouse_sensitivity", std::to_string(s.mouseSensitivity)},
         {"input", "invert_mouse_y", text(s.invertMouseY)},
         {"input", "rumble", std::to_string(s.rumble)},
+        {"input", "stick_deadzone", std::to_string(s.stickDeadzone)},
     };
     for (const auto& [key, value] : s.keys) values.emplace_back("keyboard", key, value);
     for (const auto& [key, value] : s.pad) values.emplace_back("controller", key, value);

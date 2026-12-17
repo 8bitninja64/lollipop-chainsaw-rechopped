@@ -5,14 +5,16 @@
 #include "host/settings.h"
 #include "host/aspect.h"
 #include <d3dcompiler.h>
-#ifndef _WIN32
-#include <SDL3/SDL.h>
-#endif
+#include <SDL3/SDL.h>  // also the F12 screenshot PNG on Windows
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <ctime>
+#ifdef _WIN32
+#include <shlobj.h>
+#endif
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -646,9 +648,18 @@ void D3D11Renderer::presentFrame(ID3D11ShaderResourceView* source, bool swapRedB
         ID3D11ShaderResourceView* views[2] = {source, hdr ? sceneOnly : nullptr};
         {
             std::lock_guard lock(displayGammaMutex_);
-            if (displayGammaDirty_) {
-                writeBuffer(context_, displayGammaConstants_, displayGamma_.entries.data(), sizeof(displayGamma_.entries));
+            // Brightness ([display] brightness): a gamma curve over the title's display table.
+            const int brightness = host::settings().brightness;
+            if (displayGammaDirty_ || brightness != uploadedBrightness_) {
+                auto entries = displayGamma_.entries;
+                if (brightness != 100) {
+                    const float exponent = 100.0f / float((std::clamp)(brightness, 50, 150));
+                    for (auto& entry : entries)
+                        for (int c = 0; c < 3; ++c) entry[c] = std::pow((std::max)(entry[c], 0.0f), exponent);
+                }
+                writeBuffer(context_, displayGammaConstants_, entries.data(), sizeof(entries));
                 displayGammaDirty_ = false;
+                uploadedBrightness_ = brightness;
             }
         }
         context_->PSSetConstantBuffers(1, 1, &displayGammaConstants_);
@@ -760,7 +771,35 @@ void D3D11Renderer::captureIfRequested() {
     static bool blackWatch = false;
     if (control::takeFlag("blackwatch")) blackWatch = true;
     std::filesystem::path target;
-    if (std::string requested = control::takeScreenshotRequest(); !requested.empty()) {
+    bool png = false;
+    if (host::takeScreenshotRequest()) {
+        // F12: Pictures\Lollipop Chainsaw\LollipopChainsaw_<date>_<time>.png
+        std::filesystem::path folder;
+#ifdef _WIN32
+        PWSTR pictures = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &pictures))) folder = pictures;
+        CoTaskMemFree(pictures);
+#else
+        if (const char* home = getenv("HOME")) folder = std::filesystem::path(home) / "Pictures";
+#endif
+        if (folder.empty()) folder = std::filesystem::current_path();
+        folder /= "Lollipop Chainsaw";
+        std::error_code error;
+        std::filesystem::create_directories(folder, error);
+        const std::time_t now = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &now);
+#else
+        localtime_r(&now, &local);
+#endif
+        char name[64];
+        std::strftime(name, sizeof(name), "LollipopChainsaw_%Y%m%d_%H%M%S", &local);
+        target = folder / (std::string(name) + ".png");
+        for (int n = 2; std::filesystem::exists(target, error); ++n)
+            target = folder / (std::string(name) + "_" + std::to_string(n) + ".png");
+        png = true;
+    } else if (std::string requested = control::takeScreenshotRequest(); !requested.empty()) {
         target = requested;
     } else if (!settings.first.empty() && settings.second && frame_ % settings.second == 0) {
         char name[64];
@@ -798,6 +837,27 @@ void D3D11Renderer::captureIfRequested() {
     }
     context_->CopyResource(staging, backBuffer);
     D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (png && SUCCEEDED(context_->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+        const bool bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        const bool rgba = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        if (bgra || rgba) {
+            // X formats: alpha (the HDR scene mask) is ignored.
+            SDL_Surface* surface = SDL_CreateSurfaceFrom(int(desc.Width), int(desc.Height),
+                                                         bgra ? SDL_PIXELFORMAT_XRGB8888 : SDL_PIXELFORMAT_XBGR8888,
+                                                         mapped.pData, int(mapped.RowPitch));
+            const auto utf8 = target.u8string();
+            const char* path = reinterpret_cast<const char*>(utf8.c_str());
+            const bool saved = surface && SDL_SavePNG(surface, path);
+            logf("[capture] screenshot %s: %s", saved ? "saved" : "failed", path);
+            SDL_DestroySurface(surface);
+        } else {
+            logf("[capture] screenshot: back buffer format %d not supported", int(desc.Format));
+        }
+        context_->Unmap(staging, 0);
+        release(staging);
+        release(backBuffer);
+        return;
+    }
     if (SUCCEEDED(context_->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
         // 32-bit bottom-up BMP.
         BITMAPFILEHEADER file{};

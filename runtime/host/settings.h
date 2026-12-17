@@ -18,6 +18,7 @@ struct Settings {
     int anisotropy = 16;          // texture filtering, 1 = off
     int frameRateLimit = 60;      // 30 = original pacing, 0 = unlimited, -1 = the display's refresh rate
     bool showFps = false;         // frame rate counter in the top left corner
+    int brightness = 100;         // picture brightness, percent (gamma curve; 100 = original)
     bool hdr = false;             // HDR10 output when Windows HDR is on for the monitor
     int hdrPeakNits = 0;          // brightest highlights (0 = the display's peak brightness)
     int hdrPaperWhiteNits = 0;    // mid tones and the menu (0 = Windows' SDR content brightness)
@@ -37,6 +38,8 @@ struct Settings {
     std::string disc;             // the disc image chosen on the first start (UTF-8)
     bool updateCheck = true;      // look for a newer release on GitHub at startup (F1 > Update)
     bool skipIntro = true;        // skip the logo movies at startup (Movies/CL_*.bik)
+    bool pauseInBackground = true;  // pause the game while its window is not in front
+    bool muteInBackground = true;   // silence while its window is not in front
     // Audio
     int volume = 100;             // master volume, percent
     bool mute = false;
@@ -44,6 +47,7 @@ struct Settings {
     float mouseSensitivity = 1.0f;
     bool invertMouseY = false;
     int rumble = 100;             // controller vibration strength, percent (0 = off)
+    int stickDeadzone = 0;        // extra radial deadzone of the controller sticks, percent (0 = the game's own)
     // Keyboard bindings: controller control -> key names ("w", "space", "mouse1", ...).
     std::map<std::string, std::string> keys;
     // Controller remapping: game control -> the physical button driving it (Xbox names).
@@ -74,6 +78,15 @@ int activeFrameRateLimit();
 void setDisplayRefresh(int hertz);
 // Called by the front end's per-frame code.
 void noteFrontEndFrame();
+
+// Whether the game window is in front (input.cpp); with pause_in_background the game pauses
+// like under the F1 menu while it is not. gamePaused() is the menu or that.
+void setWindowFocused(bool focused);
+bool windowFocused();
+bool gamePaused();
+// F12: a PNG of the next presented frame in Pictures\Lollipop Chainsaw (renderer).
+void requestScreenshot();
+bool takeScreenshotRequest();
 
 // Whether Windows HDR is on for the game window's monitor (the renderer updates it).
 bool hdrAvailable();

@@ -7,7 +7,10 @@
 #include "host/input.h"
 #include "filesystem.h"
 #include "guest/host.h"
+#include "host/settings.h"
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #ifdef _WIN32
@@ -554,6 +557,17 @@ LC_IMPORT(XamInputGetState) {
             if (!host::gamepadState(index, other)) continue;
             host::mergePad(pad, other);
             connected = true;
+        }
+        if (connected && host::settings().stickDeadzone > 0) {
+            // stick_deadzone: a radial deadzone, rescaled so full deflection stays full.
+            const float zone = (std::min)(host::settings().stickDeadzone, 30) / 100.0f;
+            for (int stick = 0; stick < 2; ++stick) {
+                const float x = pad.thumbs[stick * 2] / 32767.0f, y = pad.thumbs[stick * 2 + 1] / 32767.0f;
+                const float length = std::sqrt(x * x + y * y);
+                const float scale = length <= zone ? 0.0f : (std::min)(1.0f, (length - zone) / (1.0f - zone)) / length;
+                pad.thumbs[stick * 2] = int16_t(std::clamp(x * scale, -1.0f, 1.0f) * 32767.0f);
+                pad.thumbs[stick * 2 + 1] = int16_t(std::clamp(y * scale, -1.0f, 1.0f) * 32767.0f);
+            }
         }
         if (connected) {
             state.Gamepad.wButtons = pad.buttons;
