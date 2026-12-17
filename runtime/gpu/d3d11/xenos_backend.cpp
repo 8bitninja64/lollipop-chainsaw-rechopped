@@ -1592,6 +1592,7 @@ struct XenosBackend::Impl {
             desc.Format = colorFormat(format);
             desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         }
+        ++textureCreates;  // LOLLIPOP_TRACE=slowresolve
         if (FAILED(device->CreateTexture2D(&desc, nullptr, &target.texture))) {
             logf("[d3d11] cannot create %ux%u render target", desc.Width, desc.Height);
             return nullptr;
@@ -1617,6 +1618,7 @@ struct XenosBackend::Impl {
                     !copyMsPixelShader) {
                     desc.SampleDesc.Count = 1;
                     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    ++textureCreates;  // LOLLIPOP_TRACE=slowresolve
                     device->CreateTexture2D(&desc, nullptr, &target.resolveScratch);
                     if (target.resolveScratch)
                         device->CreateShaderResourceView(target.resolveScratch, nullptr, &target.resolveScratchView);
@@ -1646,6 +1648,19 @@ struct XenosBackend::Impl {
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         uint32_t guestSize = 0;  // bytes covered in guest memory (tiled, 4 bytes per pixel)
         ID3D11RenderTargetView* target = nullptr;
+        // Earlier layouts of this address, kept for reuse: the title resolves several
+        // textures to one address in a frame (0BB20000: the 352x182 bloom, a 128x128 float
+        // and a 1280x720 color copy), and recreating them each time cost up to 30 ms a frame
+        // at resolution_scale 3.
+        struct Variant {
+            ID3D11Texture2D* texture;
+            ID3D11ShaderResourceView* view;
+            ID3D11RenderTargetView* target;
+            UINT width, height;
+            DXGI_FORMAT format;
+            bool nativeSize;
+        };
+        std::vector<Variant> variants;
         bool swapped = false;    // red and blue exchanged (RB_COPY_DEST_INFO bit 24)
         // Volume textures (Lollipop Chainsaw's color grading LUT): the title resolves each
         // slice to the same address within a frame. Copies of them build a Texture3D when a
@@ -1685,9 +1700,40 @@ struct XenosBackend::Impl {
         auto& entry = resolved[address];
         entry.guestSize = ((width + 31) & ~31u) * ((height + 31) & ~31u) * 4;
         if (entry.texture && (entry.width != width || entry.height != height || entry.format != format || entry.nativeSize != nativeSize)) {
-            release(entry.target);
-            release(entry.view);
-            release(entry.texture);
+            // Park the current layout and take a matching earlier one if there is one.
+            entry.variants.push_back({entry.texture, entry.view, entry.target, entry.width, entry.height, entry.format,
+                                      entry.nativeSize});
+            entry.texture = nullptr;
+            entry.view = nullptr;
+            entry.target = nullptr;
+            for (size_t i = 0; i + 1 < entry.variants.size(); ++i) {
+                const auto& v = entry.variants[i];
+                if (v.width == width && v.height == height && v.format == format && v.nativeSize == nativeSize) {
+                    entry.texture = v.texture;
+                    entry.view = v.view;
+                    entry.target = v.target;
+                    entry.variants.erase(entry.variants.begin() + ptrdiff_t(i));
+                    break;
+                }
+            }
+            if (entry.variants.size() > 4) {  // drop the least recently used layout
+                auto& v = entry.variants.front();
+                release(v.target);
+                release(v.view);
+                release(v.texture);
+                entry.variants.erase(entry.variants.begin());
+            }
+            if (entry.texture) {
+                entry.width = width;
+                entry.height = height;
+                entry.format = format;
+                entry.nativeSize = nativeSize;
+            } else {
+                static const bool slowLog = traceEnabled("slowresolve");
+                if (slowLog)
+                    logf("[slowresolve] %08X new layout %ux%u fmt %d native %d", address, width, height, int(format),
+                         int(nativeSize));
+            }
         }
         if (!entry.texture) {
             D3D11_TEXTURE2D_DESC desc{};
@@ -1699,6 +1745,7 @@ struct XenosBackend::Impl {
             desc.SampleDesc.Count = 1;
             desc.Usage = D3D11_USAGE_DEFAULT;
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+            ++textureCreates;  // LOLLIPOP_TRACE=slowresolve
             if (FAILED(device->CreateTexture2D(&desc, nullptr, &entry.texture))) return nullptr;
             device->CreateShaderResourceView(entry.texture, nullptr, &entry.view);
             device->CreateRenderTargetView(entry.texture, nullptr, &entry.target);
@@ -1728,6 +1775,7 @@ struct XenosBackend::Impl {
         }
         if (!entry.slices[entry.sliceCount]) {
             desc.BindFlags = 0;
+            ++textureCreates;  // LOLLIPOP_TRACE=slowresolve
             if (FAILED(device->CreateTexture2D(&desc, nullptr, &entry.slices[entry.sliceCount]))) return;
         }
         context->CopyResource(entry.slices[entry.sliceCount], entry.texture);
@@ -1778,6 +1826,7 @@ struct XenosBackend::Impl {
             desc.Format = slice.Format;
             desc.Usage = D3D11_USAGE_DEFAULT;
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            ++textureCreates;  // LOLLIPOP_TRACE=slowresolve
             if (FAILED(device->CreateTexture3D(&desc, nullptr, &entry.volume))) return nullptr;
             device->CreateShaderResourceView(entry.volume, nullptr, &entry.volumeView);
         }
@@ -3374,10 +3423,26 @@ struct XenosBackend::Impl {
     uint64_t liveDumpFrame = ~0ull;
 
     // ---- Resolve -------------------------------------------------------------------
+    uint32_t textureCreates = 0;  // render target / resolve textures created (LOLLIPOP_TRACE=slowresolve)
     void resolve() {
         gpuPass(0x5E50000000000000ull | uint64_t(reg(reg::RB_COPY_DEST_BASE)) << 16 | (reg(reg::RB_COPY_CONTROL) & 0xFFFF));
         forgetBoundState();  // resolves draw with their own pipeline state
         ScopedTime timed{hostTime[2]};
+        // LOLLIPOP_TRACE=slowresolve: logs every resolve over 2 ms with what it created.
+        struct SlowResolve {
+            Impl& impl;
+            std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+            uint32_t creates, control, dest, destInfo, surface;
+            ~SlowResolve() {
+                static const bool on = traceEnabled("slowresolve");
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                if (on && ms > 2.0)
+                    logf("[slowresolve] frame %llu %.2f ms control %08X dest %08X info %08X surface %08X creates %u",
+                         (unsigned long long)impl.frames, ms, control, dest, destInfo, surface,
+                         impl.textureCreates - creates);
+            }
+        } slowResolve{*this, std::chrono::steady_clock::now(), textureCreates, reg(reg::RB_COPY_CONTROL),
+                      reg(reg::RB_COPY_DEST_BASE), reg(reg::RB_COPY_DEST_INFO), reg(reg::RB_SURFACE_INFO)};
         ++resolves;
         ++resolveGeneration;
         if (flickerLog) {
@@ -3563,6 +3628,7 @@ struct XenosBackend::Impl {
                             release(target->rawDepthTarget);
                             release(target->rawDepthView);
                             release(target->rawDepth);
+                            ++textureCreates;  // LOLLIPOP_TRACE=slowresolve
                             if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target->rawDepth))) {
                                 device->CreateRenderTargetView(target->rawDepth, nullptr, &target->rawDepthTarget);
                                 device->CreateShaderResourceView(target->rawDepth, nullptr, &target->rawDepthView);

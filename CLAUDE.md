@@ -293,6 +293,11 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   game thread instead was worse (97). Runs vary +-10% here: alternate A/B builds. Remaining CP
   cost: PM4 execute, D3D11 call overhead, texture lookups/watchPages.
   Register locals gave +14%, PGO +2-3% (not adopted): docs/PROJECT_HANDOFF.md.
+- Resolved textures keep up to 4 earlier layouts per address (ResolvedTexture::variants): the title
+  resolves several textures to one address every frame (0BB20000: 352x182 FP16 bloom, 128x128 R32F,
+  1280x720 RGBA8; 0B3F0000: 10:10:10:2 and FP16), and recreating them cost 3-30 ms per resolve at
+  resolution_scale 3 (the user's session: ~4 resolves over 10 ms a second). LOLLIPOP_TRACE=slowresolve
+  logs resolves over 2 ms with their texture creations, and every new layout.
 - Resolved textures are allocated padded (resolve widths round up): fetches scale UVs by
   fetch size / host size (g_textureScale), or blur chains drift (lantern bloom offset).
 - Graphics extras ([graphics], F1 > Graphics, gpu/d3d11/post_effects.*): the scene composite
