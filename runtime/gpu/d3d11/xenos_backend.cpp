@@ -1398,7 +1398,13 @@ struct XenosBackend::Impl {
             if (entry.failed) logf("[d3d11] vertex shader %016llX rejected by device: %08X", (unsigned long long)hash, unsigned(result));
             char probe[32]{};
             if (GetEnvironmentVariableA("LOLLIPOP_PROBE_VS", probe, sizeof(probe)) && strtoull(probe, nullptr, 16) == hash) {
-                const D3D11_SO_DECLARATION_ENTRY declaration[] = {{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", 0, 0, 4, 0}};
+                // LOLLIPOP_PROBE_TEXCOORD=<n>: capture interpolator n instead of t0.
+                static const UINT probeTexcoord = [] {
+                    char value[8]{};
+                    return GetEnvironmentVariableA("LOLLIPOP_PROBE_TEXCOORD", value, sizeof(value)) ? UINT(atoi(value)) : 0u;
+                }();
+                const D3D11_SO_DECLARATION_ENTRY declaration[] = {{0, "SV_Position", 0, 0, 4, 0},
+                                                                  {0, "TEXCOORD", probeTexcoord, 0, 4, 0}};
                 const UINT stride = 32;
                 device->CreateGeometryShaderWithStreamOutput(code->GetBufferPointer(), code->GetBufferSize(), declaration, 2,
                                                              &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
@@ -3068,6 +3074,10 @@ struct XenosBackend::Impl {
             logf("[draw]   window offset %08X scissor tl %08X br %08X blend %08X colorcontrol %08X alpharef %08X",
                  reg(reg::PA_SC_WINDOW_OFFSET), scissorTl, scissorBr, reg(reg::RB_BLENDCONTROL0),
                  reg(reg::RB_COLORCONTROL), reg(reg::RB_ALPHA_REF));
+            if (colorMask & 0xFFF0)
+                logf("[draw]   mrt color1-3 %08X %08X %08X blend1-3 %08X %08X %08X", reg(reg::RB_COLOR1_INFO),
+                     reg(reg::RB_COLOR1_INFO + 1), reg(reg::RB_COLOR1_INFO + 2), reg(reg::RB_BLENDCONTROL1),
+                     reg(reg::RB_BLENDCONTROL2), reg(reg::RB_BLENDCONTROL3));
         }
         // LOLLIPOP_PROBE_VS=<hash>: on traced frames, print that shader's constants and first vertices.
         static const uint64_t probeShader = [] {
@@ -3157,7 +3167,7 @@ struct XenosBackend::Impl {
             if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
                 const float* v = static_cast<const float*>(mapped.pData);
                 for (int i = 0; i < 6; ++i)
-                    logf("[probe]   out %d: pos %g %g %g %g  t0 %g %g %g %g", i, v[i * 8], v[i * 8 + 1], v[i * 8 + 2],
+                    logf("[probe]   out %d: pos %g %g %g %g  t %g %g %g %g", i, v[i * 8], v[i * 8 + 1], v[i * 8 + 2],
                          v[i * 8 + 3], v[i * 8 + 4], v[i * 8 + 5], v[i * 8 + 6], v[i * 8 + 7]);
                 context->Unmap(staging, 0);
             }

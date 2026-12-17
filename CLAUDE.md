@@ -362,6 +362,19 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   Windows and Linux. Checked 2026-12-17: INT, DEU and RUS libraries cover every character of the
   page's labels and values; a character outside them would draw nothing on every system, so keep
   new labels to plain ASCII (or check them against the fontlib's code tables).
+- Fire sharp-mask rectangle (bus front, Parking stage after the first checkpoint; diagnosed
+  2026-12-17): a clear, sharp-edged rectangle around the fire that flickers with it, while the rest of
+  the scene has the soft bloom "haze". The bloom/DOF pass ps D1411FAC8BA2C6E6 (640x360) mixes the
+  scene with the bloom at weight max(0.5, mask.r); the mask is a k_8 resolve (0C2A0000) of a color
+  target at EDRAM base 0, the same base as the D24FS8 depth buffer: the game keeps it in the stencil
+  byte (Xenia's EDRAM model: depth << 8 | stencil, 8888 red = bits 0-7), cleared to 0. Translucent
+  sprites (ps 6609D3BB5E33BA9F, C8C2B6E7A16A2577, DA324215F080E064, mask 1F) write a per-particle
+  constant into RT1.r with blend1 01000161 (MAX): the fire's large sprite (vs 88DC5C2903B19F02) writes
+  0.941 at all four corners (LOLLIPOP_PROBE_VS + LOLLIPOP_PROBE_TEXCOORD=4), so the whole quad is
+  kept sharp. Everything checked matches the bit-level model of the hardware, so the original likely
+  shows it too (not verified on hardware or Xenia). Traces now log mrt color1-3 / blend1-3.
+  Reaching it: copy a save past that checkpoint, Game Start, Yes (last checkpoint), walk forward
+  ~1.2 s, turn the camera left ~0.9 s (stick 0 0 -1 0).
 - Aspect ratio ([graphics] aspect_ratio, F1 > Graphics, LOLLIPOP_ASPECT_RATIO=21:9 etc.;
   host/aspect.*): Hor+ widening. FPerspectiveMatrix sub_82623FB0 (f1 half FOV X, f3 mult X; M00
   at +0) and the locked-FOV variant sub_826240B8 are overridden in frame_pacing.cpp; only the main

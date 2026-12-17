@@ -173,7 +173,8 @@ Repeated screenshots also introduce stalls and are not FPS benchmark samples.
   units byte-for-byte. No missing manual edits to those units were found.
 - Foreground state matters: background runs showed a 20 FPS cap. Do not interpret
   those results as the foreground engine's performance.
-- Bus-front fire flicker is unresolved and explicitly on hold.
+- Bus-front fire flicker (diagnosed 2026-12-17, see CLAUDE.md "Fire sharp-mask rectangle"): the
+  game's own translucency sharp mask; no emulation fault found. Fix pending the owner's choice.
 - Cold-cache stalls, cinematic/audio synchronization, occasional frame-time spikes,
   and complete release-installation validation remain open. Locked 4K60 is not certified.
 - The owner will test levels. Developer testing should focus on engine correctness,
