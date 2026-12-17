@@ -42,7 +42,8 @@ resolution_scale = 1
 ; Anisotropic texture filtering: 1 (off), 2, 4, 8 or 16.
 anisotropic_filtering = 16
 ; Frame rate limit. 30 is the original console pacing; higher values (60, 120,
-; 144, 240, ...) or 0 for unlimited unlock it. Game speed does not change.
+; 144, 240, ...), -1 for the display's refresh rate or 0 for unlimited unlock it.
+; Game speed does not change.
 frame_rate_limit = 60
 ; Frame rate counter in the top left corner (also in the F1 menu).
 show_fps = false
@@ -74,6 +75,9 @@ sharpening = 0
 ; At resolution_scale 2 and above, bloom samples the scene averaged to 720p like the
 ; original, instead of sparkling on small highlights.
 stable_bloom = true
+; The soft haze over the 3D scene (the stages' depth of field), in percent: 100 is the
+; original, lower values show more of the sharp picture (0 = no haze; bloom glow stays).
+scene_haze = 100
 ; Field of view of the gameplay camera in percent of the original (75-150; cutscenes
 ; keep theirs). Widens the view the way a wider screen would.
 field_of_view = 100
@@ -179,7 +183,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "aspect_ratio") parseAspectRatio(value, settings.aspectRatio);
             else if (key == "resolution_scale") settings.resolutionScale = std::clamp(std::stof(value), 1.0f, 4.0f);
             else if (key == "anisotropic_filtering") settings.anisotropy = std::clamp(std::stoi(value), 1, 16);
-            else if (key == "frame_rate_limit") settings.frameRateLimit = (std::max)(0, std::stoi(value));
+            else if (key == "frame_rate_limit") settings.frameRateLimit = (std::max)(-1, std::stoi(value));
             else if (key == "show_fps") settings.showFps = parseBool(value);
             else if (key == "hdr") settings.hdr = parseBool(value);
             else if (key == "hdr_peak_nits") settings.hdrPeakNits = automatic(std::stoi(value), 80, 10000);
@@ -193,6 +197,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "indirect_light") settings.indirectLight = parseBool(value);
             else if (key == "sharpening") settings.sharpening = std::clamp(std::stoi(value), 0, 100);
             else if (key == "stable_bloom") settings.stableBloom = parseBool(value);
+            else if (key == "scene_haze") settings.sceneHaze = (std::clamp)(std::stoi(value), 0, 100);
             else if (key == "field_of_view") settings.fieldOfView = std::clamp(std::stoi(value), 75, 150);
             else if (key == "msaa") {
                 const int samples = std::stoi(value);
@@ -301,8 +306,15 @@ void setHdrAutoNits(int peak, int paperWhite) {
 int hdrAutoPeakNits() { return hdrAutoPeak.load(std::memory_order_relaxed); }
 int hdrAutoPaperWhiteNits() { return hdrAutoPaperWhite.load(std::memory_order_relaxed); }
 
+static std::atomic<int> displayRefresh{0};
+void setDisplayRefresh(int hertz) { displayRefresh.store(hertz, std::memory_order_relaxed); }
+
 int activeFrameRateLimit() {
-    const int limit = settings().frameRateLimit;
+    int limit = settings().frameRateLimit;
+    if (limit < 0) {  // match the display (60 until the renderer knows it)
+        const int hertz = displayRefresh.load(std::memory_order_relaxed);
+        limit = hertz >= 30 ? hertz : 60;
+    }
     // LOLLIPOP_FRONTEND_UNCAPPED: no cap (testing).
     static const bool uncapped = GetEnvironmentVariableA("LOLLIPOP_FRONTEND_UNCAPPED", nullptr, 0) != 0;
     if ((limit <= 0 || limit > 30) && !uncapped && nowMs() - frontEndFrameAt.load(std::memory_order_relaxed) < 250)
@@ -389,6 +401,7 @@ void saveSettings() {
         {"graphics", "indirect_light", text(s.indirectLight)},
         {"graphics", "sharpening", std::to_string(s.sharpening)},
         {"graphics", "stable_bloom", text(s.stableBloom)},
+        {"graphics", "scene_haze", std::to_string(s.sceneHaze)},
         {"graphics", "field_of_view", std::to_string(s.fieldOfView)},
         {"graphics", "msaa", std::to_string(s.msaa)},
         {"audio", "volume", std::to_string(s.volume)},

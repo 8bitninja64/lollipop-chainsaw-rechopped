@@ -370,10 +370,13 @@ uint32_t D3D11Renderer::refreshRate() const {
 // rate limit (60 on 60/120/180/240 Hz), vsync alone paces frames, which locks
 // them to the display; otherwise the command processor's timer paces them.
 uint32_t D3D11Renderer::syncInterval() {
+    if (frame_ % 120 == 1) {
+        refresh_ = refreshRate();  // follows monitor changes (also frame_rate_limit -1)
+        host::setDisplayRefresh(int(refresh_));
+    }
     if (!host::settings().vsync) return 0;
     const int fps = host::activeFrameRateLimit();
     if (fps <= 0) return 1;
-    if (frame_ % 120 == 1) refresh_ = refreshRate();  // follows monitor changes
     if (refresh_ && refresh_ % uint32_t(fps) == 0 && refresh_ / uint32_t(fps) <= 4) return refresh_ / uint32_t(fps);
     return 1;
 }

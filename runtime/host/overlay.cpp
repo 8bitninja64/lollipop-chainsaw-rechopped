@@ -319,7 +319,7 @@ bool drawDisplay(Settings& st) {
     }
     static const std::pair<int, const char*> rates[] = {{30, "30 (original)"}, {60, "60"},   {120, "120"},
                                                         {144, "144"},          {165, "165"}, {240, "240"},
-                                                        {0, "Unlimited"}};
+                                                        {-1, "Match display"}, {0, "Unlimited"}};
     const char* current = "Custom";
     for (const auto& [value, label] : rates)
         if (value == st.frameRateLimit) current = label;
@@ -486,6 +486,11 @@ bool drawGraphics(Settings& st) {
     changed |= ImGui::SliderInt("Sharpening", &st.sharpening, 0, 100, st.sharpening ? "%d%%" : "Off");
     changed |= ImGui::Checkbox("Stable bloom", &st.stableBloom);
     ImGui::TextDisabled("Above 720p internal resolution: bloom from the original footprint, no sparkle.");
+    if (ImGui::SliderInt("Scene haze", &st.sceneHaze, 0, 100, st.sceneHaze == 100 ? "100%% (original)" : "%d%%")) {
+        st.sceneHaze = (std::clamp)((st.sceneHaze + 5) / 10 * 10, 0, 100);  // 10% steps (one shader each)
+        changed = true;
+    }
+    ImGui::TextDisabled("Lower shows more of the sharp picture under the stages' soft depth-of-field haze.");
     changed |= ImGui::SliderInt("Field of view", &st.fieldOfView, 75, 150,
                                 st.fieldOfView == 100 ? "100%% (original)" : "%d%%");
     ImGui::TextDisabled("Gameplay camera only; cutscenes keep their framing.");

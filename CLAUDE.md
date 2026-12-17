@@ -386,6 +386,13 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   the mask went from a 73,720-pixel box to a 25,611-pixel soft glow; scene colors are untouched.
   Reaching it: copy a save past that checkpoint, Game Start, Yes (last checkpoint), walk forward
   ~1.2 s, turn the camera left ~0.9 s (stick 0 0 -1 0).
+- Scene haze ([graphics] scene_haze, percent, 100 = original; F1 > Graphics, Recomp Settings >
+  Graphics): the stages' HDR composites (01E04C3A77762510, B8E03C77A398F0AA) lerp from the half-size
+  blurred scene (fetch 2, from D1411FAC8BA2C6E6 on Parking; its alpha is the sharp weight, ~0.5 in
+  most of the picture) to the full scene. A variant (maskVariant kind 1000 + percent, 10% steps)
+  sets that alpha to 1 - (1 - a) * percent. The prologue's composite 7582CB38B8D839B4 is not covered.
+- Frame rate limit -1 = "Match display": activeFrameRateLimit() uses the refresh rate the renderer
+  reads every 120 presents (host::setDisplayRefresh; 60 until known).
 - Aspect ratio ([graphics] aspect_ratio, F1 > Graphics, LOLLIPOP_ASPECT_RATIO=21:9 etc.;
   host/aspect.*): Hor+ widening. FPerspectiveMatrix sub_82623FB0 (f1 half FOV X, f3 mult X; M00
   at +0) and the locked-FOV variant sub_826240B8 are overridden in frame_pacing.cpp; only the main

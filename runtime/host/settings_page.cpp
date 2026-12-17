@@ -112,8 +112,8 @@ std::vector<Item> buildItems() {
     // Display.
     add(toggle("Display", "Fullscreen", &Settings::fullscreen));
     add(toggle("Display", "VSync", &Settings::vsync));
-    add(choice<int>("Display", "Frame rate limit", &Settings::frameRateLimit, {30, 60, 120, 144, 165, 240, 0},
-                    {"30 (original)", "60", "120", "144", "165", "240", "Unlimited"}));
+    add(choice<int>("Display", "Frame rate limit", &Settings::frameRateLimit, {30, 60, 120, 144, 165, 240, -1, 0},
+                    {"30 (original)", "60", "120", "144", "165", "240", "Match display", "Unlimited"}));
     add(toggle("Display", "FPS counter", &Settings::showFps));
     add(choice<float>("Display", "Aspect ratio", &Settings::aspectRatio, {16.0f / 9.0f, 21.0f / 9.0f, 32.0f / 9.0f, 0.0f},
                       {"16:9", "21:9", "32:9", "Fit screen"}));
@@ -130,6 +130,7 @@ std::vector<Item> buildItems() {
     add(choice<int>("Graphics", "MSAA (restart)", &Settings::msaa, {2, 4, 8}, {"2x", "4x", "8x"}));
     add(choice<int>("Graphics", "Texture filtering", &Settings::anisotropy, {1, 2, 4, 8, 16}, {"Off", "2x", "4x", "8x", "16x"}));
     add(range("Graphics", "Sharpening", &Settings::sharpening, 0, 100, 10, "%d%%", "Off"));
+    add(range("Graphics", "Scene haze", &Settings::sceneHaze, 0, 100, 10, "%d%%"));
     add(toggle("Graphics", "Stable bloom", &Settings::stableBloom));
     add(range("Graphics", "Field of view", &Settings::fieldOfView, 75, 150, 5, "%d%%"));
     add(toggle("Graphics", "Ambient occlusion", &Settings::ambientOcclusion));

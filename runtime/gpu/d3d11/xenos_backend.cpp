@@ -1317,7 +1317,21 @@ struct XenosBackend::Impl {
                                                ? "    oC[0] = " + override.substr(18) + ";\n"
                                                : "    oC[0] = float4((" + override.substr(17) + ").xyz, 1.0);\n");
         }
-        if (type == xenos::ShaderType::Pixel && maskVariant) {
+        if (type == xenos::ShaderType::Pixel && maskVariant >= 1000) {
+            // Scene haze (variant 1000 + percent): the stages' HDR composites lerp from the
+            // half-size blurred scene (fetch 2, its alpha the sharp weight) to the full scene;
+            // move that weight toward 1.
+            const size_t sample = translated.hlsl.find("t2.Sample(");
+            const size_t at = sample == std::string::npos ? sample : translated.hlsl.find(".w = texel.w;", sample);
+            if (at != std::string::npos && at >= 2) {
+                const size_t regStart = translated.hlsl.rfind(' ', at) + 1;
+                const std::string reg = translated.hlsl.substr(regStart, at - regStart);
+                char line[96];
+                snprintf(line, sizeof(line), " %s.w = 1.0 - (1.0 - saturate(%s.w)) * %.2f;", reg.c_str(), reg.c_str(),
+                         (maskVariant - 1000) / 100.0);
+                translated.hlsl.insert(at + 13, line);
+            }
+        } else if (type == xenos::ShaderType::Pixel && maskVariant) {
             // Shaped effect mask: the second target's value (the sharp mask, blended with MAX)
             // only where the sprite shows. 1: additive sprite (its brightness), 2: alpha blended.
             const size_t at = translated.hlsl.find("    [unroll] for (uint target = 0; target < 4; ++target) oC[target] *= exp2");
@@ -2622,6 +2636,12 @@ struct XenosBackend::Impl {
             ((reg(reg::RB_BLENDCONTROL1) >> 5) & 7) == 3 && !originalEffectMask) {
             const int kind = (reg(reg::RB_BLENDCONTROL0) & 0x1F) == 6 ? 2 : 1;  // SRC_ALPHA source
             if (CompiledShader* variant = maskVariant(psHash, kind)) ps = variant;
+        }
+        // Scene haze ([graphics] scene_haze): the HDR composites' depth-of-field weight.
+        if (ps && (psHash == 0x01E04C3A77762510ull || psHash == 0xB8E03C77A398F0AAull)) {
+            const int haze = (std::clamp)((host::settings().sceneHaze + 5) / 10 * 10, 0, 100);  // one shader per 10%
+            if (haze < 100)
+                if (CompiledShader* variant = maskVariant(psHash, 1000 + haze)) ps = variant;
         }
 
         // Direct draws: list primitives whose vertex buffers and indices are all current

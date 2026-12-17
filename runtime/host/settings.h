@@ -16,7 +16,7 @@ struct Settings {
     float aspectRatio = 16.0f / 9.0f;  // picture shape, width / height (0 = auto: the monitor's; host/aspect.h)
     float resolutionScale = 1;    // internal resolution multiplier (1 = 720p, 1.5 = 1080p, 2 = 1440p, 3 = 4K)
     int anisotropy = 16;          // texture filtering, 1 = off
-    int frameRateLimit = 60;      // 30 = original pacing, 0 = unlimited
+    int frameRateLimit = 60;      // 30 = original pacing, 0 = unlimited, -1 = the display's refresh rate
     bool showFps = false;         // frame rate counter in the top left corner
     bool hdr = false;             // HDR10 output when Windows HDR is on for the monitor
     int hdrPeakNits = 0;          // brightest highlights (0 = the display's peak brightness)
@@ -31,6 +31,7 @@ struct Settings {
     int sharpening = 0;           // contrast-adaptive sharpening, percent (0 = off)
     int msaa = 2;                 // samples of the title's 2x MSAA targets: 2, 4 or 8 (next start)
     bool stableBloom = true;      // bloom from the 720p footprint at resolution scales above 1
+    int sceneHaze = 100;          // depth-of-field haze of the stages' composite, percent (100 = original)
     int fieldOfView = 100;        // gameplay camera field of view, percent of the original
     // Game
     std::string disc;             // the disc image chosen on the first start (UTF-8)
@@ -69,6 +70,8 @@ std::string settingsFilePath();
 // The frame rate limit in effect: frameRateLimit, except 30 while the front end (title
 // screen and main menu, whose animations advance per frame) is showing.
 int activeFrameRateLimit();
+// The display's refresh rate (renderer), for frame_rate_limit -1 ("Match display"); 0 = unknown.
+void setDisplayRefresh(int hertz);
 // Called by the front end's per-frame code.
 void noteFrontEndFrame();
 
