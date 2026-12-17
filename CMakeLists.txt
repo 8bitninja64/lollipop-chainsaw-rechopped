@@ -74,6 +74,7 @@ add_library(LollipopRuntime OBJECT
     runtime/kernel/kernel.cpp
     runtime/kernel/control.cpp
     runtime/kernel/script_trace.cpp
+    runtime/kernel/option_menu.cpp
     runtime/kernel/host_profiler.cpp
     runtime/host/settings.cpp
     runtime/host/aspect.cpp

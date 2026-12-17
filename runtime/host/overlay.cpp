@@ -889,6 +889,10 @@ void finishCapture(int virtualKey) {
 }  // namespace
 
 bool isOpen() { return g_open; }
+void openFromGame() {
+    g_section = 0;
+    setOpen(true);
+}
 bool takePause() { return g_paused.exchange(false); }
 
 bool filterGamePad(uint16_t buttons) {

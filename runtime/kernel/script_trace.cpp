@@ -7,6 +7,7 @@
 //   control: scriptcount / scriptstop <file>   count calls in between, write them sorted
 //            scriptlog <n>                    log the next n calls in order
 #include "script_trace.h"
+#include "option_menu.h"
 #include "host/settings.h"
 #include "host/trainer.h"
 
@@ -298,6 +299,23 @@ LC_OVERRIDE(82572130) {
 // UObject::ProcessEvent(UFunction* function, void* parameters, void* result)
 LC_OVERRIDE(8227DC30) {
     trainer::beforeScript(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
+    {
+        // Options > Recomp Settings (option_menu.cpp): the row's PlayMenuSoundCue call.
+        // Each event name is compared as text once (names checked so far, by GNames index).
+        static std::atomic<uint32_t> soundCueName{UINT32_MAX};
+        static std::vector<uint8_t> checked;
+        static std::mutex checkedMutex;
+        const uint32_t function = ctx.r4.u32, nameIndex = function ? load32(function + 0x2C) : UINT32_MAX;
+        if (function && soundCueName.load(std::memory_order_relaxed) == UINT32_MAX && nameIndex < (1u << 22)) {
+            std::lock_guard<std::mutex> lock(checkedMutex);
+            if (checked.size() <= nameIndex) checked.resize(nameIndex + 1024);
+            if (!checked[nameIndex]) {
+                checked[nameIndex] = 1;
+                if (script::objectName(function) == "PlayMenuSoundCue") soundCueName = nameIndex;
+            }
+        }
+        if (function && nameIndex == soundCueName.load(std::memory_order_relaxed)) option_menu::playMenuSoundCue(ctx.r5.u32);
+    }
     const uint32_t trainerObject = ctx.r3.u32, trainerFunction = ctx.r4.u32, trainerParams = ctx.r5.u32;
     if (script::g_active.load(std::memory_order_relaxed)) script::record("event", ctx.r3.u32, ctx.r4.u32, 0);
     __imp__sub_8227DC30(ctx, base);
