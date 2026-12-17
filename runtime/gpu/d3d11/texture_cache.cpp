@@ -452,12 +452,19 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     }
     const uint8_t* guest = memory->host(Memory::fromPhysical(address));
     if (!watch || entry.volatileData) {
-        // A sampled checksum every frame catches whole-texture updates (movie frames);
-        // a full hash every 64th frame (staggered per texture) catches small edits.
+        // A sampled checksum every frame catches whole-texture updates (movie frames). Small
+        // edits need a full hash: every frame for textures up to 2 MB (Scaleform's 1 MB glyph
+        // cache gains a few glyphs at a time; a sample misses them), else every 64th frame
+        // (staggered) or 250 ms, whichever comes first. A frame count alone left new glyphs
+        // stale for 10+ s at a few fps (Linux on lavapipe drew them from the empty cache rows).
         const auto sampleStart = std::chrono::steady_clock::now();
         const uint64_t sample = sampledHash(guest, guestSize);
         if (statsOn) texStats.sample += msSince(sampleStart);
-        const bool fullCheck = ((frame_ + address / 4096) & 63) == 0;
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  sampleStart.time_since_epoch()).count();
+        const bool fullCheck = guestSize <= (2u << 20) || ((frame_ + address / 4096) & 63) == 0 ||
+                               nowMs - entry.lastFullCheckMs >= 250;
+        if (fullCheck) entry.lastFullCheckMs = nowMs;
         if (entry.view && entry.sample == sample && !fullCheck) return entry.view;
         entry.sample = sample;
     }

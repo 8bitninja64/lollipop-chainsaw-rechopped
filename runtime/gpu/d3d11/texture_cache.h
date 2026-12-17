@@ -60,6 +60,7 @@ private:
         uint64_t hash = 0;
         uint64_t lastCheckFrame = 0;
         uint64_t sample = 0;  // sampled checksum at the last check
+        int64_t lastFullCheckMs = 0;  // steady clock, for the volatile path's full hash
         // Validation by write watching; data rewritten in most frames (movies) goes
         // back to per-frame checksums.
         uint64_t lastWriteFrame = 0;

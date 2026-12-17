@@ -1083,6 +1083,7 @@ struct XenosBackend::Impl {
     // The shaped effect mask variant of a pixel shader (built on a worker; until it is ready
     // the draw keeps the original).
     std::map<std::pair<uint64_t, int>, std::unique_ptr<CompiledShader>> maskVariants;
+    std::set<std::pair<uint64_t, int>> maskVariantsReported;  // logged once each
     CompiledShader* maskVariant(uint64_t hash, int kind) {
         auto& slot = maskVariants[{hash, kind}];
         if (!slot) {
@@ -1103,7 +1104,11 @@ struct XenosBackend::Impl {
             shaderJobReady.notify_one();
             return nullptr;
         }
-        if (!slot->done.load(std::memory_order_acquire) || slot->failed || !slot->pixel) return nullptr;
+        if (!slot->done.load(std::memory_order_acquire)) return nullptr;
+        if (maskVariantsReported.insert({hash, kind}).second)
+            logf("[d3d11] ps %016llX variant %d %s", (unsigned long long)hash, kind,
+                 slot->failed || !slot->pixel ? "FAILED (the original is used)" : "ready");
+        if (slot->failed || !slot->pixel) return nullptr;
         return slot.get();
     }
 

@@ -780,7 +780,9 @@ void D3D11Renderer::captureIfRequested() {
         if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &pictures))) folder = pictures;
         CoTaskMemFree(pictures);
 #else
-        if (const char* home = getenv("HOME")) folder = std::filesystem::path(home) / "Pictures";
+        // XDG's pictures folder (user-dirs.dirs: may be localized or moved), else ~/Pictures.
+        if (const char* pictures = SDL_GetUserFolder(SDL_FOLDER_PICTURES)) folder = std::filesystem::u8path(pictures);
+        else if (const char* home = getenv("HOME")) folder = std::filesystem::path(home) / "Pictures";
 #endif
         if (folder.empty()) folder = std::filesystem::current_path();
         folder /= "Lollipop Chainsaw";

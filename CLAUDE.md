@@ -461,6 +461,18 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 - WSL testing (Ubuntu 26.04, lavapipe, WSLg): scripts in build/linux (build_runtime.sh,
   module_build.sh, run_title.sh with a control file; nav_hideout.txt). Copy saves into
   ~/.local/share/LollipopChainsawRecomp/content or the game starts at character creation.
+- 2026-12-18 parity pass (WSL, lavapipe): title, menus, gameplay, Options > Recomp Settings (all
+  pages), F12 (XDG Pictures folder via SDL_GetUserFolder), speakers = stereo (channels 3-6 silent),
+  pause/mute in background, haze and fire-mask variants ("[d3d11] ps ... variant N ready") all work.
+  The log is <LOLLIPOP_USER_DIR>/LollipopChainsaw.log, not stderr. Control-file presses need ~600 ms
+  at lavapipe frame rates (150 ms taps are missed); on Windows 300 ms already repeats in menus.
+  WSLg ignores xdotool windowminimize: test focus loss by activating another X window (xclock).
+  lavapipe has no 2x MSAA (guest 2x runs at host 4x).
+- Garbled menu letters on Linux (fixed 2026-12-18): Scaleform's glyph cache (k_8 1024x1024, e.g.
+  020E9000) gains a few glyphs at a time. Textures written most frames are checked with a sampled
+  hash every frame and a full hash every 64th frame; at lavapipe's few fps that left new glyphs
+  stale for 10+ s, drawn from empty cache cells as bars. Volatile textures up to 2 MB now get a full
+  hash every frame (larger ones also every 250 ms); no measurable cost on Windows.
 
 ## Status (2026-10-30, morning)
 - Boots from the ISO through the logo movies (Bink, decoded by the title), title screen, LIVE
