@@ -7,6 +7,7 @@
 //   control: scriptcount / scriptstop <file>   count calls in between, write them sorted
 //            scriptlog <n>                    log the next n calls in order
 #include "script_trace.h"
+#include "option_menu.h"
 #include "host/settings.h"
 #include "host/trainer.h"
 
@@ -298,9 +299,33 @@ LC_OVERRIDE(82572130) {
 // UObject::ProcessEvent(UFunction* function, void* parameters, void* result)
 LC_OVERRIDE(8227DC30) {
     trainer::beforeScript(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
+    // Options > Recomp Settings (option_menu.cpp): the page's PlayMenuSoundCue calls and the
+    // ASHUS_GetGameBGMVolume answering its queries. Each event name is compared as text once
+    // (names checked so far, by GNames index).
+    static std::atomic<uint32_t> soundCueName{UINT32_MAX}, queryAnswerName{UINT32_MAX};
+    const uint32_t menuFunction = ctx.r4.u32, menuParams = ctx.r5.u32;
+    const uint32_t menuName = menuFunction ? load32(menuFunction + 0x2C) : UINT32_MAX;
+    if (menuFunction && option_menu::enabled() && menuName < (1u << 22) &&
+        (soundCueName.load(std::memory_order_relaxed) == UINT32_MAX ||
+         queryAnswerName.load(std::memory_order_relaxed) == UINT32_MAX)) {
+        static std::vector<uint8_t> checked;
+        static std::mutex checkedMutex;
+        std::lock_guard<std::mutex> lock(checkedMutex);
+        if (checked.size() <= menuName) checked.resize(menuName + 1024);
+        if (!checked[menuName]) {
+            checked[menuName] = 1;
+            const std::string name = script::objectName(menuFunction);
+            if (name == "PlayMenuSoundCue") soundCueName = menuName;
+            if (name == "ASHUS_GetGameBGMVolume") queryAnswerName = menuName;
+        }
+    }
+    const bool menuQueryAnswer = menuFunction && menuName == queryAnswerName.load(std::memory_order_relaxed);
+    if (menuFunction && menuName == soundCueName.load(std::memory_order_relaxed) && option_menu::beforeSoundCue(menuParams))
+        return;
     const uint32_t trainerObject = ctx.r3.u32, trainerFunction = ctx.r4.u32, trainerParams = ctx.r5.u32;
     if (script::g_active.load(std::memory_order_relaxed)) script::record("event", ctx.r3.u32, ctx.r4.u32, 0);
     __imp__sub_8227DC30(ctx, base);
+    if (menuQueryAnswer) option_menu::afterQueryAnswer(menuParams);
     trainer::afterScript(trainerObject, trainerFunction, trainerParams);
     // Native -> script PlayerTick runs on the game thread, after the pawn exists.
     // Match state overrides too; never cache a pawn across travel or respawn.

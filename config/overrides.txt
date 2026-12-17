@@ -7,3 +7,4 @@
 8227DA48  # UObject::ProcessInternal: evaluated script damage arguments (trainer)
 82623FB0  # FPerspectiveMatrix from CalcSceneView: ultrawide Hor+ (frame_pacing.cpp)
 826240B8  # locked-FOV projection from CalcSceneView: ultrawide Hor+ (frame_pacing.cpp)
+82B0CF50  # Scaleform open-by-URL: Options > Recomp Settings row (option_menu.cpp)

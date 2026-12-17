@@ -763,6 +763,7 @@ struct XenosBackend::Impl {
         CompiledShader* entry = nullptr;
         bool upgrade = false;  // optimized replacement of a quick shader
         bool preload = false;  // from the disk cache at start; words are read from the cache file
+        int maskVariant = 0;   // shaped effect mask variant of a pixel shader (see maskVariant)
     };
     std::mutex shaderJobMutex;
     std::condition_variable shaderJobReady;
@@ -841,10 +842,12 @@ struct XenosBackend::Impl {
                 }
                 shaderJobReady.notify_one();
             } else {
-                build(job.hash, job.type, job.words, *job.entry, quickShaders() ? BuildMode::Quick : BuildMode::Normal);
+                build(job.hash, job.type, job.words, *job.entry,
+                      job.maskVariant ? BuildMode::Normal : quickShaders() ? BuildMode::Quick : BuildMode::Normal,
+                      job.maskVariant);
                 job.entry->done.store(true, std::memory_order_release);
                 job.entry->done.notify_all();
-                queueUpgrade(job);
+                if (!job.maskVariant) queueUpgrade(job);
             }
         }
     }
@@ -1077,6 +1080,33 @@ struct XenosBackend::Impl {
         shaderJobReady.notify_one();
     }
 
+    // The shaped effect mask variant of a pixel shader (built on a worker; until it is ready
+    // the draw keeps the original).
+    std::map<std::pair<uint64_t, int>, std::unique_ptr<CompiledShader>> maskVariants;
+    CompiledShader* maskVariant(uint64_t hash, int kind) {
+        auto& slot = maskVariants[{hash, kind}];
+        if (!slot) {
+            slot = std::make_unique<CompiledShader>();
+            const auto* words = shaderSource(hash);
+            if (!words) {
+                slot->failed = true;
+                slot->done = true;
+                return nullptr;
+            }
+            startShaderWorkers();
+            {
+                std::lock_guard lock(shaderJobMutex);
+                ShaderJob job{hash, xenos::ShaderType::Pixel, *words, slot.get()};
+                job.maskVariant = kind;
+                shaderJobs.push_back(std::move(job));
+            }
+            shaderJobReady.notify_one();
+            return nullptr;
+        }
+        if (!slot->done.load(std::memory_order_acquire) || slot->failed || !slot->pixel) return nullptr;
+        return slot.get();
+    }
+
     CompiledShader* readyShader(CompiledShader* pending, uint64_t hash) {
         if (!pending) return nullptr;
         CompiledShader& entry = *pending;
@@ -1247,7 +1277,7 @@ struct XenosBackend::Impl {
     // Translates and compiles one shader into entry (any thread: the D3D11 device
     // is thread-safe for resource creation).
     void build(uint64_t hash, xenos::ShaderType type, const std::vector<uint32_t>& words, CompiledShader& entry,
-               BuildMode mode = BuildMode::Normal) {
+               BuildMode mode = BuildMode::Normal, int maskVariant = 0) {
         const auto translateStart = std::chrono::steady_clock::now();
         char translatedName[112];
         snprintf(translatedName, sizeof(translatedName), "%u_%016llX_%.64s.translation",
@@ -1286,6 +1316,15 @@ struct XenosBackend::Impl {
                 translated.hlsl.insert(at, override[17] == '!'
                                                ? "    oC[0] = " + override.substr(18) + ";\n"
                                                : "    oC[0] = float4((" + override.substr(17) + ").xyz, 1.0);\n");
+        }
+        if (type == xenos::ShaderType::Pixel && maskVariant) {
+            // Shaped effect mask: the second target's value (the sharp mask, blended with MAX)
+            // only where the sprite shows. 1: additive sprite (its brightness), 2: alpha blended.
+            const size_t at = translated.hlsl.find("    [unroll] for (uint target = 0; target < 4; ++target) oC[target] *= exp2");
+            if (at != std::string::npos)
+                translated.hlsl.insert(at, maskVariant == 2
+                    ? "    oC[1] *= saturate(oC[0].w * 2.0);\n"
+                    : "    oC[1] *= saturate(max(max(oC[0].x, oC[0].y), oC[0].z) * 4.0);\n");
         }
         if (translated.info.memexport)
             logf("[d3d11] shader %016llX (%s) uses memexport", (unsigned long long)hash,
@@ -1398,7 +1437,13 @@ struct XenosBackend::Impl {
             if (entry.failed) logf("[d3d11] vertex shader %016llX rejected by device: %08X", (unsigned long long)hash, unsigned(result));
             char probe[32]{};
             if (GetEnvironmentVariableA("LOLLIPOP_PROBE_VS", probe, sizeof(probe)) && strtoull(probe, nullptr, 16) == hash) {
-                const D3D11_SO_DECLARATION_ENTRY declaration[] = {{0, "SV_Position", 0, 0, 4, 0}, {0, "TEXCOORD", 0, 0, 4, 0}};
+                // LOLLIPOP_PROBE_TEXCOORD=<n>: capture interpolator n instead of t0.
+                static const UINT probeTexcoord = [] {
+                    char value[8]{};
+                    return GetEnvironmentVariableA("LOLLIPOP_PROBE_TEXCOORD", value, sizeof(value)) ? UINT(atoi(value)) : 0u;
+                }();
+                const D3D11_SO_DECLARATION_ENTRY declaration[] = {{0, "SV_Position", 0, 0, 4, 0},
+                                                                  {0, "TEXCOORD", probeTexcoord, 0, 4, 0}};
                 const UINT stride = 32;
                 device->CreateGeometryShaderWithStreamOutput(code->GetBufferPointer(), code->GetBufferSize(), declaration, 2,
                                                              &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr,
@@ -2519,6 +2564,16 @@ struct XenosBackend::Impl {
         vs = readyShader(vs, vsHash);
         ps = readyShader(ps, psHash);
         if (!vs || (edramMode == 4 && !ps)) { ++dropped[2]; return; }  // shader
+        // Shaped effect mask (always on; LOLLIPOP_TRACE=origmask restores the original): effect
+        // sprites write a constant into a second target with MAX blending (the bloom pass keeps
+        // those pixels sharp), so each sprite's whole quad lost the haze: a flickering box
+        // around fires.
+        static const bool originalEffectMask = traceEnabled("origmask");
+        if (ps && (ps->info.colorTargetMask & 2) && ((reg(reg::RB_COLOR_MASK) >> 4) & 0xF) &&
+            ((reg(reg::RB_BLENDCONTROL1) >> 5) & 7) == 3 && !originalEffectMask) {
+            const int kind = (reg(reg::RB_BLENDCONTROL0) & 0x1F) == 6 ? 2 : 1;  // SRC_ALPHA source
+            if (CompiledShader* variant = maskVariant(psHash, kind)) ps = variant;
+        }
 
         // Direct draws: list primitives whose vertex buffers and indices are all current
         // in the mirror read their indices in the vertex shader, so the index list is
@@ -3068,6 +3123,10 @@ struct XenosBackend::Impl {
             logf("[draw]   window offset %08X scissor tl %08X br %08X blend %08X colorcontrol %08X alpharef %08X",
                  reg(reg::PA_SC_WINDOW_OFFSET), scissorTl, scissorBr, reg(reg::RB_BLENDCONTROL0),
                  reg(reg::RB_COLORCONTROL), reg(reg::RB_ALPHA_REF));
+            if (colorMask & 0xFFF0)
+                logf("[draw]   mrt color1-3 %08X %08X %08X blend1-3 %08X %08X %08X", reg(reg::RB_COLOR1_INFO),
+                     reg(reg::RB_COLOR1_INFO + 1), reg(reg::RB_COLOR1_INFO + 2), reg(reg::RB_BLENDCONTROL1),
+                     reg(reg::RB_BLENDCONTROL2), reg(reg::RB_BLENDCONTROL3));
         }
         // LOLLIPOP_PROBE_VS=<hash>: on traced frames, print that shader's constants and first vertices.
         static const uint64_t probeShader = [] {
@@ -3157,7 +3216,7 @@ struct XenosBackend::Impl {
             if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
                 const float* v = static_cast<const float*>(mapped.pData);
                 for (int i = 0; i < 6; ++i)
-                    logf("[probe]   out %d: pos %g %g %g %g  t0 %g %g %g %g", i, v[i * 8], v[i * 8 + 1], v[i * 8 + 2],
+                    logf("[probe]   out %d: pos %g %g %g %g  t %g %g %g %g", i, v[i * 8], v[i * 8 + 1], v[i * 8 + 2],
                          v[i * 8 + 3], v[i * 8 + 4], v[i * 8 + 5], v[i * 8 + 6], v[i * 8 + 7]);
                 context->Unmap(staging, 0);
             }

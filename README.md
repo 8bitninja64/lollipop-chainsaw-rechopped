@@ -87,7 +87,9 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 `LollipopChainsaw.ini` next to the executable is written with comments on first run: disc image,
 `skip_intro`, fullscreen, window size, vsync, `resolution_scale` (1 = 720p, 1.5 = 1080p, 2 = 1440p,
 3 = 4K), `frame_rate_limit`, audio, mouse and key bindings. **F1 / Esc** (or **Back + Start**) opens the
-settings menu and pauses the game; **Alt+Enter** / **F11** toggles borderless fullscreen. Keyboard and
+settings menu and pauses the game. The same settings, cheats and unlocks are also in the game's own
+menu: pause, **Options → Recomp Settings** (left/right change a value, row 1 switches pages, Default
+resets the page, B returns). **Alt+Enter** / **F11** toggles borderless fullscreen. Keyboard and
 mouse act as controller 1. Saves and the compiled game module live in `%APPDATA%\LollipopChainsawRecomp`.
 
 PC frame-rate modes now replace the game's internal 58 FPS limiter with native display pacing.
