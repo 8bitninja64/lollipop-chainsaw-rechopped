@@ -174,8 +174,8 @@ Repeated screenshots also introduce stalls and are not FPS benchmark samples.
 - Foreground state matters: background runs showed a 20 FPS cap. Do not interpret
   those results as the foreground engine's performance.
 - Bus-front fire flicker (diagnosed 2026-12-17, see CLAUDE.md "Fire sharp-mask rectangle"): the
-  game's own translucency sharp mask; no emulation fault found. Fixed by [graphics]
-  shaped_effect_mask (default on, the original stays selectable).
+  game's own translucency sharp mask; no emulation fault found. Fixed by the shaped effect
+  mask (always on; LOLLIPOP_TRACE=origmask for the original).
 - Cold-cache stalls, cinematic/audio synchronization, occasional frame-time spikes,
   and complete release-installation validation remain open. Locked 4K60 is not certified.
 - The owner will test levels. Developer testing should focus on engine correctness,

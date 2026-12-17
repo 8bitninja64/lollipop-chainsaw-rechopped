@@ -2564,11 +2564,13 @@ struct XenosBackend::Impl {
         vs = readyShader(vs, vsHash);
         ps = readyShader(ps, psHash);
         if (!vs || (edramMode == 4 && !ps)) { ++dropped[2]; return; }  // shader
-        // Shaped effect mask ([graphics] shaped_effect_mask): effect sprites write a constant
-        // into a second target with MAX blending (the bloom pass keeps those pixels sharp), so
-        // each sprite's whole quad lost the haze: a flickering box around fires.
+        // Shaped effect mask (always on; LOLLIPOP_TRACE=origmask restores the original): effect
+        // sprites write a constant into a second target with MAX blending (the bloom pass keeps
+        // those pixels sharp), so each sprite's whole quad lost the haze: a flickering box
+        // around fires.
+        static const bool originalEffectMask = traceEnabled("origmask");
         if (ps && (ps->info.colorTargetMask & 2) && ((reg(reg::RB_COLOR_MASK) >> 4) & 0xF) &&
-            ((reg(reg::RB_BLENDCONTROL1) >> 5) & 7) == 3 && host::settings().shapedEffectMask) {
+            ((reg(reg::RB_BLENDCONTROL1) >> 5) & 7) == 3 && !originalEffectMask) {
             const int kind = (reg(reg::RB_BLENDCONTROL0) & 0x1F) == 6 ? 2 : 1;  // SRC_ALPHA source
             if (CompiledShader* variant = maskVariant(psHash, kind)) ps = variant;
         }

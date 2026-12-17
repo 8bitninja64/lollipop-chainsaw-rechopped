@@ -373,8 +373,8 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   0.941 at all four corners (LOLLIPOP_PROBE_VS + LOLLIPOP_PROBE_TEXCOORD=4), so the whole quad is
   kept sharp. Everything checked matches the bit-level model of the hardware, so the original likely
   shows it too (not verified on hardware or Xenia). Traces now log mrt color1-3 / blend1-3.
-  Fix: [graphics] shaped_effect_mask (default on; F1 > Graphics "Shaped effect mask", Options >
-  Recomp Settings > Lighting "Effect haze mask" Original/Shaped). Draws with a pixel shader that
+  Fix (always on, no setting by the owner's choice; LOLLIPOP_TRACE=origmask shows the original
+  for comparisons): draws with a pixel shader that
   writes RT1, color mask bits there and blend1 MAX use a variant (xenos_backend maskVariant, built
   on a worker at normal optimization; the original until ready) that scales oC[1] by the sprite's
   own coverage: saturate(alpha * 2) under SRC_ALPHA blend0, else saturate(max(rgb) * 4). At the bus

@@ -486,8 +486,6 @@ bool drawGraphics(Settings& st) {
     changed |= ImGui::SliderInt("Sharpening", &st.sharpening, 0, 100, st.sharpening ? "%d%%" : "Off");
     changed |= ImGui::Checkbox("Stable bloom", &st.stableBloom);
     ImGui::TextDisabled("Above 720p internal resolution: bloom from the original footprint, no sparkle.");
-    changed |= ImGui::Checkbox("Shaped effect mask", &st.shapedEffectMask);
-    ImGui::TextDisabled("Fire and smoke clear the bloom haze only where they are, not in a flickering box.");
     changed |= ImGui::SliderInt("Field of view", &st.fieldOfView, 75, 150,
                                 st.fieldOfView == 100 ? "100%% (original)" : "%d%%");
     ImGui::TextDisabled("Gameplay camera only; cutscenes keep their framing.");

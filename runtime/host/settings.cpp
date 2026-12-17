@@ -74,10 +74,6 @@ sharpening = 0
 ; At resolution_scale 2 and above, bloom samples the scene averaged to 720p like the
 ; original, instead of sparkling on small highlights.
 stable_bloom = true
-; Fire, smoke and other effects keep only their own pixels out of the soft bloom haze. Off is
-; the original: each effect sprite clears the haze from its whole rectangle (a sharp patch that
-; flickers around fires).
-shaped_effect_mask = true
 ; Field of view of the gameplay camera in percent of the original (75-150; cutscenes
 ; keep theirs). Widens the view the way a wider screen would.
 field_of_view = 100
@@ -197,7 +193,6 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "indirect_light") settings.indirectLight = parseBool(value);
             else if (key == "sharpening") settings.sharpening = std::clamp(std::stoi(value), 0, 100);
             else if (key == "stable_bloom") settings.stableBloom = parseBool(value);
-            else if (key == "shaped_effect_mask") settings.shapedEffectMask = parseBool(value);
             else if (key == "field_of_view") settings.fieldOfView = std::clamp(std::stoi(value), 75, 150);
             else if (key == "msaa") {
                 const int samples = std::stoi(value);
@@ -394,7 +389,6 @@ void saveSettings() {
         {"graphics", "indirect_light", text(s.indirectLight)},
         {"graphics", "sharpening", std::to_string(s.sharpening)},
         {"graphics", "stable_bloom", text(s.stableBloom)},
-        {"graphics", "shaped_effect_mask", text(s.shapedEffectMask)},
         {"graphics", "field_of_view", std::to_string(s.fieldOfView)},
         {"graphics", "msaa", std::to_string(s.msaa)},
         {"audio", "volume", std::to_string(s.volume)},

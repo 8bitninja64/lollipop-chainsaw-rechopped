@@ -143,11 +143,6 @@ std::vector<Item> buildItems() {
     add(range("Lighting", "HDR peak", &Settings::hdrPeakNits, 400, 4000, 200, "%d nits", "Auto"));
     add(range("Lighting", "HDR paper white", &Settings::hdrPaperWhiteNits, 80, 400, 20, "%d nits", "Auto"));
     add(range("Lighting", "HDR highlights", &Settings::hdrHighlights, 0, 200, 10, "%d%%"));
-    {
-        Item mask = toggle("Lighting", "Effect haze mask", &Settings::shapedEffectMask);
-        mask.choices = {"Original", "Shaped"};
-        add(std::move(mask));
-    }
 
     // Sound and controls.
     add(range("Sound & Controls", "Volume", &Settings::volume, 0, 100, 5, "%d%%"));

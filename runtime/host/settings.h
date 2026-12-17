@@ -31,7 +31,6 @@ struct Settings {
     int sharpening = 0;           // contrast-adaptive sharpening, percent (0 = off)
     int msaa = 2;                 // samples of the title's 2x MSAA targets: 2, 4 or 8 (next start)
     bool stableBloom = true;      // bloom from the 720p footprint at resolution scales above 1
-    bool shapedEffectMask = true; // fire/smoke keep only their own pixels out of the bloom haze
     int fieldOfView = 100;        // gameplay camera field of view, percent of the original
     // Game
     std::string disc;             // the disc image chosen on the first start (UTF-8)
