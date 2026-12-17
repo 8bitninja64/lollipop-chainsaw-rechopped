@@ -14,6 +14,8 @@
 #include <SDL3/SDL.h>
 #endif
 #include <array>
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <chrono>
 #include <mutex>
@@ -32,6 +34,30 @@ constexpr uint32_t kQueuedTarget = 4;
 // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, spelled out to avoid ksmedia.h's GUID linkage.
 constexpr GUID kFloatSubFormat = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
 #endif
+
+
+// Planar big-endian guest channels (FL FR C LFE BL BR) to interleaved host floats. The game
+// always mixes 5.1; with speakers = stereo the recomp folds it down to the front pair itself
+// (centre and rears at -3 dB, LFE at -6 dB) instead of leaving that to the audio driver,
+// some of which drop the rear or LFE channels.
+void convertFrame(uint32_t samples, float* out) {
+    for (uint32_t channel = 0; channel < kChannels; ++channel)
+        for (uint32_t i = 0; i < kFrameSamples; ++i) {
+            const uint32_t bits = load32(samples + (channel * kFrameSamples + i) * 4);
+            std::memcpy(&out[i * kChannels + channel], &bits, 4);
+        }
+    if (host::settings().speakers != 2) return;
+    constexpr float kSide = 0.7071f, kLfe = 0.5f;
+    for (uint32_t i = 0; i < kFrameSamples; ++i) {
+        float* f = out + i * kChannels;
+        const float shared = kSide * f[2] + kLfe * f[3];
+        const float left = f[0] + shared + kSide * f[4];
+        const float right = f[1] + shared + kSide * f[5];
+        f[0] = std::clamp(left, -1.0f, 1.0f);
+        f[1] = std::clamp(right, -1.0f, 1.0f);
+        f[2] = f[3] = f[4] = f[5] = 0.0f;
+    }
+}
 
 struct Client {
     std::atomic<uint32_t> callback{0};
@@ -86,6 +112,9 @@ struct Output {
         if (FAILED(engine->CreateSourceVoice(&voice, &format.Format, 0, XAUDIO2_DEFAULT_FREQ_RATIO, &callback)))
             return fail("source voice");
         voice->Start();
+        XAUDIO2_VOICE_DETAILS details{};
+        master->GetVoiceDetails(&details);
+        logf("[audio] device has %u channels", unsigned(details.InputChannels));
         logf("[audio] XAudio2 output ready");
         return true;
     }
@@ -135,11 +164,7 @@ struct Output {
     void submit(uint32_t samples) {
         std::lock_guard lock(mutex);
         if (queued() >= kBufferCount - 1) return;  // device stalled: drop rather than queue forever
-        for (uint32_t channel = 0; channel < kChannels; ++channel)
-            for (uint32_t i = 0; i < kFrameSamples; ++i) {
-                const uint32_t bits = load32(samples + (channel * kFrameSamples + i) * 4);
-                std::memcpy(&buffer[i * kChannels + channel], &bits, 4);
-            }
+        convertFrame(samples, buffer.data());
         record(buffer.data());
         SDL_PutAudioStreamData(stream, buffer.data(), int(sizeof(buffer)));
     }
@@ -197,11 +222,7 @@ struct Output {
         if (queued() >= kBufferCount - 1) return;  // device stalled: drop rather than overwrite
         auto& buffer = buffers[nextBuffer++ % kBufferCount];
         // Planar big-endian channels to interleaved host floats.
-        for (uint32_t channel = 0; channel < kChannels; ++channel)
-            for (uint32_t i = 0; i < kFrameSamples; ++i) {
-                const uint32_t bits = load32(samples + (channel * kFrameSamples + i) * 4);
-                std::memcpy(&buffer[i * kChannels + channel], &bits, 4);
-            }
+        convertFrame(samples, buffer.data());
         record(buffer.data());
         XAUDIO2_BUFFER submission{};
         submission.AudioBytes = UINT32(sizeof(buffer));
@@ -324,4 +345,9 @@ LC_IMPORT(XAudioGetDuckerHoldTime) { if (ctx.r3.u32) store32(ctx.r3.u32, 0); ctx
 LC_IMPORT(XAudioGetDuckerLevel) { if (ctx.r3.u32) store32(ctx.r3.u32, 0); ctx.r3.u64 = 0; }
 LC_IMPORT(XAudioGetDuckerReleaseTime) { if (ctx.r3.u32) store32(ctx.r3.u32, 0); ctx.r3.u64 = 0; }
 LC_IMPORT(XAudioGetDuckerThreshold) { if (ctx.r3.u32) store32(ctx.r3.u32, 0); ctx.r3.u64 = 0; }
-LC_IMPORT(XAudioGetSpeakerConfig) { if (ctx.r3.u32) store32(ctx.r3.u32, 0x00010001); ctx.r3.u64 = 0; }
+LC_IMPORT(XAudioGetSpeakerConfig) {
+    uint32_t config = 0x00010001;
+    if (const char* text = std::getenv("LOLLIPOP_SPEAKER_CONFIG")) config = uint32_t(std::strtoul(text, nullptr, 0));
+    if (ctx.r3.u32) store32(ctx.r3.u32, config);
+    ctx.r3.u64 = 0;
+}

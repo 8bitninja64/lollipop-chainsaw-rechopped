@@ -521,6 +521,13 @@ bool drawAudio(Settings& st) {
     focusFirstOption();
     if (ImGui::SliderInt("Volume", &st.volume, 0, 100, "%d%%")) changed = true;
     if (ImGui::Checkbox("Mute", &st.mute)) changed = true;
+    {
+        int speakers = st.speakers == 2 ? 1 : 0;
+        if (ImGui::Combo("Speakers", &speakers, "Auto (game's 5.1 mix)\0Stereo (headphones, TV)\0")) {
+            st.speakers = speakers ? 2 : 0;
+            changed = true;
+        }
+    }
     changed |= ImGui::Checkbox("Mute in background", &st.muteInBackground);
     changed |= ImGui::Checkbox("Pause in background", &st.pauseInBackground);
     if (changed) audio::setOutputVolume(st.mute ? 0.0f : st.volume / 100.0f);

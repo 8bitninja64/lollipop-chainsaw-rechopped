@@ -95,6 +95,9 @@ msaa = 2
 ; Master volume in percent, and mute.
 volume = 100
 mute = false
+; Speakers: auto passes the game's 5.1 mix to the device (Windows folds it down for
+; fewer speakers); stereo folds it down here (headphones, TV speakers).
+speakers = auto
 
 [input]
 mouse_sensitivity = 1.0
@@ -218,6 +221,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
         } else if (section == "audio") {
             if (key == "volume") settings.volume = std::clamp(std::stoi(value), 0, 100);
             else if (key == "mute") settings.mute = parseBool(value);
+            else if (key == "speakers") settings.speakers = value == "stereo" ? 2 : 0;
         } else if (section == "input") {
             if (key == "mouse_sensitivity") settings.mouseSensitivity = std::stof(value);
             else if (key == "invert_mouse_y") settings.invertMouseY = parseBool(value);
@@ -438,6 +442,7 @@ void saveSettings() {
         {"graphics", "msaa", std::to_string(s.msaa)},
         {"audio", "volume", std::to_string(s.volume)},
         {"audio", "mute", text(s.mute)},
+        {"audio", "speakers", s.speakers == 2 ? "stereo" : "auto"},
         {"input", "mouse_sensitivity", std::to_string(s.mouseSensitivity)},
         {"input", "invert_mouse_y", text(s.invertMouseY)},
         {"input", "rumble", std::to_string(s.rumble)},

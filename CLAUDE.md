@@ -399,6 +399,12 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   ([input], radial, physical pads only). The game's own Options already has camera inversion and
   vibration. Recomp Settings pages hold at most 7 items (the movie's rows): settings_page logs a page
   that has more.
+- 5.1 audio (checked 2026-12-17): the game always mixes 5.1 (FL FR C LFE BL BR; menu music on all
+  but centre, voice on centre) and XAudio2 passes the six channels to the device (this laptop's
+  endpoint reports 8 channels, so the driver does any fold-down). XAudioGetSpeakerConfig answers
+  0x00010001; 0x00000001 / 0 only move speech from centre into L/R (LOLLIPOP_SPEAKER_CONFIG tests
+  it). [audio] speakers = stereo (F1 > Audio, Recomp Settings > Sound & Controls) folds down in
+  convertFrame: L = FL + 0.707 C + 0.707 BL + 0.5 LFE (clamped), for drivers that drop rears/LFE.
 - Frame rate limit -1 = "Match display": activeFrameRateLimit() uses the refresh rate the renderer
   reads every 120 presents (host::setDisplayRefresh; 60 until known).
 - Aspect ratio ([graphics] aspect_ratio, F1 > Graphics, LOLLIPOP_ASPECT_RATIO=21:9 etc.;

@@ -152,7 +152,7 @@ std::vector<Item> buildItems() {
     // Sound and controls (at most 7 items per page: the movie has 7 rows).
     add(range("Sound & Controls", "Volume", &Settings::volume, 0, 100, 5, "%d%%"));
     add(toggle("Sound & Controls", "Mute", &Settings::mute));
-    add(toggle("Sound & Controls", "Mute in background", &Settings::muteInBackground));
+    add(choice<int>("Sound & Controls", "Speakers", &Settings::speakers, {0, 2}, {"Auto (5.1)", "Stereo"}));
     add(range("Sound & Controls", "Rumble", &Settings::rumble, 0, 100, 10, "%d%%", "Off"));
     add(range("Sound & Controls", "Stick deadzone", &Settings::stickDeadzone, 0, 30, 5, "%d%%", "Off"));
     {
@@ -170,6 +170,7 @@ std::vector<Item> buildItems() {
 
     // Game.
     add(toggle("Game", "Pause in background", &Settings::pauseInBackground));
+    add(toggle("Game", "Mute in background", &Settings::muteInBackground));
     add(toggle("Game", "Skip intro movies", &Settings::skipIntro));
     add(toggle("Game", "Update check", &Settings::updateCheck));
 
