@@ -330,19 +330,31 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   shader's constants. Level-select routes from the Cathedral cursor: Killabilly right,
   Stadium right x2, Highschool right x2 down, Farm right x2 up, Fulci right x2 up left,
   Parking down; then a, 2.5 s, a, ~40 s load, start, a.
-- Options > Recomp Settings (2026-12-17, runtime/kernel/option_menu.cpp): a row in the game's own
-  Options screen (pause menu > Options; Scaleform movie UIScane_Option/ASH_UI_OptionMenu, GFX v8,
-  67,628 bytes) opens the F1/Esc menu. sub_82B0CF50 (Scaleform open-by-URL) returns a GMemoryFile
-  (+8 data, +12 size, +16 position); for that movie it is pointed at a copy (kernel heap) with one
-  DoAction inserted before sprite 88's third ShowFrame. The script (tools/option_menu_as.py, an
-  AS2 assembler -> runtime/kernel/option_menu_script.inc) duplicates the Subtitles row (but_sub,
-  label text via getInstanceAtDepth(-16383).str each frame; hit_sub/_1/_2 on the CLIK focus grid
-  at y 136), moves Default/OK/Cancel down 14 and wraps SelectButton_Push: mSelectCursor 10 calls
-  PlayMenuSoundCue(24301), which the ProcessEvent override turns into cue 1 + overlay::openFromGame.
+- Options > Recomp Settings (2026-12-17, runtime/kernel/option_menu.cpp): the recomp's settings as
+  a page of the game's own Options screen (pause menu > Options; Scaleform movie
+  UIScane_Option/ASH_UI_OptionMenu, GFX v8, 67,628 bytes). sub_82B0CF50 (Scaleform open-by-URL)
+  returns a GMemoryFile (+8 data, +12 size, +16 position); for that movie it is pointed at a copy
+  (kernel heap) with one DoAction inserted before sprite 88's third ShowFrame: rcsData = the items
+  (host/settings_page.cpp encode(): page~label~kind~default~choices, "|" between items) and the
+  page script, tools/option_menu.as compiled by tools/as2c.py (a small JS-like -> AS2 bytecode
+  compiler) through tools/option_menu_as.py into option_menu_script.inc. The script adds a
+  "Recomp Settings" row (duplicates of but_sub / hit_sub*); A on it relabels the game's 7 rows
+  plus that one (row 0 picks the page, rows 1-7 its items; value text in sub_vol copies rv0-rv7;
+  unused rows hidden and their hit buttons disabled, which CLIK focus skips) until OK, Back or B
+  restores them. It wraps MovFocus_*/MovUnFocus_*, the BGM/SE side-button handlers,
+  SelectButton_Push and CancelAction (CLIK dispatches listeners by name at call time); left/right
+  are extra focusIn listeners on hit_*_1 (right) / hit_*_2 (left). Calls to the host are
+  PlayMenuSoundCue numbers (option_menu.h: 0x40000000 + item*256 + choice changes, 0x41000000 +
+  item actions, 0x42000000 + item queries); ProcessEvent (script_trace.cpp) hands them to
+  option_menu.cpp, which swaps in the game's move/select/cancel cue or, for a query, skips the
+  call and answers through the next ASHUS_GetGameBGMVolume (its float result at params+0).
+  Changes are queued and applied on the CP thread (settings_page::applyPending in overlay::render)
+  with saveSettings, as the F1 menu does; the page re-queries its values every 30 frames.
   LOLLIPOP_RECOMP_OPTIONS=0 leaves the movie alone; LOLLIPOP_OPTMENU_AS=<file> (option_menu_as.py
   --bin) loads the script from a file and re-patches on every open (no rebuild). Reading the
-  movie: build/package unpack with disc_shaders.cpp's decompressPackage, OptionMenu_kis_common.xxx.
-  The F1 menu reads the physical pad, not the control file: test it with posted keys (Esc closes).
+  movie: package unpack with disc_shaders.cpp's decompressPackage, OptionMenu_kis_common.xxx.
+  The F1 menu reads the physical pad, not the control file: test it with keys posted to the
+  LollipopChainsawRecomp window class (the console window also belongs to the process).
 - Aspect ratio ([graphics] aspect_ratio, F1 > Graphics, LOLLIPOP_ASPECT_RATIO=21:9 etc.;
   host/aspect.*): Hor+ widening. FPerspectiveMatrix sub_82623FB0 (f1 half FOV X, f3 mult X; M00
   at +0) and the locked-FOV variant sub_826240B8 are overridden in frame_pacing.cpp; only the main

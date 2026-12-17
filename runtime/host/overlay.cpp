@@ -3,6 +3,7 @@
 #include "host/gamepad.h"
 #include "host/input.h"
 #include "host/settings.h"
+#include "host/settings_page.h"
 #include "host/aspect.h"
 #include "host/trainer.h"
 #include "host/update_check.h"
@@ -889,8 +890,8 @@ void finishCapture(int virtualKey) {
 }  // namespace
 
 bool isOpen() { return g_open; }
-void openFromGame() {
-    g_section = 0;
+void openFromGame(int section) {
+    g_section = section >= 0 && section < kSectionCount ? section : 0;
     setOpen(true);
 }
 bool takePause() { return g_paused.exchange(false); }
@@ -997,6 +998,7 @@ void initialize(HWND window, ID3D11Device* device, ID3D11DeviceContext* context)
 }
 
 void render(ID3D11RenderTargetView* target, float fps) {
+    settings_page::applyPending(g_window);  // changes from the game's Options > Recomp Settings
     if (!g_initialized) return;
     pollPads();
     const bool showFps = settings().showFps;

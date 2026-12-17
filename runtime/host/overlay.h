@@ -19,8 +19,9 @@ void render(ID3D11RenderTargetView* target, float fps);
 
 // Any thread.
 bool isOpen();
-// Opens the menu on its first page (Options > Recomp Settings in the game's own menu).
-void openFromGame();
+// Opens the menu on a page (0 Display, 1 Graphics, 3 Controls, 5 Update), from the game's own
+// Options > Recomp Settings page (host/settings_page.cpp).
+void openFromGame(int section = 0);
 // True once after the menu paused the game (the next frame's time excludes the pause).
 bool takePause();
 bool ownsInput();  // the game sees neutral controls (open, or buttons still held from closing)
