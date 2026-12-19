@@ -23,6 +23,7 @@ struct Mount {
 };
 std::shared_mutex mountMutex;
 std::map<std::string, Mount> mounts;
+std::map<std::string, std::filesystem::path> overrides;  // lowercase disc path -> host file
 
 // Where a guest path leads: a host file or directory, or an entry of a disc image.
 struct Location {
@@ -261,19 +262,49 @@ void signalCompletion(uint32_t event, uint32_t apcRoutine, uint32_t apcContext, 
 
 namespace lc {
 
+// LOLLIPOP_OVERRIDE_DIR: every file under it replaces the disc file at the same relative path.
+void loadOverrideDirectory(const std::string& root) {
+    static bool loaded = false;
+    const char* dir = getenv("LOLLIPOP_OVERRIDE_DIR");
+    if ((lower(root) != "game" && lower(root) != "d") || loaded || !dir || !*dir) return;
+    loaded = true;
+    std::error_code error;
+    const std::filesystem::path base = std::filesystem::u8path(dir);
+    for (auto it = std::filesystem::recursive_directory_iterator(base, error); !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
+        if (!it->is_regular_file(error)) continue;
+        const std::string relative = std::filesystem::relative(it->path(), base, error).generic_string();
+        setFileOverride(relative, it->path());
+        logf("[io] override %s", relative.c_str());
+    }
+}
+
 void mountDevice(const std::string& root, const std::filesystem::path& directory) {
-    std::unique_lock lock(mountMutex);
-    mounts[lower(root)] = Mount{directory, nullptr};
+    {
+        std::unique_lock lock(mountMutex);
+        mounts[lower(root)] = Mount{directory, nullptr};
+    }
+    loadOverrideDirectory(root);
 }
 
 void mountDevice(const std::string& root, std::shared_ptr<DiscImage> disc) {
-    std::unique_lock lock(mountMutex);
-    mounts[lower(root)] = Mount{{}, std::move(disc)};
+    {
+        std::unique_lock lock(mountMutex);
+        mounts[lower(root)] = Mount{{}, std::move(disc)};
+    }
+    loadOverrideDirectory(root);
 }
 
 void unmountDevice(const std::string& root) {
     std::unique_lock lock(mountMutex);
     mounts.erase(lower(root));
+}
+
+void setFileOverride(const std::string& discPath, const std::filesystem::path& hostPath) {
+    std::string key = lower(discPath);
+    std::replace(key.begin(), key.end(), '\\', '/');
+    std::unique_lock lock(mountMutex);
+    if (hostPath.empty()) overrides.erase(key);
+    else overrides[key] = hostPath;
 }
 
 bool resolveGuestPath(const std::string& guestPath, std::filesystem::path& hostPath) {
@@ -312,19 +343,29 @@ bool resolveLocation(const std::string& guestPath, Location& location) {
     location = {};
     location.disc = mount.disc;
     std::filesystem::path result = mount.directory;
+    std::string relative;
     size_t start = 0;
     while (start <= rest.size()) {
         const size_t end = rest.find('\\', start);
         const std::string part = rest.substr(start, end == std::string::npos ? std::string::npos : end - start);
         if (part == "..") return false;
         if (!part.empty() && part != ".") {
-            if (mount.disc) location.discPath += (location.discPath.empty() ? "" : "/") + part;
+            relative += (relative.empty() ? "" : "/") + part;
+            if (mount.disc) location.discPath = relative;
             else result /= std::filesystem::u8path(part);
         }
         if (end == std::string::npos) break;
         start = end + 1;
     }
     location.host = result;
+    if (rootName == "game" || rootName == "d") {  // the title reads the disc through D:
+        std::shared_lock lock(mountMutex);
+        if (auto it = overrides.find(lower(relative)); it != overrides.end()) {
+            location.disc = nullptr;
+            location.discPath.clear();
+            location.host = it->second;
+        }
+    }
     return true;
 }
 
