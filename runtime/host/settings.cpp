@@ -1,5 +1,6 @@
 #include "host/settings.h"
 #include "host/overlay.h"
+#include "host/thong_mode.h"
 
 #include <windows.h>
 
@@ -29,6 +30,9 @@ skip_intro = true
 ; Pause the game, and silence it, while its window is not in front (Alt+Tab).
 pause_in_background = true
 mute_in_background = true
+; Thong Mode: the default cheerleader uniform with the shorts under the skirt replaced by the
+; Sexy Seashell Bikini's bottoms (built from your disc at startup).
+thong_mode = true
 
 [display]
 ; Borderless fullscreen (Alt+Enter or F11 toggles it while playing).
@@ -188,6 +192,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "update_check") settings.updateCheck = parseBool(value);
             else if (key == "skip_intro") settings.skipIntro = parseBool(value);
             else if (key == "pause_in_background") settings.pauseInBackground = parseBool(value);
+            else if (key == "thong_mode") settings.thongMode = parseBool(value);
             else if (key == "mute_in_background") settings.muteInBackground = parseBool(value);
         } else if (section == "display") {
             if (key == "fullscreen") settings.fullscreen = parseBool(value);
@@ -411,12 +416,14 @@ std::string scaleText(float scale) {
 }
 
 void saveSettings() {
+    thong_mode::refresh();  // the outfit file served follows the setting
     const Settings& s = instance();
     std::vector<std::tuple<std::string, std::string, std::string>> values = {
         {"game", "disc", s.disc},
         {"game", "update_check", text(s.updateCheck)},
         {"game", "skip_intro", text(s.skipIntro)},
         {"game", "pause_in_background", text(s.pauseInBackground)},
+        {"game", "thong_mode", text(s.thongMode)},
         {"game", "mute_in_background", text(s.muteInBackground)},
         {"display", "fullscreen", text(s.fullscreen)},
         {"display", "vsync", text(s.vsync)},

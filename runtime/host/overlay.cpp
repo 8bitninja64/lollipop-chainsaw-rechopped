@@ -809,6 +809,7 @@ void drawMenu() {
             bool value = flag.load();
             if (ImGui::Checkbox(label, &value)) flag = value;
         };
+        changed |= ImGui::Checkbox("Thong Mode (uniform with the seashell bikini bottoms; on by default)", &st.thongMode);
         toggle("Unlimited health (refill)", trainer::health);
         toggle("Always full special meter", trainer::special);
         toggle("Unlimited gold & platinum medals", trainer::money);

@@ -172,6 +172,7 @@ std::vector<Item> buildItems() {
     add(toggle("Game", "Pause in background", &Settings::pauseInBackground));
     add(toggle("Game", "Mute in background", &Settings::muteInBackground));
     add(toggle("Game", "Skip intro movies", &Settings::skipIntro));
+    add(toggle("Game", "Thong Mode", &Settings::thongMode));
     add(toggle("Game", "Update check", &Settings::updateCheck));
 
     // Cheats (start off every session; money, purchases and unlocks persist through autosave).

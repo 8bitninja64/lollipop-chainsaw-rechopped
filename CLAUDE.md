@@ -436,6 +436,21 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   Leaving the Costumes menu saves (SaveGame_Costume). 25 costumes, all on the disc. tools/ue3_snapshot.py
   reads reflected classes from control-file dumps (data.bin 82EC0000+5B0000, heap1 10000000+10000000,
   heap4 40000000+5000000). Requests are dropped unless PlayerTick ran in the last 2 s.
+- Thong Mode ([game] thong_mode, default on; F1 > Cheats, Recomp Settings > Game; host/thong_mode.cpp,
+  2026-12-19): the default uniform (AshGame/CookedXbox360/costume00.xxx) with the shorts under the skirt
+  replaced by the Sexy Seashell Bikini's bottoms (costume22.xxx). Built from the disc at startup (~120 ms,
+  cached in <user dir>/cache/thong_mode, keyed by version + both file sizes) for the gameplay mesh
+  SK_CH_Main_Juliet and the cutscene mesh SK_CH_Main_Juliet_Cine (packed 11/11/10 positions): the shorts
+  are the cloth island between waist and thighs; the uniform has no skin there, so the bikini body's
+  uncovered hip triangles are added, their open edge snapped onto the uniform skin's edges (IDW field also
+  moves the bottoms); both new sections use the bikini's material instances, copied with their textures
+  (texture data stays in Textures.tfc). The package is written uncompressed with every original export at
+  its original offset (inline bulk data stores absolute file offsets); new data, names, exports and the
+  depends map go after it. The game trusts Xbox360TOC*.txt sizes (a bigger file with the old size is a
+  "disc read error"), so the TOCs are served patched (kernel setFileOverride) and Thong Mode off serves the
+  original uncompressed and padded to the same size (switching needs no restart; it applies the next time
+  the outfit loads). LOLLIPOP_OVERRIDE_DIR=<folder> serves any files in place of disc files (debugging).
+  Copying an object can add more (a MIC's texture refs): the copy list grows while it is written.
 
 ## Linux (2026-10-25)
 - Same renderer: D3D11 through DXVK-native 3.1.1 (SDL3 WSI, DXVK_WSI_DRIVER=SDL3 set in main),

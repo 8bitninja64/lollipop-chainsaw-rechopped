@@ -155,6 +155,53 @@ void scanContainers(const uint8_t* data, size_t size, std::vector<std::vector<ui
 
 }  // namespace
 
+std::vector<uint8_t> unpackPackage(const std::vector<uint8_t>& file) {
+    if (file.size() < 16 || be32(file.data()) != 0x9E2A83C1) return {};
+    // Summary: tag, version, header size, folder string, flags, 3 x (count, offset), depends,
+    // import/export guids (3), thumbnails, guid, generations, engine/cooker versions,
+    // compression flags, chunks {uncompressed offset, size, compressed offset, size}.
+    size_t at = 12;
+    const int32_t folder = int32_t(be32(&file[at]));
+    at += 4 + (folder >= 0 ? size_t(folder) : size_t(-folder) * 2);
+    at += 4 + 24 + 4 + 12 + 4 + 16;
+    if (at + 4 > file.size()) return {};
+    at += 4 + 12 * size_t(be32(&file[at]));
+    at += 8;
+    if (at + 8 > file.size()) return {};
+    const uint32_t compression = be32(&file[at]), chunks = be32(&file[at + 4]);
+    at += 8;
+    if (!compression || !chunks) return file;
+    if (at + 16 * size_t(chunks) > file.size()) return {};
+    size_t total = 0, first = SIZE_MAX;
+    for (uint32_t c = 0; c < chunks; ++c) {
+        const uint8_t* e = &file[at + 16 * c];
+        total = (std::max)(total, size_t(be32(e)) + be32(e + 4));
+        first = (std::min)(first, size_t(be32(e)));
+    }
+    if (first > file.size()) return {};
+    std::vector<uint8_t> image(total);
+    std::memcpy(image.data(), file.data(), first);
+    for (uint32_t c = 0; c < chunks; ++c) {
+        const uint8_t* e = &file[at + 16 * c];
+        const size_t uoff = be32(e), usize = be32(e + 4), coff = be32(e + 8);
+        if (coff + 16 > file.size() || be32(&file[coff]) != 0x9E2A83C1) return {};
+        const uint32_t blockSize = be32(&file[coff + 4]), unpacked = be32(&file[coff + 12]);
+        if (!blockSize || unpacked != usize) return {};
+        const size_t blocks = (size_t(unpacked) + blockSize - 1) / blockSize, table = coff + 16;
+        size_t source = table + blocks * 8, dest = uoff;
+        if (source > file.size()) return {};
+        for (size_t b = 0; b < blocks; ++b) {
+            const uint32_t blockIn = be32(&file[table + b * 8]), blockOut = be32(&file[table + b * 8 + 4]);
+            if (source + blockIn > file.size() || dest + blockOut > image.size()) return {};
+            std::vector<uint8_t> block(blockOut);
+            if (xmemDecompress(&file[source], blockIn, block)) std::memcpy(&image[dest], block.data(), blockOut);
+            source += blockIn;
+            dest += blockOut;
+        }
+    }
+    return image;
+}
+
 std::vector<std::vector<uint32_t>> extractShaders(const std::vector<uint8_t>& file, bool vertex) {
     const uint32_t magic = vertex ? 0x102A1101 : 0x102A1100;
     std::vector<std::vector<uint32_t>> programs;

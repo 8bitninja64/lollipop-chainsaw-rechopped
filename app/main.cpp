@@ -11,6 +11,7 @@
 #include "host/settings.h"
 #include "host/overlay.h"
 #include "host/update_check.h"
+#include "host/thong_mode.h"
 #ifdef _WIN32
 #include <dbghelp.h>
 #else
@@ -336,6 +337,7 @@ int run(int argc, wchar_t** argv) {
             else lc::mountDevice(device, game.folder);
         }
         std::filesystem::create_directories(lc::userDirectory() / "cache");
+        lc::thong_mode::prepare(game.disc, game.folder);  // before the title reads its file tables
         lc::mountDevice("cache", lc::userDirectory() / "cache");
         lc::runTitle();
     } catch (const std::exception& error) {

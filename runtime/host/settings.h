@@ -40,6 +40,7 @@ struct Settings {
     bool skipIntro = true;        // skip the logo movies at startup (Movies/CL_*.bik)
     bool pauseInBackground = true;  // pause the game while its window is not in front
     bool muteInBackground = true;   // silence while its window is not in front
+    bool thongMode = true;        // Thong Mode: the uniform's shorts become the seashell bikini bottoms
     // Audio
     int volume = 100;             // master volume, percent
     bool mute = false;
