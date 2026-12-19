@@ -180,14 +180,32 @@ void tick(uint32_t pawn) {
         if ((actions & Cosmetics) && isA(shop, "ASH_ShopItemDataList") && readable(shop, 0x78)) {
             // Owned + available flags for costumes, music and artwork; keep other flags.
             // Arrays of ASH_SHOPITEMDATABOX: 12-byte elements, flags at +8.
-            for (uint32_t offset : {0x54u, 0x60u, 0x6Cu}) {
-                const uint32_t data = load32(shop + offset), count = load32(shop + offset + 4);
+            // The save object keeps its own copy (ASH_SaveData.mAshGameSaveData.mShopItemData:
+            // AshShopItemDataBox {mReleaseFlg, mNewFlg, mUsedFlg, mReserve} ints, same order as the
+            // lists), and the game refills the lists from it (ShopItemDataFromLoadData), e.g. on the
+            // way to Juliet's House: unlocking only the lists left most outfits locked there.
+            uint32_t saveTable = 0;
+            for (uint32_t global : {0x83307BA8u, 0x83316128u, 0x8335340Cu}) {
+                const uint32_t engine = load32(global);
+                if (!isA(engine, "ASH_GameEngine") || !readable(engine, 0x744)) continue;
+                const uint32_t save = load32(engine + 0x740);  // ASH_GameEngine.mSaveData
+                if (isA(save, "ASH_SaveData") && readable(save, 0x3C + 0x43C0 + 0x1D00)) saveTable = save + 0x3C + 0x43C0;
+                break;
+            }
+            struct Table { uint32_t list, save, capacity; };
+            for (const Table table : {Table{0x54, 0x400, 32}, Table{0x60, 0x600, 48}, Table{0x6C, 0x900, 32}}) {
+                const uint32_t data = load32(shop + table.list), count = load32(shop + table.list + 4);
                 if (count > 128 || !readable(data, count * 12)) continue;
                 for (uint32_t i = 0; i < count; ++i) {
                     const uint32_t flags = data + i * 12 + 8;
                     store32(flags, load32(flags) | 0xA0000000u);
+                    if (saveTable && i < table.capacity) {
+                        store32(saveTable + table.save + i * 16, 1);      // mReleaseFlg
+                        store32(saveTable + table.save + i * 16 + 8, 1);  // mUsedFlg
+                    }
                 }
             }
+            if (!saveTable) logf("[trainer] save data not found: unlocks last until the shop reloads");
         }
         gold = int(load32(hud + 0x180)); platinum = int(load32(hud + 0x184));
     }

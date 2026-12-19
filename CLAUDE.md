@@ -427,6 +427,16 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   (LOLLIPOP_TRACE=hudmask screenshots show it). Nits 0 = the display's peak / Windows' SDR
   white (polled on its own thread).
 
+- Unlock cheats (host/trainer.cpp, fixed 2026-12-19): the shop's lists (ASH_ShopItemDataList
+  mItemTable_Cloth/Music/Arts at +0x54/+0x60/+0x6C, 12-byte entries, flags at +8: release 0x80000000,
+  new 0x40000000, used 0x20000000) have a copy in the save object (GEngine 0x83307BA8 ->
+  ASH_GameEngine +0x740 mSaveData -> +0x3C mAshGameSaveData +0x43C0 mShopItemData: cloth +0x400,
+  music +0x600, arts +0x900; 16-byte {release, new, used, reserve} ints, same order). The game refills
+  the lists from it (quit to stage select > Juliet's House > Costumes), so the cheat writes both.
+  Leaving the Costumes menu saves (SaveGame_Costume). 25 costumes, all on the disc. tools/ue3_snapshot.py
+  reads reflected classes from control-file dumps (data.bin 82EC0000+5B0000, heap1 10000000+10000000,
+  heap4 40000000+5000000). Requests are dropped unless PlayerTick ran in the last 2 s.
+
 ## Linux (2026-10-25)
 - Same renderer: D3D11 through DXVK-native 3.1.1 (SDL3 WSI, DXVK_WSI_DRIVER=SDL3 set in main),
   HLSL through vkd3d-shader 1.19 (runtime/platform/d3dcompile_vkd3d.cpp: own D3DCompile, since
