@@ -231,7 +231,7 @@ void execute(Controller& c, Clock::time_point now) {
             c.manualInput = true;
             c.held = c.tapped = 0;
             std::fill(std::begin(c.thumbs), std::end(c.thumbs), 0);
-        } else if (command == "traceframe" || command == "dumpframe" || command == "profile" || command == "blackwatch" || command == "capturefx" || command == "resolvebias" || command == "coloralias" || command == "shadowgrid") {
+        } else if (command == "traceframe" || command == "dumpframe" || command == "profile" || command == "blackwatch" || command == "capturefx" || command == "resolvebias" || command == "coloralias" || command == "shadowgrid" || command == "prepareshaders") {
             c.flags.insert(command);
         } else if (command == "peek") {
             // peek [*]<hex address>[+<hex offset>] [words]: logs guest words; '*' reads a pointer first.

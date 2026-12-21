@@ -192,6 +192,23 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   every create. tests/dxbc_emit_diff.cpp --create-bench N [--create-bench-fxc[-only]] measures the
   driver's create + background compile CPU without the game (process CPU until the driver is idle),
   --dump-all DIR writes HLSL, containers and disassembly of every shader.
+  Fixes: blended draws that write no depth or stencil (lateDrawAllowed) are skipped while their shader
+  is not ready instead of waiting (effects and lights appear a few frames late, only the first time a
+  machine sees them; LOLLIPOP_WAIT_EFFECTS=1 waits as before), and shader preparation creates every
+  prepared pixel shader and vertex template, then every other .dxbc in the cache (the game's own
+  compiles, warmCachedShaders: after a driver update these are cold too), on a device of the game's
+  GPU (DriverWarmer: in the background one create at a time, 24 ms apart: a cold vertex template's
+  create blocks 300-400 ms, and parallel ones made the game's creates wait; all at once plus a wait for the driver
+  to go idle from --prepare-shaders; LOLLIPOP_PREPARE_WARM=0 skips). Re-running preparation after a
+  driver update re-warms everything without recompiling. Test runs: copy a cache per arm, since play
+  adds .translation files and the startup preload then creates those shaders during the load.
+  Measured 2026-12-21 (cold driver via nonce, 3x, 52 s bench route; frames over 33 ms / worst): no game
+  cache, waiting vs skipping effects: Farm 18/370 -> 7/85 ms, Killabilly 4/179 -> 2/91 ms. Prepared cache,
+  not warmed vs warmed: Farm 9/349 -> 1/35 ms, Killabilly 1/104 -> 0/29 ms. Foreground preparation with
+  everything already compiled: ~390 s (driver: ~115 s templates, ~235 s pixel). Preparation started in
+  play (control command prepareshaders): no hitches while warming; 3-4 frames of 35-110 ms while it reads
+  the disc's packages (its first ~30 s, also without warming: not investigated). Releasing a shader does not cancel the driver's compile (create-bench:
+  1,528 pixel shaders, 53 s of driver CPU over 9 s on ~6 threads; a rerun is a cache hit).
 - The disk cache is preloaded at start (startPreload, half the workers below normal
   priority); a draw that asks first takes the job over. LOLLIPOP_PRELOAD_SHADERS=0.
 - Translator emits r0..r63 variables unless aL-relative addressing occurs. Never index
@@ -477,8 +494,8 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
     design: a tickable object (Tick sub_8293BBA8, in the FTickableObject loop sub_823ABBB8) sleeps the game
     thread until its next frame is due (7/15/23/31 ms). Static picture, original behaviour: left alone.
   - one first-use pixel shader (Fulci, D67E1BEA5B06ABF1, prepared .dxbc on disk) took 47 ms to become ready.
-    Not the driver: CreatePixelShader of all 19,108 prepared pixel shaders is under 10 ms each (warming them
-    in preparation was tried and dropped). Not reproducible once used.
+    Not reproducible once used. (Create times say little: the driver compiles after the create returns,
+    see the cold-cache bullet.)
   - background optimized compiles of new shaders do not slow the game thread (LOLLIPOP_DXBC_EMIT=only A/B).
   Tools: LOLLIPOP_TRACE=spikes (each present over LOLLIPOP_SPIKE_MS, default 25: CP idle = waiting for the
   title, CP work, limiter, swap), spikeprof (profiled threads sampled continuously; per spike, their hottest

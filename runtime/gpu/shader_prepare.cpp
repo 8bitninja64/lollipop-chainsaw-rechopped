@@ -151,6 +151,7 @@ void run(std::shared_ptr<DiscImage> disc, std::filesystem::path folder, bool bac
         // once pixel shaders are prepared.
         if (!vertexPrograms.empty()) XenosBackend::saveVertexTemplates(vertexPrograms);
         const size_t vertexCount = vertexPrograms.size();
+        std::vector<std::string> warmed;
         for (const auto type : {xenos::ShaderType::Vertex, xenos::ShaderType::Pixel}) {
             const auto& programs = type == xenos::ShaderType::Vertex ? vertexPrograms : pixelPrograms;
             if (cancelRequested || programs.empty()) continue;
@@ -161,6 +162,12 @@ void run(std::shared_ptr<DiscImage> disc, std::filesystem::path folder, bool bac
             compiled += result.compiled;
             cached += result.cached;
             failed += result.failed;
+            warmed.insert(warmed.end(), result.warmed.begin(), result.warmed.end());
+        }
+        // Then the game's own compiles in the cache (shaders the disc pass does not produce).
+        if (!cancelRequested) {
+            const size_t others = XenosBackend::warmCachedShaders(warmed, threads, background, cancelRequested);
+            logf("[prepare] %zu more cached shaders handed to the driver", others);
         }
         logf("[prepare] %zu compiled, %zu cached, %zu failed, %.1f s total%s", size_t(compiled), size_t(cached),
              size_t(failed), (nowMs() - startedAt) / 1000.0, cancelRequested ? " (cancelled)" : "");

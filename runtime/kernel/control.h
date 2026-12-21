@@ -9,6 +9,7 @@
 //   shot <file.bmp>        save the next presented frame
 //   burst <count> <dir>    save the next count frames as dir/burst_NNNNN.bmp
 //   traceframe             log every draw of the next frame (like LOLLIPOP_TRACE_FRAME)
+//   prepareshaders         start shader preparation in the background (F1 > Graphics button)
 //   dumpframe              save the next frame's resolved textures to build/resolved
 //   profile                start the host profiler window (LOLLIPOP_TRACE=hostprof)
 //   peek [*]addr[+off] [n] log n guest words at addr ('*': through the pointer at addr)

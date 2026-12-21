@@ -1,4 +1,5 @@
 #include "shader_compile.h"
+#include "gpu/shader_prepare.h"
 #include "polygon_offset.h"
 #include "resolve_format.h"
 #include "resolve_region.h"
@@ -24,6 +25,7 @@
 #include <chrono>
 #include <memory>
 #include <thread>
+#include <unordered_set>
 #include <mutex>
 #include <deque>
 #include <condition_variable>
@@ -1112,6 +1114,18 @@ struct XenosBackend::Impl {
         return slot.get();
     }
 
+    // A draw that may be skipped for a few frames (draw()): blending on RT0, color written,
+    // no depth write, no stencil.
+    std::atomic<uint64_t> effectsDrawnLate{0};
+    bool lateDrawAllowed() const {
+        const uint32_t depthControl = reg(reg::RB_DEPTHCONTROL);
+        if (depthControl & 5) return false;  // stencil enabled or depth written
+        if (!(reg(reg::RB_COLOR_MASK) & 0xF)) return false;
+        const uint32_t blend = reg(reg::RB_BLENDCONTROL0);
+        const uint32_t source = blend & 0x1F, operation = (blend >> 5) & 7, destination = (blend >> 8) & 0x1F;
+        return !(source == 1 && destination == 0 && operation == 0);  // ONE, ZERO, ADD: opaque
+    }
+
     CompiledShader* readyShader(CompiledShader* pending, uint64_t hash) {
         if (!pending) return nullptr;
         CompiledShader& entry = *pending;
@@ -1222,7 +1236,8 @@ struct XenosBackend::Impl {
             const D3D11_SUBRESOURCE_DATA data{&constants, 0, 0};
             if (FAILED(device->CreateBuffer(&desc, &data, &entry.templateConstants))) return false;
             const auto readAt = std::chrono::steady_clock::now();
-            if (FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, &entry.vertex))) {
+            const auto bytes = xenos::withNops(code.data(), code.size(), driverNonce());
+            if (FAILED(device->CreateVertexShader(bytes.data(), bytes.size() * 4, nullptr, &entry.vertex))) {
                 release(entry.templateConstants);
                 return false;
             }
@@ -2668,8 +2683,26 @@ struct XenosBackend::Impl {
         auto* vs = shader(vsHash, xenos::ShaderType::Vertex);
         auto* ps = edramMode == 4 ? shader(psHash, xenos::ShaderType::Pixel) : nullptr;
         static const bool traceWaitKinds = traceEnabled("compile");
-        const bool pendingShader = traceWaitKinds && ((vs && !vs->done.load(std::memory_order_acquire)) ||
-                                                      (ps && !ps->done.load(std::memory_order_acquire)));
+        const bool notReady = (vs && !vs->done.load(std::memory_order_acquire)) ||
+                              (ps && !ps->done.load(std::memory_order_acquire));
+        // Effects and lights are drawn late instead of waiting: a blended draw that writes no
+        // depth or stencil changes nothing later draws test against, so while its shader is
+        // still being created (the driver's first compile of a new shader: tens of ms) it is
+        // skipped and appears a few frames later. Opaque and depth- or stencil-writing draws
+        // still wait. Mostly additive light pre-pass draws and translucent sprites.
+        // LOLLIPOP_WAIT_EFFECTS=1 always waits (comparisons).
+        static const bool waitForEffects = [] {
+            const char* value = std::getenv("LOLLIPOP_WAIT_EFFECTS");
+            return value && *value == '1';
+        }();
+        if (notReady && !waitForEffects && edramMode == 4 && lateDrawAllowed()) {
+            ++effectsDrawnLate;
+            LC_TRACE("compile", "[d3d11] effect draw skipped while vs %016llX ps %016llX compile: depthctl %X blend0 %08X",
+                     (unsigned long long)vsHash, (unsigned long long)psHash, reg(reg::RB_DEPTHCONTROL) & 0xFF,
+                     reg(reg::RB_BLENDCONTROL0));
+            return;
+        }
+        const bool pendingShader = traceWaitKinds && notReady;
         const auto readyStart = pendingShader ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         vs = readyShader(vs, vsHash);
         ps = readyShader(ps, psHash);
@@ -4128,6 +4161,8 @@ struct XenosBackend::Impl {
         updateHotPages();
         postEffects.endFrame();
         if (control::takeFlag("traceframe")) liveTraceFrame = frames;
+        // prepareshaders: F1 > Graphics > Shader preparation's button (background job).
+        if (control::takeFlag("prepareshaders")) shader_prepare::start(true);
         uint64_t requestedOmission = 0;
         if (control::takeOmittedShader(requestedOmission)) {
             omittedShader = requestedOmission;
@@ -4220,6 +4255,111 @@ ID3D11Device* createWarmingDevice() {
     if (preferred) preferred->Release();
     return device;
 }
+
+bool readWhole(const std::filesystem::path& path, std::vector<char>& data) {
+    std::error_code error;
+    const auto size = std::filesystem::file_size(path, error);
+    if (error) return false;
+    std::FILE* file = _wfopen(path.c_str(), L"rb");
+    if (!file) return false;
+    data.resize(size_t(size));
+    const bool read = std::fread(data.data(), 1, data.size(), file) == data.size();
+    std::fclose(file);
+    return read;
+}
+
+// Hands compiled shaders to the display driver once (createWarmingDevice): the driver compiles
+// a new shader for its GPU on its own threads (~36 ms of CPU on NVIDIA) and keeps the result in
+// its disk cache, so the game's first create of it later is cheap. A pixel shader's create
+// returns at once (a cold vertex template's blocks for 300-400 ms); releasing the shader does
+// not cancel that compile. In the background (during play) creates run one at a time, 24 ms
+// apart, so the game's own new shaders do not queue behind thousands of ours; in the foreground (--prepare-shaders) the driver gets everything
+// at once and finish() waits until it is idle (the process exits next, which would drop the
+// rest). LOLLIPOP_PREPARE_WARM=0 skips it. The bytes are the ones the game creates
+// (LOLLIPOP_DRIVER_NONCE included, for tests).
+uint32_t driverNonceForWarming() {  // XenosBackend::Impl::driverNonce
+    static const uint32_t nonce = [] {
+        const char* value = std::getenv("LOLLIPOP_DRIVER_NONCE");
+        return value ? uint32_t(std::strtoul(value, nullptr, 10)) : 0u;
+    }();
+    return nonce;
+}
+
+class DriverWarmer {
+public:
+    DriverWarmer(bool lowPriority, const std::atomic<bool>& cancel)
+        : cancel_(cancel), interval_(lowPriority ? 24 : 0), lowPriority_(lowPriority) {
+        static const bool enabled = [] {
+            const char* value = std::getenv("LOLLIPOP_PREPARE_WARM");
+            return !value || *value != '0';
+        }();
+        if (enabled) device_ = createWarmingDevice();
+        next_ = std::chrono::steady_clock::now();
+    }
+    ~DriverWarmer() {
+        if (device_) device_->Release();
+    }
+    bool active() const { return device_ != nullptr; }
+
+    void warm(bool pixel, const void* code, size_t size) {
+        if (!device_) return;
+        const auto bytes = xenos::withNops(code, size, driverNonceForWarming());
+        // Background: one create at a time, the next one interval_ after the last returned. A
+        // cold vertex template's create blocks for 300-400 ms in the driver; a dozen of ours in
+        // flight made the game's own creates wait behind them (a 143 ms frame).
+        std::unique_lock lock(paceMutex_, std::defer_lock);
+        if (interval_.count()) {
+            lock.lock();
+            std::this_thread::sleep_until(next_);
+            if (cancel_) return;
+        }
+        if (pixel) {
+            ID3D11PixelShader* shader = nullptr;
+            if (SUCCEEDED(device_->CreatePixelShader(bytes.data(), bytes.size() * 4, nullptr, &shader))) shader->Release();
+        } else {
+            ID3D11VertexShader* shader = nullptr;
+            if (SUCCEEDED(device_->CreateVertexShader(bytes.data(), bytes.size() * 4, nullptr, &shader))) shader->Release();
+        }
+        if (interval_.count()) next_ = std::chrono::steady_clock::now() + interval_;
+    }
+
+    // Waits for the driver's compiles of what it was given.
+    void finish(const char* what) {
+#ifdef _WIN32
+        if (!device_) return;
+        auto cpuSeconds = [] {
+            FILETIME created, exited, kernel, user;
+            GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+            auto value = [](FILETIME f) { return double((uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime) / 1e7; };
+            return value(kernel) + value(user);
+        };
+        const auto start = std::chrono::steady_clock::now();
+        if (lowPriority_) {
+            for (int i = 0; i < 20 && !cancel_; ++i) Sleep(100);  // the pacing keeps the driver caught up
+        } else {
+            double last = cpuSeconds();
+            for (int quiet = 0; quiet < 2 && std::chrono::steady_clock::now() - start < std::chrono::minutes(10);) {
+                Sleep(1000);
+                const double now = cpuSeconds();
+                quiet = now - last < 0.1 ? quiet + 1 : 0;
+                last = now;
+            }
+        }
+        logf("[prepare] %s: waited %.1f s for the driver's compiles", what,
+             std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+#else
+        (void)what;
+#endif
+    }
+
+private:
+    ID3D11Device* device_ = nullptr;
+    const std::atomic<bool>& cancel_;
+    std::chrono::milliseconds interval_;
+    bool lowPriority_;
+    std::mutex paceMutex_;
+    std::chrono::steady_clock::time_point next_;
+};
 }  // namespace
 
 XenosBackend::PrepareResult XenosBackend::prepareShaders(
@@ -4233,11 +4373,14 @@ XenosBackend::PrepareResult XenosBackend::prepareShaders(
     options.vertexTemplate = !pixel;  // vertex shaders: the disc's templates
     std::atomic<size_t> next{0}, done{0}, compiled{0}, cached{0}, failed{0};
     std::mutex progressMutex;
-    // Vertex templates also go through the driver once (createWarmingDevice).
-    ID3D11Device* warming = pixel ? nullptr : createWarmingDevice();
-    auto warm = [&](const void* code, size_t size) {
-        ID3D11VertexShader* shader = nullptr;
-        if (warming && SUCCEEDED(warming->CreateVertexShader(code, size, nullptr, &shader))) shader->Release();
+    DriverWarmer warmer(lowPriority, cancel);
+    std::mutex warmedMutex;
+    auto warm = [&](const void* code, size_t size, const std::filesystem::path& path) {
+        warmer.warm(pixel, code, size);
+        if (warmer.active()) {
+            std::lock_guard lock(warmedMutex);
+            result.warmed.push_back(path.filename().string());
+        }
     };
     auto work = [&] {
         if (lowPriority) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
@@ -4250,12 +4393,9 @@ XenosBackend::PrepareResult XenosBackend::prepareShaders(
                 ++failed;  // never used as a template either (buildFromTemplate)
             } else if (std::filesystem::exists(path, error)) {
                 ++cached;
-                if (warming) {
-                    if (std::FILE* file = _wfopen(path.c_str(), L"rb")) {
-                        std::vector<char> code(size_t(std::filesystem::file_size(path, error)));
-                        if (!error && std::fread(code.data(), 1, code.size(), file) == code.size()) warm(code.data(), code.size());
-                        std::fclose(file);
-                    }
+                if (warmer.active()) {
+                    std::vector<char> code;
+                    if (readWhole(path, code)) warm(code.data(), code.size(), path);
                 }
             } else {
                 ID3DBlob* code = nullptr;
@@ -4279,7 +4419,7 @@ XenosBackend::PrepareResult XenosBackend::prepareShaders(
                     }
                     if (written) std::filesystem::rename(temporary, path, error);
                     if (!written || error) std::filesystem::remove(temporary, error);
-                    warm(code->GetBufferPointer(), code->GetBufferSize());
+                    warm(code->GetBufferPointer(), code->GetBufferSize(), path);
                     ++compiled;
                 } else {
                     ++failed;
@@ -4298,11 +4438,43 @@ XenosBackend::PrepareResult XenosBackend::prepareShaders(
     for (unsigned i = 1; i < (std::max)(threads, 1u); ++i) workers.emplace_back(work);
     work();
     for (auto& worker : workers) worker.join();
-    if (warming) warming->Release();
+    warmer.finish(pixel ? "pixel" : "vertex");
     result.compiled = compiled;
     result.cached = cached;
     result.failed = failed;
     return result;
+}
+
+size_t XenosBackend::warmCachedShaders(const std::vector<std::string>& alreadyWarmed, unsigned threads, bool lowPriority,
+                                       const std::atomic<bool>& cancel) {
+    const std::unordered_set<std::string> skip(alreadyWarmed.begin(), alreadyWarmed.end());
+    std::vector<std::pair<std::filesystem::path, bool>> files;  // path, pixel
+    std::error_code error;
+    for (std::filesystem::directory_iterator it(Impl::shaderCacheDirectory(), error), end; !error && it != end;
+         it.increment(error)) {
+        const std::string name = it->path().filename().string();
+        if (it->path().extension() != ".dxbc" || skip.count(name)) continue;
+        if (name.rfind("ps_", 0) == 0) files.emplace_back(it->path(), true);
+        else if (name.rfind("vs_", 0) == 0) files.emplace_back(it->path(), false);
+    }
+    DriverWarmer warmer(lowPriority, cancel);
+    if (!warmer.active() || files.empty()) return 0;
+    std::atomic<size_t> next{0}, warmed{0};
+    auto work = [&] {
+        if (lowPriority) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        std::vector<char> code;
+        for (size_t i; !cancel && (i = next.fetch_add(1)) < files.size();) {
+            if (!readWhole(files[i].first, code)) continue;
+            warmer.warm(files[i].second, code.data(), code.size());
+            ++warmed;
+        }
+    };
+    std::vector<std::thread> workers;
+    for (unsigned i = 1; i < (std::max)(threads, 1u); ++i) workers.emplace_back(work);
+    work();
+    for (auto& worker : workers) worker.join();
+    warmer.finish("game's own shaders");
+    return warmed;
 }
 
 }  // namespace lc::gpu

@@ -45,13 +45,21 @@ public:
     // Compiles pixel shader microcode (from the disc's packages) into the shader cache
     // ahead of play, on `threads` threads; already-cached shaders are skipped. No device
     // is needed: a draw that first uses one only translates it and loads the bytecode.
-    struct PrepareResult { size_t total = 0, compiled = 0, cached = 0, failed = 0; };
+    struct PrepareResult {
+        size_t total = 0, compiled = 0, cached = 0, failed = 0;
+        std::vector<std::string> warmed;  // cache file names handed to the driver
+    };
     // Compiles the disc's shaders into the shader cache: pixel shaders as they are, vertex
     // shaders as templates (xenos/vertex_templates.h). lowPriority: the workers run at the
     // lowest thread priority (the game keeps playing).
     static PrepareResult prepareShaders(const std::vector<std::vector<uint32_t>>& programs, xenos::ShaderType type,
                                         unsigned threads, bool lowPriority, const std::atomic<bool>& cancel,
                                         const std::function<void(size_t done, size_t total)>& progress);
+    // Hands every other compiled shader in the cache (the game's own compiles) to the display
+    // driver once, so its first create in play hits the driver's disk cache (after a driver
+    // update, for example). Returns how many.
+    static size_t warmCachedShaders(const std::vector<std::string>& alreadyWarmed, unsigned threads, bool lowPriority,
+                                    const std::atomic<bool>& cancel);
     // The vertex shader templates a first-use vertex shader is matched against.
     static void saveVertexTemplates(const std::vector<std::vector<uint32_t>>& programs);
 
