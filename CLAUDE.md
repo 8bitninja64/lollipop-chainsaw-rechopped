@@ -452,6 +452,28 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   the outfit loads). LOLLIPOP_OVERRIDE_DIR=<folder> serves any files in place of disc files (debugging).
   Copying an object can add more (a MIC's texture refs): the copy list grows while it is written.
 
+- Frame-time spikes (checked 2026-12-21, warm shader cache, 1.5x, 2x MSAA, 60 cap, i7-10750H + RTX 3070
+  Laptop): all 7 stages (bench route, 52 s of play each) and the Stage 00 checkpoint route (48 s, vsync on
+  and off) have no frames over 20 ms in gameplay. What showed up instead:
+  - control-file `shot` writes the BMP on the CP thread (~10-13 ms): one 25-29 ms frame per screenshot.
+    Keep shots out of measurement windows.
+  - loading cards (comic panel + tip, e.g. Fulci's start, the end of a checkpoint section) run at ~30 fps by
+    design: a tickable object (Tick sub_8293BBA8, in the FTickableObject loop sub_823ABBB8) sleeps the game
+    thread until its next frame is due (7/15/23/31 ms). Static picture, original behaviour: left alone.
+  - one first-use pixel shader (Fulci, D67E1BEA5B06ABF1, prepared .dxbc on disk) took 47 ms to become ready.
+    Not the driver: CreatePixelShader of all 19,108 prepared pixel shaders is under 10 ms each (warming them
+    in preparation was tried and dropped). Not reproducible once used.
+  - background optimized compiles of new shaders do not slow the game thread (LOLLIPOP_DXBC_EMIT=only A/B).
+  Tools: LOLLIPOP_TRACE=spikes (each present over LOLLIPOP_SPIKE_MS, default 25: CP idle = waiting for the
+  title, CP work, limiter, swap), spikeprof (profiled threads sampled continuously; per spike, their hottest
+  functions in exactly that interval; the target is suspended only to copy registers + 16 KB of stack, the
+  unwind runs afterwards under SEH: unwinding while suspended deadlocked on the loader lock at startup),
+  gamewait (frame-thread waits over 5 ms with objects and backtrace, and which thread set the event late),
+  sleeps (every KeDelayExecutionThread: asked/slept/caller). The frame thread (VdSwap) is also the engine
+  thread that calls GetMaxTickRate; it waits each frame on events 8000B430/8000B440 set by guest-822C5CB8
+  (id 17, LOLLIPOP_PROF_GUEST=17 profiles it). Routes: the level-select routes above plus a scripted
+  fight loop, and tools/benchmark_checkpoint.ps1; tools/frame_times.py summarizes.
+
 ## Linux (2026-10-25)
 - Same renderer: D3D11 through DXVK-native 3.1.1 (SDL3 WSI, DXVK_WSI_DRIVER=SDL3 set in main),
   HLSL through vkd3d-shader 1.19 (runtime/platform/d3dcompile_vkd3d.cpp: own D3DCompile, since

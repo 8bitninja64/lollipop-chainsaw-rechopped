@@ -133,6 +133,9 @@ gpu::XenosBackend* activeBackend() {
     return backend.get();
 }
 
+// Frame-time spikes (LOLLIPOP_TRACE=spikes): command processor idle time since the last present
+// (waiting for the title), and the title's slowest VdSwap-to-VdSwap interval in that time.
+std::atomic<int64_t> spikeIdleNs{0}, titleLastSwapNs{0}, titleSlowestNs{0};
 // Per-frame predication statistics (trace 'predstats').
 std::map<uint64_t, std::pair<uint32_t, uint32_t>> predStats;  // bin mask -> (ran, skipped)
 uint32_t extentWrites = 0;
@@ -190,8 +193,45 @@ void presentFrame(uint32_t frontBuffer) {
         cpStats = {};
     }
     extentWrites = 0;
+    static const bool spikes = traceEnabled("spikes");
+    if (!spikes) {
+        limitFrameRate();
+        if (auto* active = activeBackend()) active->swap(frontBuffer);
+        return;
+    }
+    // LOLLIPOP_TRACE=spikes: for each present interval over LOLLIPOP_SPIKE_MS (default 25), where
+    // the time went: the CP waiting for the title (and the title's slowest frame meanwhile), the
+    // frame limiter, the swap (present + post effects) or the CP's own work (draws, resolves, ...).
+    using Clock = std::chrono::steady_clock;
+    static const double threshold = [] {
+        char value[16]{};
+        return GetEnvironmentVariableA("LOLLIPOP_SPIKE_MS", value, sizeof(value)) ? atof(value) : 25.0;
+    }();
+    static Clock::time_point last = Clock::now();
+    static uint64_t frames = 0, slow = 0;
+    const auto start = Clock::now();
     limitFrameRate();
+    const auto limited = Clock::now();
     if (auto* active = activeBackend()) active->swap(frontBuffer);
+    const auto end = Clock::now();
+    auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    const double interval = ms(end - last), idle = spikeIdleNs.exchange(0) / 1e6, title = titleSlowestNs.exchange(0) / 1e6;
+    const double limiter = ms(limited - start), swap = ms(end - limited);
+    last = end;
+    ++frames;
+    if (interval > threshold) {
+        ++slow;
+        logf("[spike] %.1f ms at frame %llu: cp idle %.1f (title's slowest frame %.1f), cp work %.1f, limiter %.1f, swap %.1f",
+             interval, (unsigned long long)gs.frames.load(), idle, title, interval - idle - limiter - swap, limiter, swap);
+        auto ns = [](Clock::time_point t) {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+        };
+        reportSpike(ns(end) - int64_t(interval * 1e6), ns(end), interval);
+    }
+    if (frames % 600 == 0) {
+        logf("[spike] %llu of the last 600 presents over %.0f ms", (unsigned long long)slow, threshold);
+        slow = 0;
+    }
 }
 
 // Guest address of the packet being executed, and indirect buffer depth.
@@ -824,7 +864,9 @@ void commandProcessorMain() {
                 if (auto* active = activeBackend()) active->presentAgain();
                 lock.lock();
             }
-            idleNs += nanosSince(idleStart);
+            const int64_t idle = nanosSince(idleStart);
+            idleNs += idle;
+            spikeIdleNs += idle;
             writeIndex = gs.registers[kRegRbWptr] % gs.ringDwords;
         }
         Reader ring{Memory::fromPhysical(gs.ringBase), gs.ringDwords, gs.readIndex, writeIndex, true};
@@ -1030,6 +1072,16 @@ LC_IMPORT(VdSwap) {
     store32(ctx.r3.u32 + 8, frontBuffer);
     for (uint32_t i = 3; i < 64; ++i) store32(ctx.r3.u32 + i * 4, 0);
     const uint64_t frame = ++gs.frames;
+    if (frame == 1) markFrameThread();
+    {
+        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch()).count();
+        const int64_t previous = titleLastSwapNs.exchange(now);
+        if (previous) {
+            int64_t slowest = titleSlowestNs.load();
+            while (now - previous > slowest && !titleSlowestNs.compare_exchange_weak(slowest, now - previous)) {}
+        }
+    }
     // The title's frame thread (LOLLIPOP_TRACE=hostprof profiles it with the CP thread).
     static const bool profiled = (startHostProfiler("guest-swap-thread"), true);
     (void)profiled;

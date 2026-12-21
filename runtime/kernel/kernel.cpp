@@ -624,7 +624,22 @@ void signalObject(uint32_t dispatcher, int32_t state) {
     dispatcherCondition.notify_all();
 }
 
+std::atomic<uint32_t> frameThreadId{0}, gameThreadId{0};
+// LOLLIPOP_TRACE=gamewait: the object the frame thread is blocked on and since when (steady ns).
+std::atomic<uint32_t> frameWaitObject{0};
+std::atomic<int64_t> frameWaitSince{0};
+
 int32_t setEvent(uint32_t event) {
+    static const bool traceWaits = traceEnabled("gamewait");
+    if (traceWaits && event == frameWaitObject.load(std::memory_order_relaxed)) {
+        const int64_t since = frameWaitSince.load(std::memory_order_relaxed);
+        const double ms = (std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count() -
+                           since) / 1e6;
+        if (ms > 5.0)
+            if (auto* thread = currentThread())
+                logf("[gamewait] %08X set by %s (id %u) after %.1f ms |%s", event, thread->name.c_str(), thread->id, ms,
+                     guestBacktrace(thread->context, 10).c_str());
+    }
     int32_t previous;
     {
         std::lock_guard lock(dispatcherMutex);
@@ -676,8 +691,50 @@ uint32_t releaseMutant(uint32_t mutant, int32_t& previous) {
     return kStatusSuccess;
 }
 
+
+void markFrameThread() {
+    if (auto* thread = currentThread()) frameThreadId.store(thread->id, std::memory_order_relaxed);
+}
+void markGameThread() {
+    if (auto* thread = currentThread()) gameThreadId.store(thread->id, std::memory_order_relaxed);
+}
+
 uint32_t waitForObjects(const std::vector<uint32_t>& dispatchers, bool waitAll, bool alertable,
                         const int64_t* timeout) {
+    // LOLLIPOP_TRACE=gamewait: waits of the title's frame thread (the one calling VdSwap) over 5 ms,
+    // with the objects (dispatcher header type byte) and the guest backtrace: what a slow game
+    // frame was blocked on.
+    struct WaitLog {
+        const std::vector<uint32_t>& objects;
+        bool on = traceEnabled("gamewait");
+        Clock::time_point start = on ? Clock::now() : Clock::time_point{};
+        ~WaitLog() {
+            if (!on) return;
+            auto* thread = currentThread();
+            if (!thread) return;
+            const bool frame = thread->id == frameThreadId.load(std::memory_order_relaxed);
+            if (!frame && thread->id != gameThreadId.load(std::memory_order_relaxed)) return;
+            const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            if (ms < 5.0) return;
+            std::string list;
+            char cell[24];
+            for (uint32_t object : objects) {
+                snprintf(cell, sizeof(cell), " %08X(t%u)", object, object ? unsigned(*memory->host(object)) : 0u);
+                list += cell;
+            }
+            logf("[gamewait] %s %.1f ms on%s |%s", frame ? "frame" : "game", ms, list.c_str(),
+                 guestBacktrace(thread->context, 10).c_str());
+        }
+    } waitLog{dispatchers};
+    {
+        static const bool traceWaits = traceEnabled("gamewait");
+        auto* thread = traceWaits && dispatchers.size() == 1 ? currentThread() : nullptr;
+        if (thread && thread->id == frameThreadId.load(std::memory_order_relaxed)) {
+            frameWaitSince.store(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(),
+                                 std::memory_order_relaxed);
+            frameWaitObject.store(dispatchers[0], std::memory_order_relaxed);
+        }
+    }
     const bool poll = timeout && *timeout == 0;
     const bool finite = timeout && *timeout != 0;
     const auto deadline = finite ? deadlineFor(*timeout) : Clock::time_point::max();

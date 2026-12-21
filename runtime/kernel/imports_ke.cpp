@@ -96,7 +96,16 @@ LC_IMPORT(KeSetBasePriorityThread) { ctx.r3.u64 = 0; }
 LC_IMPORT(KeDelayExecutionThread) {
     // (mode, alertable, interval*)
     const int64_t interval = ctx.r5.u32 ? int64_t(load64(ctx.r5.u32)) : 0;
+    // LOLLIPOP_TRACE=sleeps: every guest sleep with its requested and actual length and caller.
+    static const bool traceSleeps = traceEnabled("sleeps");
+    const auto start = traceSleeps ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const uint32_t lr = uint32_t(ctx.lr);
     ctx.r3.u64 = delayExecution(ctx.r4.u32 != 0, interval);
+    if (traceSleeps)
+        logf("[sleeps] %s asked %.3f ms%s, slept %.3f ms, lr %08X |%s", currentThread()->name.c_str(),
+             (interval < 0 ? -interval : interval) / 1e4, interval >= 0 && interval != 0 ? " (absolute)" : "",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), lr,
+             guestBacktrace(ctx, 6).c_str());
 }
 
 LC_IMPORT(KeGetCurrentProcessType) { ctx.r3.u64 = 1; }  // title process

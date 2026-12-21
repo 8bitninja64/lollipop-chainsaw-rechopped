@@ -184,6 +184,9 @@ uint32_t createThread(uint32_t stackSize, uint32_t entry, uint32_t argument, uin
 std::shared_ptr<GuestThread> createSystemThread(const char* name);
 // Samples the calling thread's host instruction pointer (LOLLIPOP_TRACE=hostprof).
 void startHostProfiler(const char* name);
+// LOLLIPOP_TRACE=spikeprof: profiled threads report their hottest functions between these
+// steady_clock times (nanoseconds since its epoch).
+void reportSpike(int64_t fromNs, int64_t toNs, double ms);
 std::shared_ptr<GuestThread> threadByKthread(uint32_t kthread);
 // Logs every guest thread with its recent functions and backtrace (control command threads).
 void dumpThreads();
@@ -217,6 +220,10 @@ inline std::string utf8(const std::filesystem::path& path) {
 // Return addresses of the current guest call chain, walking frame back chains
 // (each frame stores its caller's LR at back chain - 8).
 std::string guestBacktrace(const PPCContext& ctx, int depth = 16);
+// The calling guest thread presents frames (VdSwap): LOLLIPOP_TRACE=gamewait logs its slow waits.
+void markFrameThread();
+// The calling guest thread is the engine's game thread (GetMaxTickRate's caller).
+void markGameThread();
 // Debugging: a hardware watchpoint on 4 guest bytes; each write logs the writing
 // thread's guest function and backtrace (control command 'watchw').
 void watchGuestWrites(uint32_t address);
