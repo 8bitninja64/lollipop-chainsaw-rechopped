@@ -19,6 +19,10 @@
 //   --hw                  also create the candidate on the NVIDIA adapter
 //   --verbose             one line per shader
 //   --dump <dir>          for failing shaders: HLSL, both containers and their disassembly
+//   --dump-all <dir>      the same for every shader
+//   --create-bench N      no rendering: time the NVIDIA driver's create of every emitted shader,
+//                         with N nops added (pick an N not used before on this machine, or the
+//                         driver's own disk cache answers); --create-bench-fxc adds FXC -O1 code
 //   --tol <x>             relative tolerance (default 1e-3): |a-b| <= x * max(1, |a|, |b|)
 //   --outliers N          a pass may have up to N differing values (default 0; reordered
 //                         arithmetic can flip single pixels through frac/floor/compares)
@@ -35,6 +39,7 @@
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
 #include <dxgi.h>
+#include <dxgi1_6.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <chrono>
@@ -150,6 +155,10 @@ uint16_t toHalf(float value) {  // round to nearest; inputs are normal values in
 
 struct Options {
     fs::path directory, dump;
+    bool dumpAll = false;
+    uint32_t createBench = 0;      // --create-bench N: driver create times with N nops (no rendering)
+    bool createBenchFxc = false;   // --create-bench-fxc: FXC's optimized code too
+    bool createBenchFxcOnly = false;  // --create-bench-fxc-only: only FXC's
     bool pixel = true, vertex = false;
     size_t limit = SIZE_MAX;
     std::string filter;
@@ -210,6 +219,10 @@ bool parseOptions(int argc, char** argv, Options& options) {
         else if (arg == "--hw") options.hw = true;
         else if (arg == "--verbose") options.verbose = true;
         else if (arg == "--dump" && hasValue) options.dump = argv[++i];
+        else if (arg == "--create-bench" && hasValue) options.createBench = uint32_t(std::strtoul(argv[++i], nullptr, 10));
+        else if (arg == "--create-bench-fxc") options.createBenchFxc = true;
+        else if (arg == "--create-bench-fxc-only") options.createBenchFxc = options.createBenchFxcOnly = true;
+        else if (arg == "--dump-all" && hasValue) options.dump = argv[++i], options.dumpAll = true;
         else if (arg == "--tol" && hasValue) options.tolerance = std::strtod(argv[++i], nullptr);
         else if (arg == "--outliers" && hasValue) options.outliers = std::strtoull(argv[++i], nullptr, 10);
         else if (arg == "--self-test") options.selfTest = true;
@@ -944,6 +957,7 @@ public:
             return fail(entry, translated, reference.Get(), candidate,
                         {kMismatch, firstMismatch + " [" + std::to_string(mismatchedPasses) + "/" +
                                         std::to_string(passes.size()) + " passes differ]"});
+        if (options_.dumpAll) fail(entry, translated, reference.Get(), candidate, {kPass, "pass"});
         return {kPass, {}};
     }
 
@@ -1039,6 +1053,102 @@ std::string lower(std::string text) {
 
 }  // namespace
 
+// --create-bench: how long the display driver takes to create each shader (its compile to GPU
+// code). Single-threaded, on the high-performance adapter, bytes made new with nops.
+int createBench(const Options& options, const std::vector<CacheEntry>& entries) {
+    ComPtr<IDXGIFactory6> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)))) {
+        std::printf("FATAL: no adapter\n");
+        return 2;
+    }
+    DXGI_ADAPTER_DESC1 desc{};
+    adapter->GetDesc1(&desc);
+    ComPtr<ID3D11Device> device;
+    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
+                                 &device, nullptr, nullptr))) {
+        std::printf("FATAL: no device\n");
+        return 2;
+    }
+    std::printf("create bench on %ls, %u nops\n", desc.Description, options.createBench);
+    struct Stats { std::vector<double> ms; double bytes = 0; };
+    std::map<std::string, Stats> stats;
+    auto timed = [&](const std::string& key, bool pixel, const std::vector<uint32_t>& code) {
+        const auto start = std::chrono::steady_clock::now();
+        HRESULT hr;
+        if (pixel) {
+            ComPtr<ID3D11PixelShader> shader;
+            hr = device->CreatePixelShader(code.data(), code.size() * 4, nullptr, &shader);
+        } else {
+            ComPtr<ID3D11VertexShader> shader;
+            hr = device->CreateVertexShader(code.data(), code.size() * 4, nullptr, &shader);
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (FAILED(hr)) { std::printf("%s create failed %08X\n", key.c_str(), unsigned(hr)); return; }
+        stats[key].ms.push_back(ms);
+        stats[key].bytes += double(code.size() * 4);
+    };
+    auto cpuSeconds = [] {
+        FILETIME created, exited, kernel, user;
+        GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+        auto value = [](FILETIME f) { return double((uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime) / 1e7; };
+        return value(kernel) + value(user);
+    };
+    // All code first (emitting and FXC are not measured), then the creates in one burst.
+    struct Item { std::string key; bool pixel; std::vector<uint32_t> code; };
+    std::vector<Item> items;
+    for (const auto& entry : entries) {
+        const bool pixel = entry.type == ShaderType::Pixel;
+        const Program program = decode(entry.type, entry.words);
+        const TranslatedShader translated = translate(program);
+        if (!translated.error.empty()) continue;
+        const DxbcShader emitted = emitDxbc(program, translated);
+        if (emitted.code.empty()) continue;
+        if (!options.createBenchFxcOnly)
+            items.push_back({std::string(pixel ? "ps " : "vs ") + "emitted " + emitted.shape, pixel,
+                             withNops(emitted.code.data(), emitted.code.size() * 4, options.createBench)});
+        if (options.createBenchFxc) {
+            ComPtr<ID3DBlob> code, errors;
+            if (SUCCEEDED(D3DCompile(translated.hlsl.data(), translated.hlsl.size(), entry.hash.c_str(), nullptr, nullptr,
+                                     "main", pixel ? "ps_5_0" : "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &errors)))
+                items.push_back({std::string(pixel ? "ps " : "vs ") + "fxc -O1 (same shaders)", pixel,
+                                 withNops(code->GetBufferPointer(), code->GetBufferSize(), options.createBench)});
+        }
+    }
+    Sleep(2000);
+    const double cpuBefore = cpuSeconds();
+    const auto wallBefore = std::chrono::steady_clock::now();
+    for (const auto& item : items) timed(item.key, item.pixel, item.code);
+    const double loopCpu = cpuSeconds() - cpuBefore;
+    const double loopWall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wallBefore).count();
+    // The driver compiles on its own threads after the create returns: wait until it is idle.
+    const auto idleStart = std::chrono::steady_clock::now();
+    double last = cpuSeconds();
+    for (int quiet = 0; quiet < 3;) {
+        Sleep(1000);
+        const double now = cpuSeconds();
+        quiet = now - last < 0.05 ? quiet + 1 : 0;
+        last = now;
+    }
+    const double idleWall = std::chrono::duration<double>(std::chrono::steady_clock::now() - idleStart).count() - 3;
+    std::printf("process CPU: %.1f s in the loop (%.1f s wall), driver compiles after it: %.1f s CPU over %.1f s\n",
+                loopCpu, loopWall, last - cpuBefore - loopCpu, idleWall);
+    double all = 0;
+    for (auto& [key, s] : stats) {
+        std::sort(s.ms.begin(), s.ms.end());
+        double sum = 0;
+        for (double v : s.ms) sum += v;
+        all += key.find("fxc") == std::string::npos ? sum : 0;
+        std::printf("%-34s %5zu  total %8.0f ms  median %6.1f  p90 %6.1f  max %6.1f  avg size %6.0f\n", key.c_str(),
+                    s.ms.size(), sum, s.ms[s.ms.size() / 2], s.ms[s.ms.size() * 9 / 10], s.ms.back(),
+                    s.bytes / s.ms.size());
+    }
+    std::printf("emitted total %.0f ms\n", all);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     Options options;
     if (!parseOptions(argc, argv, options)) return 2;
@@ -1078,6 +1188,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (options.hw) std::printf("Also creating candidates on %s\n", harness.hwName.c_str());
+
+    if (options.createBench) return createBench(options, entries);
 
     Runner runner(options, harness);
     uint32_t counts[kOutcomeCount] = {};

@@ -13,6 +13,7 @@ namespace lc::xenos {
 struct DxbcShader {
     std::vector<uint32_t> code;  // the container; empty when the program is not supported
     std::string error;           // why not (the caller falls back to FXC)
+    const char* shape = "";      // control flow: "linear", "forward" or "state machine"
 };
 
 // translated: translate(program, options) of the same program. Its info (texture and
@@ -21,5 +22,9 @@ DxbcShader emitDxbc(const Program& program, const TranslatedShader& translated, 
 
 // The DXBC checksum (a modified MD5 over bytes 20.. of the container), written at bytes 4-19.
 void writeDxbcChecksum(std::vector<uint32_t>& container);
+
+// A copy of a DXBC container with `nops` nop instructions before its final ret (same
+// behaviour, new bytes): measurements of the display driver's cold compile (LOLLIPOP_DRIVER_NONCE).
+std::vector<uint32_t> withNops(const void* container, size_t bytes, uint32_t nops);
 
 }  // namespace lc::xenos

@@ -171,6 +171,22 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   with a prepared template use it first; memexport and vertex templates are not emitted.
   Cold Stage 5 at 4K, no cache: pixel waits over the run 12.0 s -> 0.15 s, vertex 13.2 s ->
   0.27 s; play window 1% low 12.8 -> 46.6 fps, max frame 264 -> 41 ms.
+  Forward jumps whose skipped ranges nest are emitted as nested ifs ("structured"), others keep
+  the pc-guarded chain (LOLLIPOP_DXBC_STRUCTURED=0 forces it).
+- Cold-cache stutter (2026-12-21): with an empty shader cache what is left is the display driver's
+  own first compile of each new shader (it keeps a disk cache per machine: once warm, an empty game
+  cache plays smoothly). Measured on NVIDIA: ~36 ms of driver CPU per new shader, done on the
+  driver's threads, the same for emitted code and FXC's optimized code (580 shaders: 21.2 vs 21.7 s),
+  so leaner emitted code cannot fix it; a hitch happens when a draw needs a shader whose compile is
+  not done (bursts of ~10 new shaders when a new enemy or effect appears). Most waiting draws in
+  play are additive light pre-pass draws (blend 01000101 into the FP16 target, no depth write) and
+  translucent effects. Tools: LOLLIPOP_DRIVER_NONCE=N adds N nops to every created shader (new bytes
+  for the driver cache: repeatable cold-driver runs; pick an N not used before), LOLLIPOP_TRACE=compile
+  logs "slow create" (over 10 ms, with creates in flight), each emitted shader's control-flow shape
+  and "draw waited" lines (depth control, blend, target of the waiting draw), trace creates logs
+  every create. tests/dxbc_emit_diff.cpp --create-bench N [--create-bench-fxc[-only]] measures the
+  driver's create + background compile CPU without the game (process CPU until the driver is idle),
+  --dump-all DIR writes HLSL, containers and disassembly of every shader.
   Test: tools/run_dxbc_diff.ps1 <dir of .translation files> [--vertex|--all] renders every
   shader on WARP against FXC's compile of the HLSL (pixel: 15 passes: alpha tests, swizzles,
   param gen, ...; vertex: stream output); 224/225 pixel and 157/157 vertex of the cache pass. F8112DA0A31358BC differs on 83 values: its Samples sit in

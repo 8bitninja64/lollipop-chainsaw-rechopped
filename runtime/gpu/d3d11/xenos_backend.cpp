@@ -1281,6 +1281,30 @@ struct XenosBackend::Impl {
 
     // Translates and compiles one shader into entry (any thread: the D3D11 device
     // is thread-safe for resource creation).
+    // Shader object creation, timed: LOLLIPOP_TRACE=compile logs creates over 10 ms with how
+    // many others were in flight (the driver compiles to GPU code here).
+    static uint32_t driverNonce() {
+        static const uint32_t nonce = [] {
+            const char* value = std::getenv("LOLLIPOP_DRIVER_NONCE");
+            return value ? uint32_t(std::strtoul(value, nullptr, 10)) : 0u;
+        }();
+        return nonce;
+    }
+    std::atomic<int> createsInFlight{0};
+    template <class Create>
+    HRESULT timedCreate(const char* what, uint64_t hash, size_t bytes, Create&& create) {
+        const int others = createsInFlight.fetch_add(1, std::memory_order_relaxed);
+        const auto start = std::chrono::steady_clock::now();
+        const HRESULT result = create();
+        createsInFlight.fetch_sub(1, std::memory_order_relaxed);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        static const bool every = traceEnabled("creates");  // every create, for comparisons
+        if (ms > 10.0 || every)
+            LC_TRACE(every ? "creates" : "compile", "[d3d11] slow create %s %016llX %.1f ms, %zu bytes, %d other creates in flight", what,
+                     (unsigned long long)hash, ms, bytes, others);
+        return result;
+    }
+
     void build(uint64_t hash, xenos::ShaderType type, const std::vector<uint32_t>& words, CompiledShader& entry,
                BuildMode mode = BuildMode::Normal, int maskVariant = 0) {
         const auto translateStart = std::chrono::steady_clock::now();
@@ -1401,11 +1425,13 @@ struct XenosBackend::Impl {
             const char* kind = pixel ? "pixel" : "vertex";
             if (!emitted.code.empty()) {
                 const size_t size = emitted.code.size() * 4;
-                const HRESULT result = pixel ? device->CreatePixelShader(emitted.code.data(), size, nullptr, &entry.pixel)
-                                             : device->CreateVertexShader(emitted.code.data(), size, nullptr, &entry.vertex);
+                const HRESULT result = timedCreate(pixel ? "emitted ps" : "emitted vs", hash, size, [&] {
+                    return pixel ? device->CreatePixelShader(emitted.code.data(), size, nullptr, &entry.pixel)
+                                 : device->CreateVertexShader(emitted.code.data(), size, nullptr, &entry.vertex);
+                });
                 if (SUCCEEDED(result)) {
                     entry.quick = emitShaders() == 1;
-                    LC_TRACE("compile", "[d3d11] %s shader %016llX emitted in %.2f ms", kind, (unsigned long long)hash,
+                    LC_TRACE("compile", "[d3d11] %s shader %016llX (%s) emitted in %.2f ms", kind, (unsigned long long)hash, emitted.shape,
                              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - emitStart).count());
                     return;
                 }
@@ -1435,8 +1461,14 @@ struct XenosBackend::Impl {
         }
         if (mode == BuildMode::Upgrade) {
             // Replacement objects only: the entry in use belongs to the command processor.
-            if (code && pixel) device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.upgradePixel);
-            else if (code) device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.upgradeVertex);
+            if (code) {
+                const auto bytecode = xenos::withNops(code->GetBufferPointer(), code->GetBufferSize(), driverNonce());
+                const size_t size = bytecode.size() * 4;
+                timedCreate(pixel ? "upgrade ps" : "upgrade vs", hash, size, [&] {
+                    return pixel ? device->CreatePixelShader(bytecode.data(), size, nullptr, &entry.upgradePixel)
+                                 : device->CreateVertexShader(bytecode.data(), size, nullptr, &entry.upgradeVertex);
+                });
+            }
             if (entry.upgradePixel || entry.upgradeVertex) entry.upgradeReady.store(true, std::memory_order_release);
             release(code);
             release(errors);
@@ -1447,11 +1479,17 @@ struct XenosBackend::Impl {
                  errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
             entry.failed = true;
         } else if (pixel) {
-            const HRESULT result = device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.pixel);
+            const auto bytecode = xenos::withNops(code->GetBufferPointer(), code->GetBufferSize(), driverNonce());
+            const HRESULT result = timedCreate(entry.quick ? "fxc-quick ps" : "fxc ps", hash, bytecode.size() * 4, [&] {
+                return device->CreatePixelShader(bytecode.data(), bytecode.size() * 4, nullptr, &entry.pixel);
+            });
             entry.failed = FAILED(result);
             if (entry.failed) logf("[d3d11] pixel shader %016llX rejected by device: %08X", (unsigned long long)hash, unsigned(result));
         } else {
-            const HRESULT result = device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &entry.vertex);
+            const auto bytecode = xenos::withNops(code->GetBufferPointer(), code->GetBufferSize(), driverNonce());
+            const HRESULT result = timedCreate(entry.quick ? "fxc-quick vs" : "fxc vs", hash, bytecode.size() * 4, [&] {
+                return device->CreateVertexShader(bytecode.data(), bytecode.size() * 4, nullptr, &entry.vertex);
+            });
             entry.failed = FAILED(result);
             if (entry.failed) logf("[d3d11] vertex shader %016llX rejected by device: %08X", (unsigned long long)hash, unsigned(result));
             char probe[32]{};
@@ -2629,8 +2667,17 @@ struct XenosBackend::Impl {
         }();
         auto* vs = shader(vsHash, xenos::ShaderType::Vertex);
         auto* ps = edramMode == 4 ? shader(psHash, xenos::ShaderType::Pixel) : nullptr;
+        static const bool traceWaitKinds = traceEnabled("compile");
+        const bool pendingShader = traceWaitKinds && ((vs && !vs->done.load(std::memory_order_acquire)) ||
+                                                      (ps && !ps->done.load(std::memory_order_acquire)));
+        const auto readyStart = pendingShader ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         vs = readyShader(vs, vsHash);
         ps = readyShader(ps, psHash);
+        if (pendingShader)  // what kind of draw waits (could it be drawn a frame late instead?)
+            logf("[d3d11] draw waited %.1f ms: depthctl %X blend0 %08X modecontrol %u prim %u count %u rt0 %08X",
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readyStart).count(),
+                 reg(reg::RB_DEPTHCONTROL) & 0xFF, reg(reg::RB_BLENDCONTROL0), edramMode, primitive, count,
+                 reg(reg::RB_COLOR_INFO));
         if (!vs || (edramMode == 4 && !ps)) { ++dropped[2]; return; }  // shader
         // Shaped effect mask (always on; LOLLIPOP_TRACE=origmask restores the original): effect
         // sprites write a constant into a second target with MAX blending (the bloom pass keeps
