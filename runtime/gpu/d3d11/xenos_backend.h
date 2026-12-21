@@ -41,6 +41,11 @@ public:
     void setShaderMissHandler(std::function<void()> handler);
     void prefetchShader(uint64_t hash, bool pixel);
     bool hasShader(uint64_t hash) const;
+    // Texture lookahead: the handler runs on the command processor thread when a draw is
+    // about to upload a texture nobody prepared; prepareTexture queues a fetch constant
+    // (6 dwords) seen in the commands ahead for upload on worker threads.
+    void setTextureMissHandler(std::function<void()> handler);
+    void prepareTexture(const uint32_t* fetchWords);
 
     // Compiles pixel shader microcode (from the disc's packages) into the shader cache
     // ahead of play, on `threads` threads; already-cached shaders are skipped. No device

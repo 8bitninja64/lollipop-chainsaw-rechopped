@@ -1,8 +1,14 @@
 #pragma once
 // Guest textures as D3D11 shader resources.
 #include <d3d11.h>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <map>
+#include <mutex>
+#include <thread>
+#include <vector>
 #include <unordered_map>
 #include <tuple>
 #include "../page_stamp.h"
@@ -38,7 +44,16 @@ struct TextureFetch {
 
 class TextureCache {
 public:
+    ~TextureCache();
+    struct Layout;  // a fetch's guest footprint (texture_cache.cpp)
     void initialize(ID3D11Device* device, ID3D11DeviceContext* context);
+    // Queues a fetch constant seen ahead of the command processor (texture lookahead):
+    // worker threads untile, create and mip-map it, and view() takes the result when its
+    // bytes still match. Command processor thread only. Unknown or cached fetches are ignored.
+    void prepare(const TextureFetch& fetch);
+    // Runs on the command processor thread when view() is about to upload a texture it
+    // has no result for (null_gpu scans the commands ahead and calls prepare).
+    void setMissHandler(std::function<void()> handler) { missHandler_ = std::move(handler); }
     // Returns a view for the fetch constant, or nullptr when unsupported.
     ID3D11ShaderResourceView* view(const TextureFetch& fetch);
     // instructionFilters: mag/min/mip from the fetch instruction (2 bits each, 3 = use the constant's).
@@ -46,12 +61,25 @@ public:
     // Drops cached uploads when a resolve overwrites guest memory.
     void invalidate(uint32_t physicalAddress);
     // Uploads are revalidated against guest memory at most once per frame.
-    void beginFrame() { ++frame_; }
+    void beginFrame();
     // Counts uploads that drew with their own pipeline state (mip generation).
     uint64_t pipelineChanges() const { return pipelineChanges_; }
 
 private:
-    ID3D11ShaderResourceView* withMips(ID3D11Texture2D* base, ID3D11ShaderResourceView* baseView, uint32_t levels);
+    // Decoded upload: the texture, its view (with host mips when asked) and, when built on
+    // a deferred context, the command list that fills its mips.
+    struct Built {
+        ID3D11Texture2D* texture = nullptr;
+        ID3D11ShaderResourceView* view = nullptr;
+        ID3D11CommandList* commands = nullptr;
+        bool mipped = false;
+        uint32_t hostWidth = 0, hostHeight = 0, faces = 1;
+        double untile = 0, create = 0, mips = 0;
+    };
+    bool build(ID3D11DeviceContext* context, const TextureFetch& fetch, const Layout& layout, const uint8_t* guest,
+               bool wantMips, uint32_t maxLevel, Built& out);
+    ID3D11ShaderResourceView* withMips(ID3D11DeviceContext* context, ID3D11Texture2D* base,
+                                       ID3D11ShaderResourceView* baseView, uint32_t levels);
     ID3D11VertexShader* expandVertex_ = nullptr;
     ID3D11PixelShader* expandPixel_ = nullptr;
     struct Entry {
@@ -106,6 +134,28 @@ private:
     uint64_t contentBytes_ = 0;
     void trimContent();
     std::map<uint32_t, ID3D11SamplerState*> samplers_;
+    // Texture lookahead jobs, by entry key and mip levels. Workers touch only the job map,
+    // the device and their own deferred contexts.
+    using JobKey = std::pair<Key, uint32_t>;
+    struct Job {
+        enum State { Queued, Running, Done } state = Queued;
+        TextureFetch fetch;
+        ContentKey content{};
+        Built built;
+        bool ok = false;
+        uint64_t frame = 0;
+    };
+    std::mutex jobMutex_;
+    std::condition_variable jobReady_, jobDone_;
+    std::map<JobKey, Job> jobs_;
+    std::deque<JobKey> queue_;
+    std::vector<std::thread> workers_;
+    bool stopping_ = false;
+    std::function<void()> missHandler_;
+    uint64_t lastMissFrame_ = 0;
+    void worker(ID3D11DeviceContext* deferred);
+    bool takePrepared(const JobKey& key, const ContentKey& content, Built& out);
+    void dropOldJobs();
     uint64_t frame_ = 1;
     uint64_t pipelineChanges_ = 0;
 };

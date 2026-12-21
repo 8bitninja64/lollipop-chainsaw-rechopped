@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <set>
 #include <immintrin.h>
+#include <bit>
 #include <chrono>
 #include <thread>
 #include <mutex>
@@ -115,6 +116,7 @@ bool rendererFailed = false;
 
 std::unique_ptr<gpu::XenosBackend> backend;
 void lookaheadShaders();
+void lookaheadTextures();
 
 // Creates the renderer once the window exists. Headless runs never draw.
 gpu::XenosBackend* activeBackend() {
@@ -128,6 +130,7 @@ gpu::XenosBackend* activeBackend() {
                     return it == shaders.programs.end() ? nullptr : &it->second;
                 });
             if (backend) backend->setShaderMissHandler([] { lookaheadShaders(); });
+            if (backend) backend->setTextureMissHandler([] { lookaheadTextures(); });
         }
     }
     return backend.get();
@@ -441,6 +444,127 @@ void lookaheadShaders() {
         if (activeReaders[depth]) lookaheadScan(*activeReaders[depth], depth, visited, budget);
     LC_TRACE("compile", "[cp] shader lookahead at draw %llu: %llu queued in %.2f ms",
              (unsigned long long)gs.draws, (unsigned long long)(lookaheadStats.queued - queuedBefore),
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+}
+
+// ---- Texture lookahead ----------------------------------------------------------
+// The first frame of a level binds hundreds of new textures; untiling, creating and
+// mip-mapping them one draw at a time froze it for ~160 ms. When a draw is about to
+// upload a texture nobody prepared, the commands still ahead are walked with a shadow
+// copy of the texture fetch constants (0x4800-0x48BF), and at each draw every fetch
+// slot written since the previous draw is handed to the texture cache, whose worker
+// threads build it while the command processor goes on. Read-only, like the shader
+// lookahead. LOLLIPOP_TEXTURE_LOOKAHEAD=0 disables it.
+constexpr uint32_t kFetchBase = 0x4800, kFetchDwords = 192;
+struct TextureScan {
+    uint32_t fetch[kFetchDwords];
+    uint32_t dirty = 0;  // fetch slots (6 dwords each) written since the last draw
+    uint64_t budget = 1u << 22;
+    uint64_t draws = 0, queued = 0;
+    void write(uint32_t index, uint32_t value) {
+        if (index < kFetchBase || index >= kFetchBase + kFetchDwords) return;
+        fetch[index - kFetchBase] = value;
+        dirty |= 1u << ((index - kFetchBase) / 6);
+    }
+};
+
+void textureScan(Reader reader, int depth, TextureScan& scan) {
+    while (reader.available() && scan.budget) {
+        --scan.budget;
+        const uint32_t header = reader.read();
+        switch (header >> 30) {
+        case 0: {
+            const uint32_t index = header & 0x7FFF, count = ((header >> 16) & 0x3FFF) + 1;
+            if (count > reader.available()) return;
+            const bool single = (header >> 15) & 1;
+            const uint32_t last = single ? index : index + count - 1;
+            if (last < kFetchBase || index >= kFetchBase + kFetchDwords) {
+                reader.skip(count);
+                break;
+            }
+            for (uint32_t i = 0; i < count; ++i) scan.write(single ? index : index + i, reader.read());
+            break;
+        }
+        case 1:  // two registers below 0x800
+            if (reader.available() < 2) return;
+            reader.skip(2);
+            break;
+        case 2:
+            break;
+        default: {
+            const uint32_t opcode = (header >> 8) & 0x7F;
+            const uint32_t count = ((header >> 16) & 0x3FFF) + 1;
+            if (count > reader.available()) return;
+            if ((opcode == 0x2D || opcode == 0x55) && count >= 2) {  // SET_CONSTANT(2)
+                const uint32_t offset = reader.read();
+                uint32_t index = offset & 0x7FF;
+                if (opcode == 0x2D) {
+                    static constexpr uint32_t bases[] = {0x4000, 0x4800, 0x4900, 0x4908, 0x2000};
+                    const uint32_t type = (offset >> 16) & 0xFF;
+                    index += type < 5 ? bases[type] : 0;
+                } else {
+                    index = offset & 0xFFFF;
+                }
+                if (index + count - 1 <= kFetchBase || index >= kFetchBase + kFetchDwords) {
+                    reader.skip(count - 1);
+                    break;
+                }
+                for (uint32_t i = 1; i < count; ++i) scan.write(index + i - 1, reader.read());
+                break;
+            }
+            if (opcode == 0x2F && count >= 3) {  // LOAD_ALU_CONSTANT
+                const uint32_t address = reader.read() & 0x3FFFFFFF, offsetType = reader.read();
+                const uint32_t size = reader.read() & 0xFFF;
+                reader.skip(count - 3);
+                static constexpr uint32_t bases[] = {0x4000, 0x4800, 0x4900, 0x4908, 0x2000};
+                const uint32_t type = (offsetType >> 16) & 0xFF;
+                const uint32_t index = (offsetType & 0x7FF) + (type < 5 ? bases[type] : 0);
+                if (index + size <= kFetchBase || index >= kFetchBase + kFetchDwords) break;
+                const uint32_t source = Memory::fromPhysical(address);
+                for (uint32_t i = 0; i < size; ++i) scan.write(index + i, load32(source + i * 4));
+                break;
+            }
+            if (opcode == 0x22 || opcode == 0x36) {  // a draw: its newly set fetch constants
+                reader.skip(count);
+                ++scan.draws;
+                for (uint32_t slots = scan.dirty; slots; slots &= slots - 1) {
+                    const uint32_t slot = uint32_t(std::countr_zero(slots));
+                    const uint32_t* words = &scan.fetch[slot * 6];
+                    if ((words[0] & 3) == 2) {
+                        backend->prepareTexture(words);
+                        ++scan.queued;
+                    }
+                }
+                scan.dirty = 0;
+                break;
+            }
+            if ((opcode == 0x3F || opcode == 0x37) && count >= 2) {
+                const uint32_t address = reader.read(), size = reader.read() & 0xFFFFF;
+                reader.skip(count - 2);
+                if (depth + 1 < kMaxReaderDepth)
+                    textureScan(Reader{Memory::fromPhysical(address), 0, 0, size, false}, depth + 1, scan);
+                break;
+            }
+            reader.skip(count);
+            break;
+        }
+        }
+    }
+}
+
+void lookaheadTextures() {
+    // A scan covers everything already written; later misses rescan after some draws
+    // (the title may still be writing the frame).
+    static uint64_t lastDraw = ~0ull;
+    if (!backend || (lastDraw != ~0ull && gs.draws >= lastDraw && gs.draws - lastDraw < 64)) return;
+    lastDraw = gs.draws;
+    const auto start = std::chrono::steady_clock::now();
+    TextureScan scan;
+    for (uint32_t i = 0; i < kFetchDwords; ++i) scan.fetch[i] = gs.registers[kFetchBase + i].load(std::memory_order_relaxed);
+    for (int depth = (std::min)(packetDepth, kMaxReaderDepth - 1); depth >= 0; --depth)
+        if (activeReaders[depth]) textureScan(*activeReaders[depth], depth, scan);
+    LC_TRACE("texslow", "[cp] texture lookahead at draw %llu: %llu draws ahead, %llu fetches offered in %.2f ms",
+             (unsigned long long)gs.draws, (unsigned long long)scan.draws, (unsigned long long)scan.queued,
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 }
 

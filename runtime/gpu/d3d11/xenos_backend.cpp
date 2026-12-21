@@ -4204,6 +4204,16 @@ void XenosBackend::prefetchShader(uint64_t hash, bool pixel) {
     impl_->shader(hash, pixel ? xenos::ShaderType::Pixel : xenos::ShaderType::Vertex, true);
 }
 bool XenosBackend::hasShader(uint64_t hash) const { return impl_->shaderCache.count(hash) != 0; }
+void XenosBackend::setTextureMissHandler(std::function<void()> handler) {
+    impl_->textures.setMissHandler(std::move(handler));
+}
+void XenosBackend::prepareTexture(const uint32_t* fetchWords) {
+    TextureFetch fetch;
+    std::copy(fetchWords, fetchWords + 6, fetch.words);
+    // Resolve targets are drawn from their host copies (bindTextures).
+    if (impl_->resolved.count(fetch.baseAddress() & 0x1FFFFFFF)) return;
+    impl_->textures.prepare(fetch);
+}
 void XenosBackend::draw(const DrawRequest& request, uint64_t vs, uint64_t ps) { impl_->draw(request, vs, ps); }
 void XenosBackend::swap(uint32_t frontBuffer) { impl_->swap(frontBuffer); }
 void XenosBackend::presentAgain() {

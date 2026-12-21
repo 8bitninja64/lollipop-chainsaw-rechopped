@@ -230,7 +230,7 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   granularity).
 - Modern features: LollipopChainsaw.ini (runtime/host/settings.cpp), borderless fullscreen
   (Alt+Enter/F11), keyboard+mouse merged into controller 1, resolution_scale 1-4,
-  anisotropic filtering, host-generated mips, discrete GPU preferred.
+  anisotropic filtering, the title's own mips (host-generated for cubes etc.), discrete GPU preferred.
 - Frame rate: the title presents with interval 2 (device+13248) and times its logic with
   QueryPerformanceCounter (sub_824104E8), so unlocking is safe. frame_rate_limit != 30
   forces interval 1, runs the emulated vblank at 1 kHz, and paces with Present's sync
@@ -318,6 +318,25 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 - Texture uploads are shared by content (texture_cache.cpp content_, two hashes + fetch
   fields incl. mip setting): the title re-creates identical textures constantly.
   LOLLIPOP_TRACE=nosharetex / texslow. Note entries_ keys ignore the mip setting.
+- Level-start freeze (fixed 2026-12-22): the first gameplay frame binds ~750 new textures.
+  Each mipped one used to cost two textures, a draw and GenerateMips on the command
+  processor: 157-186 ms frames at Killabilly's start (texslow: untile 23, create 25, mips 77 ms).
+  Now (texture_cache.cpp): 2D power-of-two textures read the title's own mip levels
+  (describeGuestMips, Xenia's GetGuestTextureLayout/GetPackedMipOffset: level n is
+  next_pow2(base) >> n, rows padded to 32 blocks, linear rows to 256 bytes, levels 4 KB
+  aligned, packed tail from the level whose short side is <= 16 texels); the mip bytes must
+  follow the base within 64 KB, and guestSize then covers them (hashed and watched with the
+  base). One immutable texture per upload, still BC-compressed. No mip address = no mips
+  (hardware and Xenia sample none). Cubes and converted formats keep host mips. Plus a
+  texture lookahead (null_gpu.cpp lookaheadTextures): on an unprepared upload the commands
+  ahead are walked with a shadow of the fetch constants and every fetch set before a draw is
+  built by 2 worker threads (TextureCache::prepare/worker, deferred contexts for host mips);
+  view() takes a result only when both content hashes of the live bytes match. More than 2
+  workers is slower: the driver serializes texture creation. Result: ~64 ms. Checks:
+  LOLLIPOP_TRACE=mipcheck (each guest level vs the level above box-filtered: median 2-3/255
+  over 1288 Killabilly textures; ~10% have a level over 20, authored content such as BC1
+  cut-outs), mipwhy (why a texture keeps host mips). A/B: LOLLIPOP_GUEST_MIPS=0,
+  LOLLIPOP_TEXTURE_LOOKAHEAD=0, LOLLIPOP_TEXTURE_THREADS=n.
 - 120 fps at 1x (2026-12-17): the command processor thread is the limit, not the main thread
   (gputime: cp idle ~1 ms of a ~9.7 ms frame; the swap thread waits ~1/3 of the time). Uploading
   only the constants a shader reads (ShaderInfo::constantsRead), one constant-ring Map per draw,
@@ -613,7 +632,7 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   inside its tile (wide: 16 rows down, tall/square: 16 columns across; Xenia's
   GetPackedMipOffset). Without it Stages 3, 4 and 5 rendered black: their color-grading
   LUTs (256x16 A8R8G8B8, e.g. TX_FX_PPC_LUT_Stage03_base) read empty rows, so the tonemap's
-  volume LUT was black. Guest mips beyond the base are still not read (host mips instead).
+  volume LUT was black. Guest mips beyond the base are read too (see Level-start freeze).
   Control `dump`/`peek` take guest virtual addresses: physical memory is at A0000000+.
 - Level select for testing: control `trainer stages 1` then `trainer select` during gameplay
   (not in cutscenes or loads); the map cursor moves geographically (stage 2 is Stadium,

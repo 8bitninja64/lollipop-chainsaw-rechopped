@@ -3,7 +3,9 @@
 #include "kernel/kernel.h"
 #include <d3dcompiler.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -232,11 +234,12 @@ void TextureCache::initialize(ID3D11Device* device, ID3D11DeviceContext* context
     }
 }
 
-// Builds a full mip chain from the top level. The guest's own mip levels are
-// not read (their packed layout is not implemented); box-filtered host mips
-// are a close stand-in and remove the shimmer of unfiltered minification.
-ID3D11ShaderResourceView* TextureCache::withMips(ID3D11Texture2D* base, ID3D11ShaderResourceView* baseView,
-                                                 uint32_t levels) {
+// Builds a full mip chain from the top level, for textures whose own mip levels are
+// not read (cubes, converted formats, sizes that are not powers of two; see
+// describeGuestMips). Box-filtered host mips are a close stand-in. Costly: a second
+// texture, a draw and GenerateMips per upload.
+ID3D11ShaderResourceView* TextureCache::withMips(ID3D11DeviceContext* context, ID3D11Texture2D* base,
+                                                 ID3D11ShaderResourceView* baseView, uint32_t levels) {
     D3D11_TEXTURE2D_DESC baseDesc{};
     base->GetDesc(&baseDesc);
     if (baseDesc.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) {
@@ -256,16 +259,16 @@ ID3D11ShaderResourceView* TextureCache::withMips(ID3D11Texture2D* base, ID3D11Sh
             ID3D11ShaderResourceView* faceView = nullptr;
             ID3D11ShaderResourceView* mipped = nullptr;
             if (SUCCEEDED(device_->CreateTexture2D(&faceDesc, nullptr, &faceTexture))) {
-                context_->CopySubresourceRegion(faceTexture, 0, 0, 0, 0, base, face * baseDesc.MipLevels, nullptr);
+                context->CopySubresourceRegion(faceTexture, 0, 0, 0, 0, base, face * baseDesc.MipLevels, nullptr);
                 if (SUCCEEDED(device_->CreateShaderResourceView(faceTexture, nullptr, &faceView)))
-                    mipped = withMips(faceTexture, faceView, levels);
+                    mipped = withMips(context, faceTexture, faceView, levels);
             }
             complete = mipped != nullptr;
             if (mipped) {
                 ID3D11Resource* resource = nullptr;
                 mipped->GetResource(&resource);
                 for (UINT mip = 0; mip < levels; ++mip)
-                    context_->CopySubresourceRegion(cubeTexture, face * levels + mip, 0, 0, 0, resource, mip, nullptr);
+                    context->CopySubresourceRegion(cubeTexture, face * levels + mip, 0, 0, 0, resource, mip, nullptr);
                 release(resource);
             }
             release(mipped);
@@ -290,7 +293,7 @@ ID3D11ShaderResourceView* TextureCache::withMips(ID3D11Texture2D* base, ID3D11Sh
     ID3D11Texture2D* texture = nullptr;
     if (FAILED(device_->CreateTexture2D(&desc, nullptr, &texture))) return nullptr;
     if (baseDesc.Format == format) {
-        context_->CopySubresourceRegion(texture, 0, 0, 0, 0, base, 0, nullptr);
+        context->CopySubresourceRegion(texture, 0, 0, 0, 0, base, 0, nullptr);
     } else {
         ID3D11RenderTargetView* target = nullptr;
         D3D11_RENDER_TARGET_VIEW_DESC rtv{};
@@ -304,28 +307,28 @@ ID3D11ShaderResourceView* TextureCache::withMips(ID3D11Texture2D* base, ID3D11Sh
         }
         // Draw state is rebuilt for every guest draw, so it can be overwritten here.
         const D3D11_VIEWPORT viewport{0, 0, float(desc.Width), float(desc.Height), 0, 1};
-        ++pipelineChanges_;
-        context_->OMSetRenderTargets(1, &target, nullptr);
-        context_->RSSetViewports(1, &viewport);
-        context_->RSSetState(nullptr);
-        context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-        context_->OMSetDepthStencilState(nullptr, 0);
-        context_->IASetInputLayout(nullptr);
-        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        context_->VSSetShader(expandVertex_, nullptr, 0);
-        context_->GSSetShader(nullptr, nullptr, 0);
-        context_->PSSetShader(expandPixel_, nullptr, 0);
-        context_->PSSetShaderResources(0, 1, &baseView);
-        context_->Draw(3, 0);
+        if (context == context_) ++pipelineChanges_;
+        context->OMSetRenderTargets(1, &target, nullptr);
+        context->RSSetViewports(1, &viewport);
+        context->RSSetState(nullptr);
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        context->OMSetDepthStencilState(nullptr, 0);
+        context->IASetInputLayout(nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(expandVertex_, nullptr, 0);
+        context->GSSetShader(nullptr, nullptr, 0);
+        context->PSSetShader(expandPixel_, nullptr, 0);
+        context->PSSetShaderResources(0, 1, &baseView);
+        context->Draw(3, 0);
         ID3D11ShaderResourceView* none = nullptr;
-        context_->PSSetShaderResources(0, 1, &none);
+        context->PSSetShaderResources(0, 1, &none);
         ID3D11RenderTargetView* noTarget = nullptr;
-        context_->OMSetRenderTargets(1, &noTarget, nullptr);
+        context->OMSetRenderTargets(1, &noTarget, nullptr);
         release(target);
     }
     ID3D11ShaderResourceView* view = nullptr;
     device_->CreateShaderResourceView(texture, nullptr, &view);
-    if (view) context_->GenerateMips(view);
+    if (view) context->GenerateMips(view);
     release(texture);  // the view keeps it alive
     return view;
 }
@@ -363,8 +366,8 @@ void TextureCache::invalidate(uint32_t physicalAddress) {
 namespace {
 struct TexStats {
     uint64_t frame = 0;
-    double watch = 0, sample = 0, rehash = 0, upload = 0, untile = 0, create = 0, mips = 0;
-    unsigned watchCount = 0, rehashCount = 0, rehashHit = 0, uploads = 0, calls = 0, shared = 0;
+    double watch = 0, sample = 0, rehash = 0, upload = 0, untile = 0, create = 0, mips = 0, wait = 0, execute = 0, workUntile = 0, workCreate = 0, workMips = 0;
+    unsigned watchCount = 0, rehashCount = 0, rehashHit = 0, uploads = 0, calls = 0, shared = 0, prepared = 0;
     double rehashMB = 0;
 } texStats;
 double msSince(std::chrono::steady_clock::time_point t) {
@@ -372,55 +375,273 @@ double msSince(std::chrono::steady_clock::time_point t) {
 }
 }
 
+struct TextureCache::Layout {
+    FormatInfo info;
+    bool cube = false;
+    uint32_t faces = 1, width = 0, height = 0, blocksWide = 0, blocksHigh = 0, pitchBlocks = 0;
+    uint32_t offsetX = 0, offsetY = 0, address = 0, layout = 0;
+    size_t faceStride = 0, guestSize = 0;
+    // The title's own mip levels (2D power-of-two textures stored as is): guestSize then
+    // also covers them, so hashing and write watching include their bytes.
+    struct Level {
+        size_t offset = 0;  // from address
+        uint32_t blocksWide = 0, blocksHigh = 0, pitchBlocks = 0, offsetX = 0, offsetY = 0;
+    };
+    uint32_t guestLevels = 0;  // 0: host mips (if any); else levels including the base
+    size_t baseExtent = 0;
+    Level levels[14];
+};
+
+namespace {
+// Xenia's GetPackedMipOffset (texture_util.cc, BSD) for 2D: where packed level `mip` sits
+// in its tile, in texels; false when the level is not in the packed tail.
+bool packedMipOffset(uint32_t width, uint32_t height, uint32_t mip, uint32_t& x, uint32_t& y) {
+    const uint32_t logWidth = log2Bytes(width), logHeight = log2Bytes(height);
+    const uint32_t logSize = (std::min)(logWidth, logHeight);
+    x = y = 0;
+    if (logSize > 4 + mip) return false;
+    const uint32_t packedBase = logSize > 4 ? logSize - 4 : 0;
+    const uint32_t packed = mip - packedBase;
+    if (packed < 3) {
+        (logWidth > logHeight ? y : x) = 16 >> packed;
+    } else if (logWidth > logHeight) {
+        x = (1u << (logWidth - packedBase)) >> (packed - 2);
+    } else {
+        y = (1u << (logHeight - packedBase)) >> (packed - 2);
+    }
+    return true;
+}
+
+uint32_t mipLevelsWanted(const TextureFetch& fetch);
+
+// LOLLIPOP_TRACE=mipcheck: how far each guest mip level is from the level above it
+// box-filtered (mean absolute difference per channel, 0-255), for DXT1-5 and 8_8_8_8.
+// A right layout stays small; reading the wrong bytes looks like noise.
+void blockAverage(const uint8_t* block, uint32_t format, float rgb[3]) {
+    const uint8_t* color = format == 18 ? block : block + 8;
+    const uint16_t c0 = uint16_t(color[0] | color[1] << 8), c1 = uint16_t(color[2] | color[3] << 8);
+    float p[4][3];
+    auto unpack = [](uint16_t c, float* o) {
+        o[0] = float((c >> 11) * 255 / 31);
+        o[1] = float(((c >> 5) & 63) * 255 / 63);
+        o[2] = float((c & 31) * 255 / 31);
+    };
+    unpack(c0, p[0]);
+    unpack(c1, p[1]);
+    for (int i = 0; i < 3; ++i) {
+        if (c0 > c1 || format != 18) {
+            p[2][i] = (2 * p[0][i] + p[1][i]) / 3;
+            p[3][i] = (p[0][i] + 2 * p[1][i]) / 3;
+        } else {
+            p[2][i] = (p[0][i] + p[1][i]) / 2;
+            p[3][i] = 0;
+        }
+    }
+    rgb[0] = rgb[1] = rgb[2] = 0;
+    const uint32_t indices = uint32_t(color[4] | color[5] << 8 | color[6] << 16 | uint32_t(color[7]) << 24);
+    for (int t = 0; t < 16; ++t)
+        for (int i = 0; i < 3; ++i) rgb[i] += p[(indices >> (t * 2)) & 3][i] / 16;
+}
+
+void checkGuestMips(uint32_t address, uint32_t format, uint32_t width, uint32_t height,
+                    const std::vector<const uint8_t*>& levels, const std::vector<uint32_t>& blocksWide,
+                    const std::vector<uint32_t>& blocksHigh) {
+    const bool bc = format >= 18 && format <= 20;
+    if (!bc && format != 6) return;
+    const uint32_t bpb = bc ? (format == 18 ? 8 : 16) : 4;
+    char text[400];
+    int used = snprintf(text, sizeof(text), "[mipcheck] %08X fmt %u %ux%u:", address, format, width, height);
+    for (size_t level = 1; level < levels.size(); ++level) {
+        const uint32_t w = blocksWide[level], h = blocksHigh[level];
+        if (blocksWide[level - 1] < w * 2 || blocksHigh[level - 1] < h * 2) break;  // 4x4 floor reached
+        double sum = 0;
+        uint32_t count = 0;
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) {
+                float mine[3], above[3] = {0, 0, 0};
+                if (bc) {
+                    blockAverage(levels[level] + (size_t(y) * w + x) * bpb, format, mine);
+                    for (uint32_t dy = 0; dy < 2; ++dy)
+                        for (uint32_t dx = 0; dx < 2; ++dx) {
+                            float c[3];
+                            blockAverage(levels[level - 1] +
+                                             (size_t(y * 2 + dy) * blocksWide[level - 1] + x * 2 + dx) * bpb,
+                                         format, c);
+                            for (int i = 0; i < 3; ++i) above[i] += c[i] / 4;
+                        }
+                } else {
+                    const uint8_t* m = levels[level] + (size_t(y) * w + x) * 4;
+                    for (int i = 0; i < 3; ++i) mine[i] = m[i];
+                    for (uint32_t dy = 0; dy < 2; ++dy)
+                        for (uint32_t dx = 0; dx < 2; ++dx) {
+                            const uint8_t* a = levels[level - 1] + (size_t(y * 2 + dy) * blocksWide[level - 1] + x * 2 + dx) * 4;
+                            for (int i = 0; i < 3; ++i) above[i] += a[i] / 4.0f;
+                        }
+                }
+                for (int i = 0; i < 3; ++i) sum += std::fabs(mine[i] - above[i]);
+                count += 3;
+            }
+        if (count && used < int(sizeof(text)) - 16) used += snprintf(text + used, sizeof(text) - used, " %.1f", sum / count);
+    }
+    logf("%s", text);
+}
+
+// Lays out mip levels 1+ from the fetch's mip address (Xenia's GetGuestTextureLayout):
+// level n is next_pow2(base) >> n, rows padded to 32 blocks (linear rows also to 256
+// bytes), each level 4 KB aligned; from the first packed level (shorter side 16 texels or
+// less) the rest share that level's surface at packed offsets.
+bool describeGuestMips(const TextureFetch& fetch, uint32_t maxLevel, TextureCache::Layout& l) {
+    static const bool enabled = [] {
+        char value[8]{};
+        return !(GetEnvironmentVariableA("LOLLIPOP_GUEST_MIPS", value, sizeof(value)) && value[0] == '0');
+    }();
+    const FormatInfo& info = l.info;
+    const uint32_t width = l.width, height = l.height, bw = info.blockSize;
+    const uint32_t mipAddress = fetch.words[5] & 0x1FFFF000;
+    static const bool why = traceEnabled("mipwhy");
+    auto refuse = [&](const char* reason) {
+        if (why) logf("[mipwhy] %08X fmt %u %ux%u levels %u: %s", l.address, fetch.format(), width, height, maxLevel, reason);
+        return false;
+    };
+    if (!enabled || !maxLevel) return false;
+    if (l.cube) return refuse("cube");
+    if (!mipAddress) return refuse("no mip address");
+    if (info.convert != FormatInfo::Convert::Copy) return refuse("converted format");
+    if ((width & (width - 1)) || (height & (height - 1)) || width < bw || height < bw) return refuse("size");
+    uint32_t levels = 1;
+    while (levels <= maxLevel && ((std::max)(width, height) >> levels)) ++levels;
+    if (levels < 2 || levels > 14) return refuse("level count");
+    const uint32_t logSize = log2Bytes((std::min)(width, height));
+    const uint32_t packedLevel = fetch.packedMips() ? (logSize > 4 ? logSize - 4 : 0) : ~0u;
+    size_t offset = 0, end = 0;
+    TextureCache::Layout::Level surface{};
+    size_t surfaceOffset = 0;
+    for (uint32_t level = 1; level < levels; ++level) {
+        TextureCache::Layout::Level& out = l.levels[level];
+        const uint32_t w = (std::max)(width >> level, 1u), h = (std::max)(height >> level, 1u);
+        out.blocksWide = (w + bw - 1) / bw;
+        out.blocksHigh = (h + bw - 1) / bw;
+        const bool inTail = level >= packedLevel;
+        if (!inTail || level == (std::max)(packedLevel, 1u)) {
+            // A surface of its own (the tail's is the first packed level's; a packed
+            // level 0 gives the mips a tail sized like the base).
+            const uint32_t surfaceLevel = inTail ? packedLevel : level;
+            const uint32_t pitchTexels = (std::max)(width >> surfaceLevel, 1u);  // powers of two already
+            const uint32_t rowsTexels = (std::max)(height >> surfaceLevel, 1u);
+            uint32_t pitchBlocks = (((pitchTexels + bw - 1) / bw) + 31) & ~31u;
+            if (!fetch.tiled())
+                pitchBlocks = uint32_t(((size_t(pitchBlocks) * info.bytesPerBlock + 255) & ~size_t(255)) /
+                                       info.bytesPerBlock);
+            const uint32_t rowBlocks = (((rowsTexels + bw - 1) / bw) + 31) & ~31u;
+            const size_t stride = (size_t(pitchBlocks) * rowBlocks * info.bytesPerBlock + 4095) & ~size_t(4095);
+            surface.pitchBlocks = pitchBlocks;
+            surfaceOffset = offset;
+            end = offset + stride;
+            offset += stride;
+        }
+        out.pitchBlocks = surface.pitchBlocks;
+        out.offset = surfaceOffset;
+        if (inTail) {
+            uint32_t x = 0, y = 0;
+            packedMipOffset(width, height, level, x, y);
+            out.offsetX = x / bw;
+            out.offsetY = y / bw;
+        }
+    }
+    // The mip bytes must follow the base closely: one range is hashed and watched.
+    const uint64_t mipStart = mipAddress, baseEnd = uint64_t(l.address) + l.baseExtent;
+    if (mipStart < baseEnd || mipStart - baseEnd > (64u << 10)) {
+        if (why) logf("[mipwhy] %08X fmt %u %ux%u: mips at %08X, base ends at %08X", l.address, fetch.format(), width,
+                      height, mipAddress, unsigned(baseEnd));
+        return false;
+    }
+    const uint64_t total = mipStart + end - l.address;
+    if (total > (64u << 20) || mipStart + end > Memory::kPhysicalSize) return refuse("range");
+    for (uint32_t level = 1; level < levels; ++level) l.levels[level].offset += mipStart - l.address;
+    l.guestLevels = levels;
+    l.guestSize = size_t(total);
+    return true;
+}
+
+// The guest bytes a 2D or cube fetch reads and how they are laid out; false when unsupported.
+bool describe(const TextureFetch& fetch, TextureCache::Layout& l) {
+    if (fetch.type() != 2 || (fetch.dimension() != 1 && fetch.dimension() != 3)) return false;
+    l.cube = fetch.dimension() == 3;
+    l.faces = l.cube ? 6 : 1;
+    if (l.cube && fetch.width() != fetch.height()) return false;
+    FormatInfo& info = l.info;
+    if (!formatInfo(fetch.format(), info)) {
+        LC_TRACE("texture", "[texture] unsupported format %u", fetch.format());
+        return false;
+    }
+    if (const auto signedFormat = fetch.signedFormat(); signedFormat != DXGI_FORMAT_UNKNOWN)
+        info.dxgi = signedFormat;
+    l.width = fetch.width();
+    l.height = fetch.height();
+    l.blocksWide = (l.width + info.blockSize - 1) / info.blockSize;
+    l.blocksHigh = (l.height + info.blockSize - 1) / info.blockSize;
+    // Rows are padded to the pitch (texels) and tiles to 32 blocks.
+    l.pitchBlocks = (std::max)(fetch.pitchTexels() / info.blockSize, l.blocksWide);
+    if (l.cube) l.pitchBlocks = (l.pitchBlocks + 31) & ~31u;
+    const uint32_t paddedWide = (l.pitchBlocks + 31) & ~31u, paddedHigh = (l.blocksHigh + 31) & ~31u;
+    // A packed base level starts inside its tile (stage color-grading LUTs: 256x16 at row 16).
+    l.offsetX = l.offsetY = 0;
+    if (fetch.packedMips()) {
+        packedBaseOffset(l.width, l.height, l.offsetX, l.offsetY);
+        l.offsetX /= info.blockSize;
+        l.offsetY /= info.blockSize;
+    }
+    const size_t faceExtent = fetch.tiled()
+                                  ? size_t(paddedWide) * paddedHigh * info.bytesPerBlock
+                                  : (size_t(l.pitchBlocks) * (l.blocksHigh + l.offsetY) + l.offsetX) * info.bytesPerBlock;
+    // Cube faces are separate 2D surfaces with tile-padded, 4 KB-aligned strides.
+    l.faceStride = l.cube ? (size_t(paddedWide) * paddedHigh * info.bytesPerBlock + 4095) & ~size_t(4095) : 0;
+    l.guestSize = l.faceStride * (l.faces - 1) + faceExtent;
+    l.address = fetch.baseAddress() & 0x1FFFFFFF;
+    if (!l.address || l.guestSize > (64u << 20) || l.guestSize > Memory::kPhysicalSize - l.address) return false;
+    // The same bytes may be fetched signed or unsigned, or with another endian mode.
+    l.layout = (fetch.words[0] & 0xFFC003FCu) | (fetch.endian() << 10) | (l.cube ? 1u << 12 : 0) |
+               (fetch.packedMips() ? 1u << 13 : 0);
+    l.baseExtent = l.guestSize;
+    l.guestLevels = 0;
+    describeGuestMips(fetch, mipLevelsWanted(fetch), l);
+    return true;
+}
+
+// Host mip levels asked for (0: none). Part of the decoded result.
+uint32_t mipLevelsWanted(const TextureFetch& fetch) {
+    const uint32_t maxLevel = (fetch.words[4] >> 6) & 15;
+    static const bool noMips = traceEnabled("nomips");
+    static const bool noMipsSigned = traceEnabled("nomipssigned");
+    const bool diagnosticNoMips = noMips || (noMipsSigned && fetch.signedFormat() != DXGI_FORMAT_UNKNOWN);
+    // No mip address: the hardware has no levels to sample (Xenia loads none either). Only
+    // 2D textures follow this (their mips come from the title; cubes keep host mips).
+    static const bool guestMips = [] {
+        char value[8]{};
+        return !(GetEnvironmentVariableA("LOLLIPOP_GUEST_MIPS", value, sizeof(value)) && value[0] == '0');
+    }();
+    if (guestMips && fetch.dimension() == 1 && !(fetch.words[5] & 0x1FFFF000)) return 0;
+    return maxLevel && fetch.mipFilter() != 2 && !diagnosticNoMips ? maxLevel : 0;
+}
+}  // namespace
+
 ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
     static const bool statsOn = traceEnabled("texslow");
     if (statsOn && texStats.frame != frame_) {
         auto& t = texStats;
         if (t.watch + t.sample + t.rehash + t.upload > 3.0)
             logf("[texstats] calls %u watch %u/%.2f ms, rehash %u (%u same, %.1f MB)/%.2f ms, sampled %.2f ms, uploads %u/%.2f ms "
-                 "(untile %.2f create %.2f mips %.2f) shared %u",
+                 "(untile %.2f create %.2f mips %.2f) shared %u prepared %u (waited %.2f, executed %.2f ms; workers untile %.2f create %.2f mips %.2f)",
                  t.calls, t.watchCount, t.watch, t.rehashCount, t.rehashHit, t.rehashMB, t.rehash, t.sample, t.uploads, t.upload,
-                 t.untile, t.create, t.mips, t.shared);
+                 t.untile, t.create, t.mips, t.shared, t.prepared, t.wait, t.execute, t.workUntile, t.workCreate, t.workMips);
         t = {};
         t.frame = frame_;
     }
     ++texStats.calls;
-    if (fetch.type() != 2 || (fetch.dimension() != 1 && fetch.dimension() != 3)) return nullptr;
-    const bool cube = fetch.dimension() == 3;
-    const uint32_t faces = cube ? 6 : 1;
-    if (cube && fetch.width() != fetch.height()) return nullptr;
-    FormatInfo info;
-    if (!formatInfo(fetch.format(), info)) {
-        LC_TRACE("texture", "[texture] unsupported format %u", fetch.format());
-        return nullptr;
-    }
-    if (const auto signedFormat = fetch.signedFormat(); signedFormat != DXGI_FORMAT_UNKNOWN)
-        info.dxgi = signedFormat;
-    const uint32_t width = fetch.width(), height = fetch.height();
-    const uint32_t blocksWide = (width + info.blockSize - 1) / info.blockSize;
-    const uint32_t blocksHigh = (height + info.blockSize - 1) / info.blockSize;
-    // Rows are padded to the pitch (texels) and tiles to 32 blocks.
-    uint32_t pitchBlocks = (std::max)(fetch.pitchTexels() / info.blockSize, blocksWide);
-    if (cube) pitchBlocks = (pitchBlocks + 31) & ~31u;
-    const uint32_t paddedWide = (pitchBlocks + 31) & ~31u, paddedHigh = (blocksHigh + 31) & ~31u;
-    // A packed base level starts inside its tile (stage color-grading LUTs: 256x16 at row 16).
-    uint32_t offsetX = 0, offsetY = 0;
-    if (fetch.packedMips()) {
-        packedBaseOffset(width, height, offsetX, offsetY);
-        offsetX /= info.blockSize;
-        offsetY /= info.blockSize;
-    }
-    const size_t faceExtent = fetch.tiled() ? size_t(paddedWide) * paddedHigh * info.bytesPerBlock
-                                           : (size_t(pitchBlocks) * (blocksHigh + offsetY) + offsetX) * info.bytesPerBlock;
-    // Cube faces are separate 2D surfaces with tile-padded, 4 KB-aligned strides.
-    const size_t faceStride = cube ? (size_t(paddedWide) * paddedHigh * info.bytesPerBlock + 4095) & ~size_t(4095) : 0;
-    const size_t guestSize = faceStride * (faces - 1) + faceExtent;
-    const uint32_t address = fetch.baseAddress() & 0x1FFFFFFF;
-    if (!address || guestSize > (64u << 20) || guestSize > Memory::kPhysicalSize - address) return nullptr;
-
-    // The same bytes may be fetched signed or unsigned, or with another endian mode.
-    const uint32_t layout = (fetch.words[0] & 0xFFC003FCu) | (fetch.endian() << 10) | (cube ? 1u << 12 : 0) |
-                            (fetch.packedMips() ? 1u << 13 : 0);
+    Layout l;
+    if (!describe(fetch, l)) return nullptr;
+    const uint32_t address = l.address, layout = l.layout, width = l.width, height = l.height;
+    const size_t guestSize = l.guestSize;
     const auto key = std::make_tuple(address, fetch.format(), width, height, layout);
     const uint32_t slotHash = (address >> 8) * 0x9E3779B1u ^ (fetch.format() | width << 6 | height << 19) * 0x85EBCA77u ^
                               (fetch.words[0] >> 22) * 0xC2B2AE3Du;
@@ -479,17 +700,14 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
         if (statsOn) ++texStats.rehashHit;
         return entry.view;
     }
-    // Mip chain choice (as below) is part of the decoded result.
-    const uint32_t maxLevel = (fetch.words[4] >> 6) & 15;
-    const bool diagnosticNoMips = traceEnabled("nomips") ||
-        (traceEnabled("nomipssigned") && fetch.signedFormat() != DXGI_FORMAT_UNKNOWN);
-    const bool wantMips = maxLevel && fetch.mipFilter() != 2 && !diagnosticNoMips;
+    // Mip chain choice is part of the decoded result.
+    const uint32_t maxLevel = mipLevelsWanted(fetch);
+    const bool wantMips = maxLevel != 0;
     static const bool shareContent = !traceEnabled("nosharetex");
     const bool shareable = shareContent && !entry.volatileData;
     ContentKey contentKey{};
     if (shareable) {
-        contentKey = {hash, hashBytes2(guest, guestSize), fetch.format(), width, height, layout,
-                      wantMips ? maxLevel : 0u};
+        contentKey = {hash, hashBytes2(guest, guestSize), fetch.format(), width, height, layout, maxLevel};
         if (auto found = content_.find(contentKey); found != content_.end()) {
             release(entry.view);
             release(entry.texture);
@@ -511,97 +729,31 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
                  address, width, height, fetch.format(), (unsigned long long)stale);
     }
 
-    const size_t faceBytes = size_t(blocksWide) * blocksHigh * info.bytesPerBlock;
-    const std::vector<uint8_t> blocks = untileBlocks(guest, guestSize, faces, faceStride, blocksWide, blocksHigh,
-                                                     pitchBlocks, info.bytesPerBlock, fetch.tiled(), fetch.endian(),
-                                                     offsetX, offsetY);
-    const auto t1 = std::chrono::steady_clock::now();
-    // LOLLIPOP_TRACE=texdump: each upload's linear blocks, for offline decoding
-    // (build/textures/<address>_<format>_<width>x<height>[_tiled].bin).
-    if (traceEnabled("texdump")) {
-        CreateDirectoryA("build/textures", nullptr);
-        char path[96];
-        snprintf(path, sizeof(path), "build/textures/%08X_%u_%ux%u%s.bin", address, fetch.format(), width, height,
-                 fetch.tiled() ? "_tiled" : "");
-        if (FILE* out = fopen(path, "wb")) {
-            fwrite(blocks.data(), 1, blocks.size(), out);
-            fclose(out);
+    Built built;
+    const JobKey jobKey{key, maxLevel};
+    const auto takeStart = std::chrono::steady_clock::now();
+    const bool prepared = shareable && takePrepared(jobKey, contentKey, built);
+    if (statsOn) texStats.wait += msSince(takeStart);
+    if (!prepared) {
+        // Queue the new textures still ahead in this frame before uploading this one.
+        if (missHandler_) missHandler_();
+        if (!build(context_, fetch, l, guest, wantMips, maxLevel, built)) {
+            release(entry.view);
+            release(entry.texture);
+            return nullptr;
         }
     }
-    // Expand packed 16-bit formats so channel x is red.
-    std::vector<uint8_t> converted;
-    const uint8_t* upload = blocks.data();
-    uint32_t rowPitch = blocksWide * info.bytesPerBlock;
-    if (info.convert != FormatInfo::Convert::Copy) {
-        converted.resize(size_t(width) * height * faces * 4);
-        for (size_t i = 0; i < size_t(width) * height * faces; ++i) {
-            uint16_t v;
-            std::memcpy(&v, &blocks[i * 2], 2);
-            uint8_t* out = &converted[i * 4];
-            switch (info.convert) {
-            case FormatInfo::Convert::R5G6B5:
-                out[0] = uint8_t((v & 31) * 255 / 31);
-                out[1] = uint8_t(((v >> 5) & 63) * 255 / 63);
-                out[2] = uint8_t((v >> 11) * 255 / 31);
-                out[3] = 255;
-                break;
-            case FormatInfo::Convert::R5G5B5A1:
-                out[0] = uint8_t((v & 31) * 255 / 31);
-                out[1] = uint8_t(((v >> 5) & 31) * 255 / 31);
-                out[2] = uint8_t(((v >> 10) & 31) * 255 / 31);
-                out[3] = (v >> 15) ? 255 : 0;
-                break;
-            default:  // 4_4_4_4
-                out[0] = uint8_t((v & 15) * 17);
-                out[1] = uint8_t(((v >> 4) & 15) * 17);
-                out[2] = uint8_t(((v >> 8) & 15) * 17);
-                out[3] = uint8_t((v >> 12) * 17);
-                break;
-            }
-        }
-        upload = converted.data();
-        rowPitch = width * 4;
+    if (built.commands) {
+        // Mips recorded by a worker; the immediate context's state is kept.
+        const auto executeStart = std::chrono::steady_clock::now();
+        context_->ExecuteCommandList(built.commands, TRUE);
+        release(built.commands);
+        if (statsOn) texStats.execute += msSince(executeStart);
     }
-
     release(entry.view);
     release(entry.texture);
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = info.blockSize > 1 ? blocksWide * info.blockSize : width;
-    desc.Height = info.blockSize > 1 ? blocksHigh * info.blockSize : height;
-    desc.MipLevels = 1;
-    desc.ArraySize = faces;
-    desc.MiscFlags = cube ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0;
-    desc.Format = info.dxgi;
-    desc.SampleDesc.Count = 1;
-    desc.Usage = D3D11_USAGE_IMMUTABLE;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA data[6]{};
-    const size_t uploadFaceBytes = info.convert == FormatInfo::Convert::Copy ? faceBytes : size_t(width) * height * 4;
-    for (uint32_t face = 0; face < faces; ++face) data[face] = {upload + face * uploadFaceBytes, rowPitch, 0};
-    const HRESULT created = device_->CreateTexture2D(&desc, data, &entry.texture);
-    if (FAILED(created)) {
-        static uint64_t failures = 0;
-        ++failures;
-        if (failures <= 8 || (failures & (failures - 1)) == 0)
-            logf("[texture] cannot create %ux%u texture (format %u) HRESULT %08X device reason %08X failures %llu",
-                 width, height, fetch.format(), unsigned(created), unsigned(device_->GetDeviceRemovedReason()),
-                 (unsigned long long)failures);
-        return nullptr;
-    }
-    device_->CreateShaderResourceView(entry.texture, nullptr, &entry.view);
-    const auto t2 = std::chrono::steady_clock::now();
-    // Mipmapped textures (max level in fetch word 4, bits 6-9) get a host mip chain.
-    bool mipped = false;
-    if (wantMips) {
-        uint32_t levels = 1;
-        while (levels <= maxLevel && ((std::max)(desc.Width, desc.Height) >> levels)) ++levels;
-        if (levels > 1)
-            if (auto* mippedView = withMips(entry.texture, entry.view, levels)) {
-                release(entry.view);
-                entry.view = mippedView;
-                mipped = true;
-            }
-    }
+    entry.texture = built.texture;
+    entry.view = built.view;
     entry.hash = hash;
     if (shareable && entry.view) {
         Content& shared = content_[contentKey];
@@ -609,31 +761,318 @@ ID3D11ShaderResourceView* TextureCache::view(const TextureFetch& fetch) {
         shared.view->AddRef();
         shared.texture = entry.texture;
         if (shared.texture) shared.texture->AddRef();
-        shared.bytes = guestSize + (mipped ? uint64_t(desc.Width) * desc.Height * faces * 16 / 3 : 0);
+        shared.bytes = guestSize +
+                       (built.mipped ? uint64_t(built.hostWidth) * built.hostHeight * built.faces * 16 / 3 : 0);
         shared.lastUse = frame_;
         contentBytes_ += shared.bytes;
         if (contentBytes_ > kContentBudget) trimContent();
     }
     {
-        const auto t3 = std::chrono::steady_clock::now();
-        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        const double total = msSince(t0);
         if (statsOn) {
-            texStats.upload += ms(t0, t3);
+            texStats.upload += total;
             ++texStats.uploads;
-            texStats.untile += ms(t0, t1);
-            texStats.create += ms(t1, t2);
-            texStats.mips += ms(t2, t3);
+            if (prepared) {
+                ++texStats.prepared;
+                texStats.workUntile += built.untile;
+                texStats.workCreate += built.create;
+                texStats.workMips += built.mips;
+            } else {
+                texStats.untile += built.untile;
+                texStats.create += built.create;
+                texStats.mips += built.mips;
+            }
         }
-        if (ms(t0, t3) > 1.0)
-            LC_TRACE("texslow", "[texslow] %08X %ux%u fmt %u %s mips %u: untile %.2f create %.2f mips %.2f ms",
-                     address, width, height, fetch.format(), fetch.tiled() ? "tiled" : "linear", maxLevel, ms(t0, t1),
-                     ms(t1, t2), ms(t2, t3));
+        if (total > 1.0)
+            LC_TRACE("texslow", "[texslow] %08X %ux%u fmt %u %s mips %u: %s untile %.2f create %.2f mips %.2f ms",
+                     address, width, height, fetch.format(), fetch.tiled() ? "tiled" : "linear", maxLevel,
+                     prepared ? "prepared" : "inline", built.untile, built.create, built.mips);
     }
     LC_TRACE("texture", "[texture] %08X %ux%u format %u %s endian %u mips %u-%u filter %u/%u/%u mipaddr %08X", address,
              width, height, fetch.format(), fetch.tiled() ? "tiled" : "linear", fetch.endian(),
              (fetch.words[4] >> 2) & 15, (fetch.words[4] >> 6) & 15, fetch.magFilter(), fetch.minFilter(),
              fetch.mipFilter(), fetch.words[5] & 0xFFFFF000);
     return entry.view;
+}
+
+// Untiles, converts and creates one upload; with wantMips also its host mip chain. On a
+// deferred context the mip commands come back in out.commands.
+bool TextureCache::build(ID3D11DeviceContext* context, const TextureFetch& fetch, const Layout& l,
+                         const uint8_t* guest, bool wantMips, uint32_t maxLevel, Built& out) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const FormatInfo& info = l.info;
+    const uint32_t width = l.width, height = l.height, faces = l.faces;
+    const size_t faceBytes = size_t(l.blocksWide) * l.blocksHigh * info.bytesPerBlock;
+    const std::vector<uint8_t> blocks = untileBlocks(guest, l.baseExtent, faces, l.faceStride, l.blocksWide, l.blocksHigh,
+                                                     l.pitchBlocks, info.bytesPerBlock, fetch.tiled(), fetch.endian(),
+                                                     l.offsetX, l.offsetY);
+    const auto t1 = std::chrono::steady_clock::now();
+    // LOLLIPOP_TRACE=texdump: each upload's linear blocks, for offline decoding
+    // (build/textures/<address>_<format>_<width>x<height>[_tiled].bin).
+    static const bool texDump = traceEnabled("texdump");
+    if (texDump) {
+        CreateDirectoryA("build/textures", nullptr);
+        char path[96];
+        snprintf(path, sizeof(path), "build/textures/%08X_%u_%ux%u%s.bin", l.address, fetch.format(), width, height,
+                 fetch.tiled() ? "_tiled" : "");
+        if (FILE* file = fopen(path, "wb")) {
+            fwrite(blocks.data(), 1, blocks.size(), file);
+            fclose(file);
+        }
+    }
+    // Expand packed 16-bit formats so channel x is red.
+    std::vector<uint8_t> converted;
+    const uint8_t* upload = blocks.data();
+    uint32_t rowPitch = l.blocksWide * info.bytesPerBlock;
+    if (info.convert != FormatInfo::Convert::Copy) {
+        converted.resize(size_t(width) * height * faces * 4);
+        for (size_t i = 0; i < size_t(width) * height * faces; ++i) {
+            uint16_t v;
+            std::memcpy(&v, &blocks[i * 2], 2);
+            uint8_t* px = &converted[i * 4];
+            switch (info.convert) {
+            case FormatInfo::Convert::R5G6B5:
+                px[0] = uint8_t((v & 31) * 255 / 31);
+                px[1] = uint8_t(((v >> 5) & 63) * 255 / 63);
+                px[2] = uint8_t((v >> 11) * 255 / 31);
+                px[3] = 255;
+                break;
+            case FormatInfo::Convert::R5G5B5A1:
+                px[0] = uint8_t((v & 31) * 255 / 31);
+                px[1] = uint8_t(((v >> 5) & 31) * 255 / 31);
+                px[2] = uint8_t(((v >> 10) & 31) * 255 / 31);
+                px[3] = (v >> 15) ? 255 : 0;
+                break;
+            default:  // 4_4_4_4
+                px[0] = uint8_t((v & 15) * 17);
+                px[1] = uint8_t(((v >> 4) & 15) * 17);
+                px[2] = uint8_t(((v >> 8) & 15) * 17);
+                px[3] = uint8_t((v >> 12) * 17);
+                break;
+            }
+        }
+        upload = converted.data();
+        rowPitch = width * 4;
+    }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = info.blockSize > 1 ? l.blocksWide * info.blockSize : width;
+    desc.Height = info.blockSize > 1 ? l.blocksHigh * info.blockSize : height;
+    desc.MipLevels = 1;
+    desc.ArraySize = faces;
+    desc.MiscFlags = l.cube ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0;
+    desc.Format = info.dxgi;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data[14]{};
+    const size_t uploadFaceBytes = info.convert == FormatInfo::Convert::Copy ? faceBytes : size_t(width) * height * 4;
+    for (uint32_t face = 0; face < faces; ++face) data[face] = {upload + face * uploadFaceBytes, rowPitch, 0};
+    // The title's own mip levels: one texture, no host mip pass.
+    std::vector<std::vector<uint8_t>> levelBlocks;
+    if (wantMips && l.guestLevels) {
+        levelBlocks.resize(l.guestLevels);
+        for (uint32_t level = 1; level < l.guestLevels; ++level) {
+            const auto& lv = l.levels[level];
+            levelBlocks[level] = untileBlocks(guest + lv.offset, l.guestSize - lv.offset, 1, 0, lv.blocksWide,
+                                              lv.blocksHigh, lv.pitchBlocks, info.bytesPerBlock, fetch.tiled(),
+                                              fetch.endian(), lv.offsetX, lv.offsetY);
+            data[level] = {levelBlocks[level].data(), lv.blocksWide * info.bytesPerBlock, 0};
+        }
+        desc.MipLevels = l.guestLevels;
+        static const bool mipCheck = traceEnabled("mipcheck");
+        if (mipCheck) {
+            std::vector<const uint8_t*> levels{upload};
+            std::vector<uint32_t> wide{l.blocksWide}, high{l.blocksHigh};
+            for (uint32_t level = 1; level < l.guestLevels; ++level) {
+                levels.push_back(levelBlocks[level].data());
+                wide.push_back(l.levels[level].blocksWide);
+                high.push_back(l.levels[level].blocksHigh);
+            }
+            checkGuestMips(l.address, fetch.format(), width, height, levels, wide, high);
+        }
+    }
+    const HRESULT created = device_->CreateTexture2D(&desc, data, &out.texture);
+    if (FAILED(created)) {
+        static std::atomic<uint64_t> failures{0};
+        const uint64_t failure = ++failures;
+        if (failure <= 8 || (failure & (failure - 1)) == 0)
+            logf("[texture] cannot create %ux%u texture (format %u) HRESULT %08X device reason %08X failures %llu",
+                 width, height, fetch.format(), unsigned(created), unsigned(device_->GetDeviceRemovedReason()),
+                 (unsigned long long)failure);
+        out.texture = nullptr;
+        return false;
+    }
+    device_->CreateShaderResourceView(out.texture, nullptr, &out.view);
+    const auto t2 = std::chrono::steady_clock::now();
+    out.hostWidth = desc.Width;
+    out.hostHeight = desc.Height;
+    out.faces = faces;
+    // Other mipmapped textures (max level in fetch word 4, bits 6-9) get a host mip chain.
+    if (wantMips && !l.guestLevels && out.view) {
+        uint32_t levels = 1;
+        while (levels <= maxLevel && ((std::max)(desc.Width, desc.Height) >> levels)) ++levels;
+        if (levels > 1)
+            if (auto* mippedView = withMips(context, out.texture, out.view, levels)) {
+                release(out.view);
+                out.view = mippedView;
+                out.mipped = true;
+            }
+    }
+    if (context != context_ && wantMips && !l.guestLevels) {  // host mips were recorded
+        ID3D11CommandList* commands = nullptr;
+        context->FinishCommandList(FALSE, &commands);
+        if (out.mipped) out.commands = commands;
+        else release(commands);
+    }
+    const auto t3 = std::chrono::steady_clock::now();
+    auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    out.untile = ms(t0, t1);
+    out.create = ms(t1, t2);
+    out.mips = ms(t2, t3);
+    return out.view != nullptr;
+}
+
+TextureCache::~TextureCache() {
+    {
+        std::lock_guard lock(jobMutex_);
+        stopping_ = true;
+    }
+    jobReady_.notify_all();
+    for (auto& thread : workers_) thread.join();
+    for (auto& [key, job] : jobs_) {
+        release(job.built.commands);
+        release(job.built.view);
+        release(job.built.texture);
+    }
+}
+
+void TextureCache::beginFrame() {
+    ++frame_;
+    if ((frame_ & 63) == 0) dropOldJobs();
+}
+
+// Results nobody asked for within ~10 s (fetch slots left over from earlier draws).
+void TextureCache::dropOldJobs() {
+    std::lock_guard lock(jobMutex_);
+    for (auto it = jobs_.begin(); it != jobs_.end();) {
+        Job& job = it->second;
+        if (job.state != Job::Running && job.frame + 600 < frame_) {
+            release(job.built.commands);
+            release(job.built.view);
+            release(job.built.texture);
+            it = jobs_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void TextureCache::prepare(const TextureFetch& fetch) {
+    static const bool enabled = [] {
+        char value[8]{};
+        return !(GetEnvironmentVariableA("LOLLIPOP_TEXTURE_LOOKAHEAD", value, sizeof(value)) && value[0] == '0') &&
+               !traceEnabled("nosharetex");
+    }();
+    if (!enabled || !device_) return;
+    Layout l;
+    if (!describe(fetch, l)) return;
+    const auto key = std::make_tuple(l.address, fetch.format(), l.width, l.height, l.layout);
+    if (auto it = entries_.find(key); it != entries_.end() && it->second.view) {
+        // Cached and unchanged, or rewritten every frame (movies): nothing to prepare.
+        const Entry& entry = it->second;
+        if (entry.volatileData) return;
+        const uint32_t firstPage = l.address >> 12, lastPage = uint32_t((l.address + l.guestSize - 1) >> 12);
+        const auto version = [](uint32_t page) { return memory->pageWriteVersion(page); };
+        if (memory->rangeWatched(Memory::kWatchTextures, firstPage, lastPage) &&
+            entry.pages.matches(firstPage, lastPage, version))
+            return;
+    }
+    const JobKey jobKey{key, mipLevelsWanted(fetch)};
+    std::lock_guard lock(jobMutex_);
+    if (workers_.empty() && !stopping_) {
+        // A few workers, each with its own deferred context for the mip commands.
+        static const int threads = [] {
+            char value[8]{};
+            const int n = GetEnvironmentVariableA("LOLLIPOP_TEXTURE_THREADS", value, sizeof(value)) ? atoi(value) : 2;
+            return (std::max)(1, (std::min)(n, 8));
+        }();
+        for (int i = 0; i < threads; ++i) {
+            ID3D11DeviceContext* deferred = nullptr;
+            if (FAILED(device_->CreateDeferredContext(0, &deferred)) || !deferred) break;
+            workers_.emplace_back([this, deferred] { worker(deferred); });
+        }
+        if (workers_.empty()) stopping_ = true;
+        logf("[texture] lookahead: %zu upload threads", workers_.size());
+    }
+    if (stopping_ || queue_.size() >= 4096) return;
+    auto [it, inserted] = jobs_.try_emplace(jobKey);
+    if (!inserted) return;
+    it->second.fetch = fetch;
+    it->second.frame = frame_;
+    queue_.push_back(jobKey);
+    jobReady_.notify_one();
+}
+
+void TextureCache::worker(ID3D11DeviceContext* deferred) {
+    std::vector<uint8_t> copy;
+    std::unique_lock lock(jobMutex_);
+    for (;;) {
+        jobReady_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
+        if (stopping_) break;
+        const JobKey key = queue_.front();
+        queue_.pop_front();
+        auto it = jobs_.find(key);
+        if (it == jobs_.end() || it->second.state != Job::Queued) continue;
+        Job& job = it->second;  // map nodes stay put; only Done or Queued jobs are erased
+        job.state = Job::Running;
+        const TextureFetch fetch = job.fetch;
+        lock.unlock();
+        Layout l;
+        ContentKey content{};
+        Built built;
+        bool ok = describe(fetch, l);
+        if (ok) {
+            // A private copy: the result must match the bytes its hashes describe.
+            const uint8_t* guest = memory->host(Memory::fromPhysical(l.address));
+            copy.assign(guest, guest + l.guestSize);
+            content = {hashBytes(copy.data(), copy.size()), hashBytes2(copy.data(), copy.size()), fetch.format(),
+                       l.width, l.height, l.layout, key.second};
+            ok = build(deferred, fetch, l, copy.data(), key.second != 0, key.second, built);
+        }
+        lock.lock();
+        job.content = content;
+        job.built = built;
+        job.ok = ok;
+        job.state = Job::Done;
+        jobDone_.notify_all();
+    }
+    lock.unlock();
+    deferred->Release();
+}
+
+// The worker's result for this upload, if its bytes match (waits for one in progress).
+// A job not started yet is dropped: the caller uploads it now.
+bool TextureCache::takePrepared(const JobKey& key, const ContentKey& content, Built& out) {
+    std::unique_lock lock(jobMutex_);
+    auto it = jobs_.find(key);
+    if (it == jobs_.end()) return false;
+    if (it->second.state == Job::Queued) {
+        jobs_.erase(it);
+        return false;
+    }
+    jobDone_.wait(lock, [&] { return it->second.state == Job::Done; });
+    Job job = std::move(it->second);
+    jobs_.erase(it);
+    lock.unlock();
+    if (job.ok && job.content == content) {
+        out = job.built;
+        return true;
+    }
+    release(job.built.commands);
+    release(job.built.view);
+    release(job.built.texture);
+    return false;
 }
 
 ID3D11SamplerState* TextureCache::sampler(const TextureFetch& fetch, uint32_t instructionFilters) {
