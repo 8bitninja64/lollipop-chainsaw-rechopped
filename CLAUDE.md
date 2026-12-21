@@ -173,6 +173,11 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   0.27 s; play window 1% low 12.8 -> 46.6 fps, max frame 264 -> 41 ms.
   Forward jumps whose skipped ranges nest are emitted as nested ifs ("structured"), others keep
   the pc-guarded chain (LOLLIPOP_DXBC_STRUCTURED=0 forces it).
+  Test: tools/run_dxbc_diff.ps1 <dir of .translation files> [--vertex|--all] renders every
+  shader on WARP against FXC's compile of the HLSL (pixel: 15 passes: alpha tests, swizzles,
+  param gen, ...; vertex: stream output); 224/225 pixel and 157/157 vertex of the cache pass. F8112DA0A31358BC differs on 83 values: its Samples sit in
+  divergent `if (p)` blocks (undefined derivatives). Opcode/operand encodings: Microsoft's
+  d3d11TokenizedProgramFormat.hpp (resource dimensions 1D 2, 2D 3, 3D 5, cube 6).
 - Cold-cache stutter (2026-12-21): with an empty shader cache what is left is the display driver's
   own first compile of each new shader (it keeps a disk cache per machine: once warm, an empty game
   cache plays smoothly). Measured on NVIDIA: ~36 ms of driver CPU per new shader, done on the
@@ -187,11 +192,6 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   every create. tests/dxbc_emit_diff.cpp --create-bench N [--create-bench-fxc[-only]] measures the
   driver's create + background compile CPU without the game (process CPU until the driver is idle),
   --dump-all DIR writes HLSL, containers and disassembly of every shader.
-  Test: tools/run_dxbc_diff.ps1 <dir of .translation files> [--vertex|--all] renders every
-  shader on WARP against FXC's compile of the HLSL (pixel: 15 passes: alpha tests, swizzles,
-  param gen, ...; vertex: stream output); 224/225 pixel and 157/157 vertex of the cache pass. F8112DA0A31358BC differs on 83 values: its Samples sit in
-  divergent `if (p)` blocks (undefined derivatives). Opcode/operand encodings: Microsoft's
-  d3d11TokenizedProgramFormat.hpp (resource dimensions 1D 2, 2D 3, 3D 5, cube 6).
 - The disk cache is preloaded at start (startPreload, half the workers below normal
   priority); a draw that asks first takes the job over. LOLLIPOP_PRELOAD_SHADERS=0.
 - Translator emits r0..r63 variables unless aL-relative addressing occurs. Never index
