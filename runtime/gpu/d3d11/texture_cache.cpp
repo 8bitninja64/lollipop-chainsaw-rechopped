@@ -130,8 +130,16 @@ std::vector<uint8_t> untileBlocks(const uint8_t* guest, size_t guestSize, uint32
             if (bytes) std::memcpy(row, source + start, bytes);
             continue;
         }
+        // Blocks in the same 16 bytes of a tile row stay adjacent (8 for 1-byte blocks):
+        // copy such runs whole (4x fewer address calculations for 8_8_8_8).
+        const uint32_t run = logBpp == 0 ? 8 : (std::max)(1u, 16u >> logBpp);
         for (uint32_t x = 0; x < blocksWide; ++x) {
             const size_t offset = faceBase + size_t(tiledOffset(x + offsetX, y + offsetY, pitchBlocks, logBpp)) * bpb;
+            if (run > 1 && (x + offsetX) % run == 0 && x + run <= blocksWide && offset + size_t(run) * bpb <= guestSize) {
+                std::memcpy(row + size_t(x) * bpb, source + offset, size_t(run) * bpb);
+                x += run - 1;
+                continue;
+            }
             if (offset + bpb > guestSize) continue;
             switch (bpb) {  // constant-size copies
             case 4: std::memcpy(row + x * 4, source + offset, 4); break;
