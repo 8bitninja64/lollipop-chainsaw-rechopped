@@ -206,8 +206,9 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   cache, waiting vs skipping effects: Farm 18/370 -> 7/85 ms, Killabilly 4/179 -> 2/91 ms. Prepared cache,
   not warmed vs warmed: Farm 9/349 -> 1/35 ms, Killabilly 1/104 -> 0/29 ms. Foreground preparation with
   everything already compiled: ~390 s (driver: ~115 s templates, ~235 s pixel). Preparation started in
-  play (control command prepareshaders): no hitches while warming; 3-4 frames of 35-110 ms while it reads
-  the disc's packages (its first ~30 s, also without warming: not investigated). Releasing a shader does not cancel the driver's compile (create-bench:
+  play (control command prepareshaders): no hitches while warming. Its disc reads (first ~30 s) used to
+  give 3-4 frames of 35-110 ms: they now go through DiscImage::readFileBackground (own handle, 1 MB
+  pieces, low I/O priority on Windows), measured 2026-12-22: max 32 ms with the ISO in the file cache. Releasing a shader does not cancel the driver's compile (create-bench:
   1,528 pixel shaders, 53 s of driver CPU over 9 s on ~6 threads; a rerun is a cache hit).
 - The disk cache is preloaded at start (startPreload, half the workers below normal
   priority); a draw that asks first takes the job over. LOLLIPOP_PRELOAD_SHADERS=0.
@@ -332,7 +333,14 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   ahead are walked with a shadow of the fetch constants and every fetch set before a draw is
   built by 2 worker threads (TextureCache::prepare/worker, deferred contexts for host mips);
   view() takes a result only when both content hashes of the live bytes match. More than 2
-  workers is slower: the driver serializes texture creation. Result: ~64 ms. Checks:
+  workers is slower: the driver serializes texture creation. Result: ~64 ms. Untiling copies
+  16-byte runs of a tile row at once (they stay adjacent in the Xenos layout): the title-to-menu
+  frame (44 uncompressed menu textures) went 72 -> under 50 ms. Still left (2026-12-22): the
+  level-start frame ~66-74 ms (driver texture creation) and 30 fps loading cards (by design).
+  The Parking stage bus explosion has no frames over 33 ms at scale 3, also with a cold driver
+  cache (LOLLIPOP_DRIVER_NONCE). Route: level select Parking (down, a, 2.5 s, a, 40 s load), start +
+  a (skip the cutscene), stick forward 3.5 s to the gate, y, then rotate the left stick (down, left,
+  up, right, 60 ms each, ~11 s: one slow pull fails the event), x six times 0.8 s apart. Checks:
   LOLLIPOP_TRACE=mipcheck (each guest level vs the level above box-filtered: median 2-3/255
   over 1288 Killabilly textures; ~10% have a level over 20, authored content such as BC1
   cut-outs), mipwhy (why a texture keeps host mips). A/B: LOLLIPOP_GUEST_MIPS=0,
