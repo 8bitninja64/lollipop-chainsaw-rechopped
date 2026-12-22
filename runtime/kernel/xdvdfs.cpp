@@ -121,6 +121,33 @@ int64_t DiscImage::read(const Entry& entry, uint64_t position, void* buffer, uin
     return read;  // positioned reads on one handle are thread-safe
 }
 
+bool DiscImage::readFileBackground(const std::string& path, std::vector<uint8_t>& data) const {
+    const Entry* entry = find(path);
+    if (!entry || entry->directory || entry->size > (1ull << 31)) return false;
+    HANDLE reader = CreateFileW(path_.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
+    if (reader == INVALID_HANDLE_VALUE) return false;
+#ifdef _WIN32
+    FILE_IO_PRIORITY_HINT_INFO hint{IoPriorityHintLow};
+    SetFileInformationByHandle(reader, FileIoPriorityHintInfo, &hint, sizeof(hint));
+#endif
+    data.resize(size_t(entry->size));
+    constexpr uint32_t kPiece = 1u << 20;
+    bool ok = true;
+    for (uint64_t done = 0; ok && done < entry->size;) {
+        const uint32_t count = uint32_t((std::min)(uint64_t(kPiece), entry->size - done));
+        OVERLAPPED overlapped{};
+        const uint64_t offset = entry->offset + done;
+        overlapped.Offset = uint32_t(offset);
+        overlapped.OffsetHigh = uint32_t(offset >> 32);
+        DWORD read = 0;
+        ok = ReadFile(reader, data.data() + done, count, &read, &overlapped) && read == count;
+        done += count;
+    }
+    CloseHandle(reader);
+    return ok;
+}
+
 std::vector<const DiscImage::Entry*> DiscImage::list(const std::string& directory) const {
     std::vector<const Entry*> out;
     std::string prefix = normalize(directory);

@@ -72,7 +72,7 @@ std::vector<ShaderFile> listShaderFiles(const std::shared_ptr<DiscImage>& disc, 
 }
 
 bool readShaderFile(const std::shared_ptr<DiscImage>& disc, const ShaderFile& file, std::vector<uint8_t>& data) {
-    if (disc) return disc->readFile(file.path, data);
+    if (disc) return disc->readFileBackground(file.path, data);
     std::FILE* handle = _wfopen(std::filesystem::u8path(file.path).c_str(), L"rb");
     if (!handle) return false;
     data.resize(size_t(file.size));

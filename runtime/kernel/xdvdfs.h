@@ -31,6 +31,10 @@ public:
     // the image cannot be read.
     int64_t read(const Entry& entry, uint64_t position, void* buffer, uint32_t length) const;
     bool readFile(const std::string& path, std::vector<uint8_t>& data) const;
+    // The same through a private handle, in 1 MB pieces at low I/O priority, for background
+    // jobs: Windows serves the reads of one synchronous handle one at a time, so a whole
+    // package read on the shared handle held up the game's own loading for tens of ms.
+    bool readFileBackground(const std::string& path, std::vector<uint8_t>& data) const;
     // The entries directly inside a directory ("" is the root), in name order.
     std::vector<const Entry*> list(const std::string& directory) const;
     const std::filesystem::path& path() const { return path_; }
