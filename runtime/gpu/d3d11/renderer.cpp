@@ -802,7 +802,7 @@ void D3D11Renderer::captureIfRequested() {
             target = folder / (std::string(name) + "_" + std::to_string(n) + ".png");
         png = true;
     } else if (std::string requested = control::takeScreenshotRequest(); !requested.empty()) {
-        target = requested;
+        target = std::filesystem::u8path(requested);  // the control file is UTF-8
     } else if (!settings.first.empty() && settings.second && frame_ % settings.second == 0) {
         char name[64];
         snprintf(name, sizeof(name), "frame_%06llu.bmp", (unsigned long long)frame_);

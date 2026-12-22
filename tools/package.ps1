@@ -137,7 +137,12 @@ Write-Host ("Packaged {0} ({1:N1} MB)" -f $Out, $size)
 if ($Zip) {
   $archive = "dist/LollipopChainsaw-windows-x64.zip"
   if (Test-Path $archive) { Remove-Item -Force $archive }
-  Compress-Archive -Path "$Out\*" -DestinationPath $archive
+  # Windows PowerShell's Compress-Archive stores backslash separators (unzip and other tools warn);
+  # Windows' bsdtar writes standard zip entries.
+  $archiveFull = [IO.Path]::GetFullPath((Join-Path $root $archive))
+  $entries = @(Get-ChildItem -LiteralPath $Out -Name)
+  & "$env:SystemRoot\System32\tar.exe" -a -c -f $archiveFull -C $Out @entries
+  if ($LASTEXITCODE) { throw "tar failed to write $archive." }
   $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
   "$hash  $([IO.Path]::GetFileName($archive))" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
   Write-Host ("Wrote {0} ({1:N1} MB)" -f $archive, ((Get-Item $archive).Length / 1MB))
