@@ -112,6 +112,7 @@ portingpete (GPLv3); the generator is hedge-dev's XenonRecomp (MIT) with the pat
 SDL3 (zlib), Dear ImGui (MIT) and, on Linux, DXVK-native and vkd3d-shader are used as libraries.
 The sharpening is AMD's FidelityFX CAS (MIT), the ambient occlusion is simplified from Intel's XeGTAO
 (MIT), and controller layouts come from SDL_GameControllerDB (zlib). Everything is listed in
-[third_party_licenses](third_party_licenses/README.md). Release packages include Recomp Hub
+[third_party_licenses](third_party_licenses/README.md). The mug on the F1 menu's "Buy me a coffee"
+button is Ko-fi's artwork and not under this project's license (`assets/ko-fi/README.md`). Release packages include Recomp Hub
 (GPL-3.0-or-later) as the launcher. Lollipop Chainsaw is a trademark of its owners; this project is not affiliated
 with or endorsed by them and distributes none of their content.

@@ -16,6 +16,7 @@ subfolders there hold the texts of the bundled libraries.
 | FFmpeg (modified XMA decoder) | `avcodec`, `avformat`, `avutil` | LGPL-2.1-or-later | `ffmpeg/` in packages, with the patch, source pin and build script |
 | SDL3 | library | zlib | `sdl3/` in packages |
 | Dear ImGui | compiled in | MIT | `imgui/` in packages |
+| Ko-fi's "Rainbow mug" | the F1 menu's "Buy me a coffee" button | Ko-fi's artwork, **not** under this project's license | `assets/ko-fi/README.md` in the source |
 | DXVK (Linux) | library | zlib | `dxvk/` in packages |
 | dxbc-spirv, libdisplay-info (Linux) | inside DXVK | MIT | `dxbc-spirv.txt`, `libdisplay-info.txt` |
 | vkd3d-shader (Linux, patched) | library | LGPL-2.1-or-later | `vkd3d/` in packages |

@@ -14,13 +14,13 @@
 #include "kernel/kernel.h"
 #include "kernel/control.h"
 
+#include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <backends/imgui_impl_dx11.h>
 #ifdef _WIN32
 #include <backends/imgui_impl_win32.h>
 #else
-#include <SDL3/SDL.h>
 #include <backends/imgui_impl_sdl3.h>
 #include "platform/window_sdl.h"
 #endif
@@ -43,6 +43,9 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND window, UINT m
 namespace lc::audio {
 void setOutputVolume(float volume);
 }
+
+extern const unsigned char kCoffeeMugPng[];  // assets/ko-fi/rainbow-mug.png, built in by CMakeLists.txt
+extern const size_t kCoffeeMugPngSize;
 
 namespace lc::host::overlay {
 namespace {
@@ -88,9 +91,11 @@ const ImVec4 kGold = rgb(menu_look::kAccent);
 const ImVec4 kCrimson = rgb(menu_look::kDanger);
 ImFont* g_fontBody = nullptr;
 ImFont* g_fontTitle = nullptr;
+ImFont* g_fontPlain = nullptr;  // the system font: web addresses need lower case, which the disc's lettering lacks
 ID3D11Device* g_device = nullptr;
 ID3D11ShaderResourceView* g_logo = nullptr;  // the disc's logo, once read
 float g_logoAspect = 0;
+ID3D11ShaderResourceView* g_mug = nullptr;  // the coffee button's picture
 bool g_lookApplied = false;
 constexpr float kFontPx = 40.0f;  // rasterized large, scaled down to the window (stays sharp)
 
@@ -197,6 +202,7 @@ void loadFonts() {
                        kFontPx * 1.4f);
 #endif
     if (!g_fontTitle) g_fontTitle = g_fontBody;
+    g_fontPlain = g_fontBody;
     io.FontDefault = g_fontBody;
 }
 
@@ -219,6 +225,117 @@ ID3D11ShaderResourceView* makeTexture(const void* rgba, int width, int height, i
     return view;
 }
 
+// ---- Discord and Buy me a coffee ------------------------------------------------------
+// The launcher's two buttons: a speech bubble (drawn here, not Discord's logo) and Ko-fi's mug
+// (assets/ko-fi/README.md). Both show the address with its QR code before anything opens.
+constexpr int kMugFrames = 29, kMugColumns = 6, kMugFrame = 72, kMugFrameMs = 40;
+constexpr int kQrSide = 29;
+struct Link {
+    const char* label;       // the button and the title of its step
+    const char* shortLabel;  // where the label does not fit
+    const char* url;
+    const char* note;
+    // The address as a QR code: one row per value, the leftmost module in the highest of kQrSide bits.
+    uint32_t qr[kQrSide];
+};
+constexpr Link kCoffee = {"Buy me a coffee", "Coffee", "https://ko-fi.com/8bitninja64", "Voluntary: the game is complete\nwithout it.", {
+    0x1FD0E47F, 0x1051EB41, 0x1753C75D, 0x1744685D, 0x1754A65D, 0x1047CD41,
+    0x1FD5557F, 0x00014300, 0x13F5F897, 0x180E4E36, 0x065641E4, 0x1BB46ED9,
+    0x07D3C3E1, 0x002C0C7F, 0x12E36E35, 0x06B2D525, 0x0F632228, 0x1A810E36,
+    0x1AF0DEC9, 0x180AB0EC, 0x1DC78DFE, 0x001C9118, 0x1FD0B358, 0x10539D13,
+    0x1751B7F8, 0x175F5182, 0x174D11B7, 0x1047A4AD, 0x1FDE4F60}};
+constexpr Link kDiscord = {"Join 8bitninja64 on Discord", "Discord", "https://discord.gg/sQuA4pDQE3", "The developer's Discord server.", {
+    0x1FDAEE7F, 0x10492141, 0x175B8A5D, 0x174C395D, 0x1749385D, 0x1053D541,
+    0x1FD5557F, 0x00008000, 0x1462B225, 0x0A2A1563, 0x01D2DE0D, 0x112B72C8,
+    0x0367CA61, 0x062BC3E3, 0x10CE2AC1, 0x0D0E8340, 0x114FB941, 0x06071667,
+    0x1B5ADE59, 0x04137710, 0x195ECBFA, 0x0014C11D, 0x1FDB2951, 0x104D8712,
+    0x174AB7F8, 0x1747171E, 0x175F1593, 0x104575C8, 0x1FD19D99}};
+
+void loadMug() {
+    static bool tried = false;
+    if (tried || !g_device) return;
+    tried = true;
+    SDL_Surface* surface = SDL_LoadPNG_IO(SDL_IOFromConstMem(kCoffeeMugPng, kCoffeeMugPngSize), true);
+    SDL_Surface* rgba = surface ? SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ABGR8888) : nullptr;  // bytes R, G, B, A
+    if (rgba) g_mug = makeTexture(rgba->pixels, rgba->w, rgba->h, rgba->pitch);
+    SDL_DestroySurface(rgba);
+    SDL_DestroySurface(surface);
+}
+
+void drawMug(ImVec2 at, float side) {
+    loadMug();
+    if (!g_mug) return;
+    const int frame = int(SDL_GetTicks() / kMugFrameMs % kMugFrames);
+    const float w = float(kMugColumns * kMugFrame), h = float((kMugFrames + kMugColumns - 1) / kMugColumns * kMugFrame);
+    const float x = float(frame % kMugColumns * kMugFrame), y = float(frame / kMugColumns * kMugFrame);
+    ImGui::GetWindowDrawList()->AddImage(ImTextureID(g_mug), at, ImVec2(at.x + side, at.y + side), ImVec2((x + 0.5f) / w, (y + 0.5f) / h),
+                                         ImVec2((x + kMugFrame - 0.5f) / w, (y + kMugFrame - 0.5f) / h));
+}
+
+void drawBubble(ImVec2 at, float side) {
+    const float k = side / 32;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImU32 fill = ImGui::GetColorU32(rgb(0x5865F2));
+    draw->AddRectFilled(ImVec2(at.x + 3 * k, at.y + 4 * k), ImVec2(at.x + 29 * k, at.y + 23 * k), fill, 6 * k);
+    draw->AddTriangleFilled(ImVec2(at.x + 9 * k, at.y + 22 * k), ImVec2(at.x + 9 * k, at.y + 28.5f * k), ImVec2(at.x + 17 * k, at.y + 22 * k), fill);
+    for (int i = 0; i < 3; ++i) draw->AddCircleFilled(ImVec2(at.x + (10 + 6 * i) * k, at.y + 13.5f * k), 1.7f * k, IM_COL32_WHITE);
+}
+
+float linkWidth(const char* label, float u) { return (*label ? 50 + 14 : 52) * u + ImGui::CalcTextSize(label).x; }
+
+// A button with its left edge at `x`, centered on `middle`, and the step behind it.
+void drawLink(const Link& link, const char* label, void (*picture)(ImVec2, float), float x, float middle, float u) {
+    const float height = 44 * u, side = 32 * u;
+    ImGui::PushID(link.url);
+    ImGui::SetCursorScreenPos(ImVec2(x, middle - height * 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(50 * u, 0));
+    const std::string title = std::string(link.label) + "###" + link.url;
+    if (ImGui::Button(label, ImVec2(linkWidth(label, u), height))) ImGui::OpenPopup(title.c_str());
+    ImGui::PopStyleVar(2);
+    picture(ImVec2(x + 10 * u, middle - side * 0.5f), side);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, rgb(menu_look::kSurface2));
+    if (ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::TextUnformatted("This opens the following address in your web browser:");
+        ImGui::PushFont(g_fontPlain);
+        ImGui::TextColored(kGold, "%s", link.url);
+        ImGui::PopFont();
+        ImGui::Spacing();
+        // Black on white with the standard's border of four modules, on whole pixels: phone cameras read that best.
+        const float module = (std::max)(2.0f, std::floor(150 * u / (kQrSide + 8)));
+        const float code = module * (kQrSide + 8);
+        const ImVec2 corner(std::floor(ImGui::GetCursorScreenPos().x), std::floor(ImGui::GetCursorScreenPos().y));
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(corner, ImVec2(corner.x + code, corner.y + code), IM_COL32_WHITE);
+        for (int row = 0; row < kQrSide; ++row)
+            for (int column = 0; column < kQrSide; ++column)
+                if (link.qr[row] >> (kQrSide - 1 - column) & 1) {
+                    const ImVec2 p(corner.x + module * (column + 4), corner.y + module * (row + 4));
+                    draw->AddRectFilled(p, ImVec2(p.x + module, p.y + module), IM_COL32_BLACK);
+                }
+        ImGui::Dummy(ImVec2(code, code));
+        ImGui::SameLine(0, 16 * u);
+        ImGui::BeginGroup();
+        ImGui::TextDisabled("Or scan this code with your phone\nto open the page there.");
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s", link.note);
+        ImGui::EndGroup();
+        ImGui::Spacing();
+        if (ImGui::Button("Open in your browser")) {
+            update::openPage(link.url);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        const bool back = ImGui::Button("Back", ImVec2(140 * u, 0));
+        ImGui::SetItemDefaultFocus();  // opening the page takes a deliberate move, as in the launcher
+        if (back || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+}
+
 // Once the disc's lettering and logo are read (host/menu_look.h): the menu font becomes the
 // game's, with the system font filling in the characters the game's alphabet lacks.
 void applyLook() {
@@ -228,6 +345,7 @@ void applyLook() {
     if (!art->font.empty()) {
         ImGuiIO& io = ImGui::GetIO();
         io.Fonts->Clear();
+        loadFonts();  // g_fontPlain stays the system font
         auto add = [&](float px, std::initializer_list<const char*> fallbacks) {
             ImFontConfig config;
             config.FontDataOwnedByAtlas = false;
@@ -979,6 +1097,8 @@ void drawMenu() {
         }
     }
     if (ImGui::Button("Quit game", ImVec2(-1, 0))) ImGui::OpenPopup("Quit?");
+    // Down from the last entry goes to the links below, not into the middle of the page.
+    const bool toLinks = ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_DownArrow);
     auto width = [&](const char* text) { return ImGui::CalcTextSize(text).x + style.FramePadding.x * 2; };
     if (ImGui::BeginPopupModal("Launcher?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
         ImGui::Text(launcherFailed ? "The launcher could not be opened." : "Close the game and open the launcher?");
@@ -1126,8 +1246,25 @@ void drawMenu() {
     char footer[96];
     std::snprintf(footer, sizeof(footer), "Lollipop Chainsaw Rechopped %s", update::version());
     const ImVec2 footerSize = ImGui::CalcTextSize(footer);
-    if (screen.x - margin - footerSize.x >= x)  // a narrow window has no room for the version
-        draw->AddText(ImVec2(screen.x - margin - footerSize.x, capY - footerSize.y * 0.5f), ImGui::GetColorU32(rgb(kMuted)), footer);
+    // The two links on the right; a narrow window shortens Discord's label, then both, then shows
+    // only their pictures.
+    const float gap = 10 * u, right = screen.x - margin;
+    const bool shortDiscord = right - linkWidth(kCoffee.label, u) - gap - linkWidth(kDiscord.label, u) < x;
+    const bool shortCoffee = shortDiscord && right - linkWidth(kCoffee.label, u) - gap - linkWidth(kDiscord.shortLabel, u) < x;
+    const bool pictures = shortCoffee && right - linkWidth(kCoffee.shortLabel, u) - gap - linkWidth(kDiscord.shortLabel, u) < x;
+    const char* coffeeLabel = pictures ? "" : shortCoffee ? kCoffee.shortLabel : kCoffee.label;
+    const char* discordLabel = pictures ? "" : shortDiscord ? kDiscord.shortLabel : kDiscord.label;
+    const float coffee = right - linkWidth(coffeeLabel, u);
+    const float discord = coffee - gap - linkWidth(discordLabel, u);
+    if (toLinks) {
+        ImGui::GetCurrentContext()->NavId = 0;
+        ImGui::SetKeyboardFocusHere();
+    }
+    drawLink(kDiscord, discordLabel, drawBubble, discord, capY, u);
+    drawLink(kCoffee, coffeeLabel, drawMug, coffee, capY, u);
+    g_popupOpen = g_popupOpen || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    if (discord - 24 * u - footerSize.x >= x)  // a narrow window has no room for the version
+        draw->AddText(ImVec2(discord - 24 * u - footerSize.x, capY - footerSize.y * 0.5f), ImGui::GetColorU32(rgb(kMuted)), footer);
     ImGui::End();
     if (changed) saveSettings();
 }

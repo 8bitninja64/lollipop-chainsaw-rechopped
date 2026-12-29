@@ -78,6 +78,11 @@ Copied from Tenchu Z (original code following Darkness's architecture).
   the physical buttons (gamepadRawState), the game the mapped ones.
   F1 > Controls draws the pad itself (host/pad_picture.*): the lists beside it, a line to the chosen
   control's button; a narrow window shows the lists only.
+  Bottom right: "Join 8bitninja64 on Discord" and "Buy me a coffee" (drawLink, from Tenchu Z; the mug is
+  assets/ko-fi, built in by CMakeLists.txt). Each shows its address and QR code first; the QR codes are
+  constants: make them again if an address changes.
+  Addresses use g_fontPlain (the disc's lettering is capitals only, the invite is case-sensitive);
+  Down from Quit game goes to the links.
 - Launcher (docs/LAUNCHER.md; recomp-hub.toml; packages carry Recomp Hub unmodified as launcher.exe):
   `host/launcher_link.*` opens it instead of the game on a start without arguments and from F1 (it waits
   on RECOMP_HUB_RETURN or is started with --show-hub). Boot steps --prepare, --launcher-art,

@@ -64,6 +64,16 @@ if(EXISTS "${LOLLIPOP_GENERATED_DIR}/sources.cmake")
     endif()
 endif()
 
+# The F1 menu's "Buy me a coffee" mug (assets/ko-fi/README.md), built into the program.
+set(LOLLIPOP_MUG "${CMAKE_SOURCE_DIR}/assets/ko-fi/rainbow-mug.png")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LOLLIPOP_MUG}")
+file(READ "${LOLLIPOP_MUG}" LOLLIPOP_MUG_BYTES HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," LOLLIPOP_MUG_BYTES "${LOLLIPOP_MUG_BYTES}")
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/coffee_mug.cpp" @ONLY CONTENT [[#include <cstddef>
+extern const unsigned char kCoffeeMugPng[] = {@LOLLIPOP_MUG_BYTES@};
+extern const size_t kCoffeeMugPngSize = sizeof(kCoffeeMugPng);
+]])
+
 # Kernel, devices and host integration. An object library: the host functions register
 # themselves by name (runtime/guest/host.h), so no object may be dropped.
 add_library(LollipopRuntime OBJECT
@@ -82,6 +92,7 @@ add_library(LollipopRuntime OBJECT
     runtime/host/input.cpp
     runtime/host/gamepad.cpp
     runtime/host/overlay.cpp
+    "${CMAKE_BINARY_DIR}/coffee_mug.cpp"
     runtime/host/menu_look.cpp runtime/host/pad_picture.cpp
     runtime/host/launcher_art.cpp
     runtime/host/launcher_link.cpp
