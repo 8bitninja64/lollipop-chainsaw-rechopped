@@ -1,4 +1,4 @@
-# Astra handoff: Lollipop Chainsaw Recomp XD
+# Astra handoff: Lollipop Chainsaw Rechopped
 
 **Current handoff (2026-10-31):** start from GitHub `master`, updated through PR #2.
 Read [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) for the working build,

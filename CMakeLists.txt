@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 project(LollipopChainsawRecomp LANGUAGES CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
-    message(FATAL_ERROR "Lollipop Chainsaw Recomp requires 64-bit Windows or Linux")
+    message(FATAL_ERROR "Lollipop Chainsaw Rechopped requires 64-bit Windows or Linux")
 endif()
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR "Use Clang (Windows: the ClangCL toolset, -T ClangCL); generated code relies on Clang extensions")

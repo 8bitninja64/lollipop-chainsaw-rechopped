@@ -15,7 +15,7 @@ schema = 1
 id = "lollipop-chainsaw"
 name = "Lollipop Chainsaw"
 platform = "Xbox 360"
-developer = "Lollipop Chainsaw Recomp contributors"
+developer = "Lollipop Chainsaw Rechopped contributors"
 description = "Native PC port of Lollipop Chainsaw by static recompilation. Bring your own disc: no game data is included or downloaded."
 
 [launch]

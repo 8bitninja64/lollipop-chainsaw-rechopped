@@ -1,4 +1,4 @@
-# Lollipop Chainsaw Recomp XD
+# Lollipop Chainsaw Rechopped
 
 Experimental native PC recompilation of **Lollipop Chainsaw** (Xbox 360), featuring PowerPC
 recompilation, Unreal Engine runtime development, and modern PC enhancements.

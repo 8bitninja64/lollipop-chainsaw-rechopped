@@ -1091,7 +1091,7 @@ void drawMenu() {
     prompt("LB / RB", "Section");
     prompt("F1 / Esc", "Close");
     char footer[96];
-    std::snprintf(footer, sizeof(footer), "Lollipop Chainsaw Recomp %s", update::version());
+    std::snprintf(footer, sizeof(footer), "Lollipop Chainsaw Rechopped %s", update::version());
     const ImVec2 footerSize = ImGui::CalcTextSize(footer);
     if (screen.x - margin - footerSize.x >= x)  // a narrow window has no room for the version
         draw->AddText(ImVec2(screen.x - margin - footerSize.x, capY - footerSize.y * 0.5f), ImGui::GetColorU32(rgb(kMuted)), footer);

@@ -1,4 +1,4 @@
-# Lollipop Chainsaw Recomp: working notes
+# Lollipop Chainsaw Rechopped: working notes
 
 Current status and continuation instructions: [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md)
 (2026-10-31). GitHub master now includes the later working renderer fixes. The old

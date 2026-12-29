@@ -80,7 +80,7 @@ class Window {
       return false;
     }
     m_inited = true;
-    m_win = SDL_CreateWindow("Lollipop Chainsaw Recomp - first start", 1280, 720, SDL_WINDOW_RESIZABLE);
+    m_win = SDL_CreateWindow("Lollipop Chainsaw Rechopped - first start", 1280, 720, SDL_WINDOW_RESIZABLE);
     if (!m_win) {
       logf("[boot] first start: cannot open a window (%s)", SDL_GetError());
       return false;

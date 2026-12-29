@@ -19,7 +19,7 @@
 namespace lc::host {
 namespace {
 
-const char* kDefaultFile = R"(; Lollipop Chainsaw Recomp settings. Delete this file to restore the defaults.
+const char* kDefaultFile = R"(; Lollipop Chainsaw Rechopped settings. Delete this file to restore the defaults.
 
 [game]
 ; Your Lollipop Chainsaw (USA, Europe) disc image, chosen on the first start.

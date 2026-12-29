@@ -1,4 +1,4 @@
-# Debugging Lollipop Chainsaw Recomp XD
+# Debugging Lollipop Chainsaw Rechopped
 
 All tools below are built into the runtime. Logs go to the terminal (or the file it is redirected to);
 started without one, to `LollipopChainsaw.log` in the user data folder.

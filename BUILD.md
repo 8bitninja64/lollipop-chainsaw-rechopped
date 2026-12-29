@@ -1,4 +1,4 @@
-# Building Lollipop Chainsaw Recomp XD
+# Building Lollipop Chainsaw Rechopped
 
 You need your own copy of **Lollipop Chainsaw (USA, Europe) (En,Fr,De,Es,It,Pt,Ru)** for the Xbox 360
 as a disc image (`.iso`). Its `default.xex` must have SHA-256

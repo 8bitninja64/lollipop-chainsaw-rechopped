@@ -33,7 +33,7 @@ namespace {
 
 // Lollipop Chainsaw (USA, Europe) disc default.xex (also checked by tools/recompile.py).
 constexpr char kSupportedXex[] = "a687f47d537b011600146c665e59f5d2b4d4243284799d84fee7da45cdd2df26";
-constexpr wchar_t kTitle[] = L"Lollipop Chainsaw Recomp";
+constexpr wchar_t kTitle[] = L"Lollipop Chainsaw Rechopped";
 
 // The files of a release that decide what the game module is built from: a module built by
 // an older release is rebuilt when one of them changed. The generator counts by its source (the
@@ -92,7 +92,7 @@ void showError(const std::wstring& message) { MessageBoxW(nullptr, message.c_str
 void showError(const std::wstring& message) {
     const std::string text = compat::narrow(message.c_str());
     fprintf(stderr, "[boot] %s\n", text.c_str());
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Lollipop Chainsaw Recomp", text.c_str(), nullptr);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Lollipop Chainsaw Rechopped", text.c_str(), nullptr);
 }
 #endif
 
@@ -347,7 +347,7 @@ bool loadModule(const GameSource& source) {
     const std::string stamp = kitStamp();
     if (stamp.empty()) {
         showError(L"This build has no game module and cannot compile one.\n\nBuild it with tools/build.ps1 "
-                  L"(Linux: tools/build_linux.sh), or use a release of Lollipop Chainsaw Recomp.");
+                  L"(Linux: tools/build_linux.sh), or use a release of Lollipop Chainsaw Rechopped.");
         return false;
     }
     const auto user = userDirectory();
@@ -397,7 +397,7 @@ bool loadModule(const GameSource& source) {
                     L"a few minutes (about 2 on an 8-core PC, longer on fewer cores).\n\n"
                     L"Requirements: Python 3.11 or newer, and Visual Studio 2022 Build Tools with "
                     L"'Desktop development with C++' and 'C++ Clang tools for Windows'.\n\nCompile now?",
-                    L"Lollipop Chainsaw Recomp - first start", MB_YESNO | MB_ICONINFORMATION) != IDYES)
+                    L"Lollipop Chainsaw Rechopped - first start", MB_YESNO | MB_ICONINFORMATION) != IDYES)
         return false;
 
     const auto xexPath = work / L"default.xex";
@@ -651,7 +651,7 @@ int prepareForLauncher(int argc, wchar_t** argv) {
     rememberDisc(source);
     const std::string stamp = kitStamp();
     if (stamp.empty()) {
-        say("This build cannot compile the game code. Use a release of Lollipop Chainsaw Recomp.");
+        say("This build cannot compile the game code. Use a release of Lollipop Chainsaw Rechopped.");
         return 1;
     }
     const auto user = userDataDirectory();
