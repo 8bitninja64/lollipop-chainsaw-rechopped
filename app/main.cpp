@@ -11,9 +11,13 @@
 #include "host/settings.h"
 #include "host/overlay.h"
 #include "host/update_check.h"
+#include "host/launcher_link.h"
+#include "host/menu_look.h"
 #include "host/thong_mode.h"
 #ifdef _WIN32
 #include <dbghelp.h>
+#include <io.h>
+#include <share.h>
 #else
 #include <SDL3/SDL.h>
 #include <execinfo.h>
@@ -24,6 +28,8 @@
 #include "platform/window_sdl.h"
 #endif
 #include <cstring>
+#include <cwchar>
+#include <string>
 #include <chrono>
 #include <thread>
 #include <cstdio>
@@ -298,8 +304,62 @@ void installCrashHandler() {
 }
 #endif
 
+// Started without a terminal (the launcher, Steam, a file manager, Game Mode): everything logged goes
+// to LollipopChainsaw.log in the user folder, overwritten at each start of the game. Not for the
+// launcher's steps, it reads their output, nor when only the launcher opens: the log of a crashed
+// game must survive that.
+void logToFile() {
+#ifdef _WIN32
+    // Alone in a console means that Windows opened that window just for the game.
+    DWORD processes[2];
+    if (GetConsoleProcessList(processes, 2) > 1) return;
+    // Output sent to a file or a pipe stays there.
+    const DWORD type = GetFileType(GetStdHandle(STD_ERROR_HANDLE));
+    const bool redirected = type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE;
+    FreeConsole();
+    if (redirected) return;
+#else
+    if (isatty(STDERR_FILENO)) return;
+#endif
+    std::error_code error;
+    const auto directory = lc::userDataDirectory();
+    std::filesystem::create_directories(directory, error);
+#ifdef _WIN32
+    FILE* file = _wfsopen((directory / L"LollipopChainsaw.log").c_str(), L"w", _SH_DENYNO);
+    if (!file) return;
+    // Without a console the C runtime has no descriptors 1 and 2 yet: freopen makes them.
+    FILE* ignored = nullptr;
+    freopen_s(&ignored, "NUL", "w", stderr);
+    freopen_s(&ignored, "NUL", "w", stdout);
+    _dup2(_fileno(file), _fileno(stderr));
+    _dup2(_fileno(file), _fileno(stdout));
+    std::fclose(file);
+    setvbuf(stderr, nullptr, _IONBF, 0);
+    setvbuf(stdout, nullptr, _IONBF, 0);
+#else
+    if (std::freopen(lc::utf8(directory / "LollipopChainsaw.log").c_str(), "w", stderr)) {
+        setvbuf(stderr, nullptr, _IOLBF, 0);
+        dup2(STDERR_FILENO, STDOUT_FILENO);
+    }
+#endif
+}
+
 int run(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    // The launcher's steps (recomp-hub.toml): no window, no questions (boot.h).
+    if (argc >= 2 && std::wcscmp(argv[1], L"--prepare") == 0) return lc::prepareForLauncher(argc, argv);
+    if (argc >= 2 && std::wcscmp(argv[1], L"--launcher-art") == 0) return lc::writeLauncherArt(argc, argv);
+    if (argc >= 2 && std::wcscmp(argv[1], L"--compile-shaders") == 0) return lc::compileShaders(argc, argv);
+    // The launcher next to the game opens first when the player starts LollipopChainsaw on its own;
+    // --no-launcher (or any argument, such as the disc) starts the game itself.
+    if (argc >= 2 && std::wcscmp(argv[1], L"--no-launcher") == 0) {
+        argv[1] = argv[0];
+        ++argv;
+        --argc;
+    } else if (argc == 1 && lc::host::launcher_link::openInsteadOfGame()) {
+        return 0;
+    }
+    logToFile();
     namespace update = lc::host::update;
     update::cleanup();  // the files the last update replaced
     // Automated runs stay offline unless they test the updater (LOLLIPOP_UPDATE_API).
@@ -327,6 +387,7 @@ int run(int argc, wchar_t** argv) {
         lc::GameSource game;
         if (!lc::prepareGame(argc, argv, game)) return 1;
         lc::gpu::shader_prepare::setSource(game.disc, game.folder);  // also F1 > Graphics
+        lc::host::menu_look::setSource(lc::gameFileReader(game));
         for (int i = 1; i < argc; ++i)
             if (std::wstring(argv[i]) == L"--prepare-shaders") return lc::prepareShaders();
         if (!GetEnvironmentVariableW(L"LOLLIPOP_HEADLESS", nullptr, 0)) startWindowThread();
@@ -350,6 +411,10 @@ int run(int argc, wchar_t** argv) {
 
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wcscmp(argv[1], L"--version") == 0) {
+        std::printf("%s\n", lc::host::update::version());
+        return 0;
+    }
     SetUnhandledExceptionFilter(crashFilter);
     // Real pixels: fullscreen uses the monitor's native resolution.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -357,19 +422,11 @@ int wmain(int argc, wchar_t** argv) {
 }
 #else
 int main(int argc, char** argv) {
-    installCrashHandler();
-    // Started without a terminal (Steam, a file manager, Game Mode): everything logged, DXVK's
-    // messages included, goes to LollipopChainsaw.log in the user folder (overwritten at each start).
-    if (!isatty(STDERR_FILENO)) {
-        std::error_code error;
-        const auto directory = lc::userDataDirectory();
-        std::filesystem::create_directories(directory, error);
-        const std::string path = lc::utf8(directory / "LollipopChainsaw.log");
-        if (std::freopen(path.c_str(), "w", stderr)) {
-            setvbuf(stderr, nullptr, _IOLBF, 0);
-            dup2(STDERR_FILENO, STDOUT_FILENO);
-        }
+    if (argc == 2 && std::strcmp(argv[1], "--version") == 0) {
+        std::printf("%s\n", lc::host::update::version());
+        return 0;
     }
+    installCrashHandler();
     // DXVK-native presents to SDL3 windows.
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
     std::vector<std::wstring> wide;

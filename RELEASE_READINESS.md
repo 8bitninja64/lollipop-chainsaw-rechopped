@@ -65,7 +65,7 @@ $env:LOLLIPOP_VERSION = 'v0.1.0-alpha'
 # Use a new build directory so an older cached version cannot leak into the binary.
 powershell -ExecutionPolicy Bypass -File tools/build.ps1 -SkipRecomp -BuildDir build/windows-alpha -Target LollipopChainsaw
 python -m unittest discover -s tests -p test_release_package.py -v
-powershell -ExecutionPolicy Bypass -File tools/package.ps1 -BuildDir build/windows-alpha -Out dist/alpha-candidate -Zip
+powershell -ExecutionPolicy Bypass -File tools/package.ps1 -BuildDir build/windows-alpha -RecompHub (python -I tools/fetch_recomp_hub.py windows) -Out dist/alpha-candidate -Zip
 python tools/verify_package.py dist/alpha-candidate
 ```
 

@@ -64,7 +64,7 @@ Copied from Tenchu Z (original code following Darkness's architecture).
   backends), modeled on Blitz2003's overlay.cpp. Drawn by the renderer before Present; the
   game pauses in VdSwap while open and the CP re-presents the last frame (presentAgain).
   Back+Start is filtered in XamInputGetState (filterGamePad) so the game never sees it.
-  Esc opens and closes it (F1 no longer does). While it is open the audio driver stops
+  F1 or Esc opens and closes it. While it is open the audio driver stops
   ticking the title's mixer and stops the XAudio2 voice, and the next frame delta counts
   as one ordinary frame (overlay::takePause in the sub_8228E5C8 override).
   resolution_scale is a float (1, 1.5 = 1080p, 2, 3, 4): guest coordinates map to host
@@ -76,6 +76,16 @@ Copied from Tenchu Z (original code following Darkness's architecture).
   Resume/Quit); focusFirstOption() goes right before a page's first focusable widget.
   Controller remapping ([controller] in LollipopChainsaw.ini, gamepad.cpp remap()): the menu reads
   the physical buttons (gamepadRawState), the game the mapped ones.
+- Launcher (docs/LAUNCHER.md; recomp-hub.toml; packages carry Recomp Hub unmodified as launcher.exe):
+  `host/launcher_link.*` opens it instead of the game on a start without arguments and from F1 (it waits
+  on RECOMP_HUB_RETURN or is started with --show-hub). Boot steps --prepare, --launcher-art,
+  --compile-shaders are in app/boot.cpp. `host/launcher_art.*` makes background.jpg (nxeart, STFS),
+  logo.png (TITLE_PL.xxx TX_UI_StartLogo_v01, DXT5) and menu.ttf (UI_Fontlib_INT_SF.xxx, DefineFont3
+  CCJoeKubert) from the disc; `host/menu_look.*` uses them and the launcher's palette for F1.
+  Automated runs pass the disc or LOLLIPOP_CONTROL, so the launcher stays out of the way.
+  Started without a terminal the game logs to LollipopChainsaw.log in the user folder and has no console
+  window (logToFile in main.cpp, consoleAllocationPolicy in app/LollipopChainsaw.manifest).
+  Cheat switches are saved in [cheats] since then. portable.txt beside the exe: data in user/.
 - `host/update_check.cpp`: F1 > Update, ported from Blitz2003's updater (GitHub latest
   release, SHA-256 digest check, tar.exe unpack, *.old-update backups removed at the next
   start, restart). Version = LOLLIPOP_VERSION (CMake cache, from the env; the release

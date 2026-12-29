@@ -1,6 +1,7 @@
 # Debugging Lollipop Chainsaw Recomp XD
 
-All tools below are built into the runtime. Logs go to the console (redirect stdout to a file).
+All tools below are built into the runtime. Logs go to the terminal (or the file it is redirected to);
+started without one, to `LollipopChainsaw.log` in the user data folder.
 
 ## Automated test runs: the control file
 

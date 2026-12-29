@@ -36,7 +36,8 @@ class PackageTests(unittest.TestCase):
 
     def test_forbidden_files(self):
         for name in ("DEFAULT.XEX", "lollipop_game.dll", "Content.xxx", "Movie.bik",
-                     "ppc_recomp.001.cpp", "profile.sav", ".env", "capture.dmp"):
+                     "ppc_recomp.001.cpp", "profile.sav", ".env", "capture.dmp",
+                     "menu.ttf", "logo.png", "background.jpg"):
             with self.subTest(name=name):
                 path = self.root / name
                 path.write_bytes(b"fixture")
@@ -47,6 +48,13 @@ class PackageTests(unittest.TestCase):
     def test_missing_dependency(self):
         (self.root / "SDL3.dll").unlink()
         self.assertNotEqual(self.run_verify("--write-manifest").returncode, 0)
+
+    def test_launcher_ships_with_its_license(self):
+        (self.root / "launcher.exe").write_bytes(b"fixture")
+        self.assertNotEqual(self.run_verify("--write-manifest").returncode, 0)
+        for name in package.LAUNCHER:
+            (self.root / name).write_bytes(b"fixture")
+        self.assertEqual(self.run_verify("--write-manifest").returncode, 0)
 
     def test_added_file_invalidates_manifest(self):
         self.assertEqual(self.run_verify("--write-manifest").returncode, 0)

@@ -21,8 +21,9 @@ document does not announce a published or approved build. Linux is not part of t
    or merge it over an older installation. Keep all included subfolders.
 2. Compare `Get-FileHash .\LollipopChainsaw-windows-x64.zip -Algorithm SHA256`
    with the accompanying `.sha256` file.
-3. Run `LollipopChainsaw.exe` and select your own disc. Allow the first-start module
-   compilation to finish; its duration depends on your CPU. No game files are downloaded.
+3. Run `LollipopChainsaw.exe`: the launcher opens. Select your own disc and start the
+   preparation; compiling the game code takes several minutes, depending on your CPU.
+   No game files are downloaded. `LollipopChainsaw.exe --no-launcher` starts without it.
 4. Start with 720p or 1080p and a 60 FPS limit. Increase resolution after checking
    your machine's frame times. 4K60 and higher frame rates are not guaranteed.
 
@@ -34,14 +35,15 @@ Open settings with **F1 / Esc** or **Back + Start**. **Alt+Enter / F11** toggles
 borderless fullscreen. Controllers use SDL3; keyboard/mouse bindings are in settings.
 
 The INI beside the executable stores settings. Saves and the compiled game module
-are stored in `%APPDATA%\LollipopChainsawRecomp`. Back up that directory before
+are stored in `user` beside the program after a first setup in the launcher (it creates
+`portable.txt`), otherwise in `%APPDATA%\LollipopChainsawRecomp`. Back up that directory before
 testing another build or cheats. Do not delete it to troubleshoot rendering.
 
 ## Cheats and updates
 
 The Cheats menu includes health/special refills, unlimited medals and Nick tickets,
 one-hit kills, upgrades, techniques, shop/cosmetic unlocks and level-select controls.
-Switches start off each launch. Grants and unlocks can persist through autosave;
+Switches are off at first and stay as you set them. Grants and unlocks can persist through autosave;
 **Disable all cheats does not undo them**. Invulnerable enemies and scripted phases
 still apply. Use an independent test save when testing progression.
 
@@ -54,5 +56,6 @@ your backed-up user directory. Do not rely on the Update menu to discover alphas
 Read [KNOWN_ISSUES.md](KNOWN_ISSUES.md) first. Include the build commit/version,
 Windows version, GPU/driver, resolution, frame limit, stage/checkpoint, active cheats,
 and steps to reproduce. For flicker, attach a short video rather than just a still.
-Review logs for personal paths before sharing. Do not upload disc images, game
+The log of the last game start is
+`LollipopChainsaw.log` in the user data folder. Review logs for personal paths before sharing. Do not upload disc images, game
 packages, generated code, the compiled game DLL, saves or memory dumps to public issues.

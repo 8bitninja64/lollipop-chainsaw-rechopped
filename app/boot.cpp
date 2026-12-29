@@ -11,11 +11,17 @@
 #include "first_start.h"
 #endif
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cwctype>
 #include <fstream>
 #include <string>
+#include <thread>
 
+#include "gpu/shader_prepare.h"
+#include "host/launcher_art.h"
 #include "host/settings.h"
 #include "kernel/kernel.h"
 #include "kernel/module_loader.h"
@@ -118,9 +124,32 @@ std::string readText(const std::filesystem::path& path) {
     return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 }
 
-// A disc image or an extracted folder with the supported default.xex.
-bool openGame(const std::filesystem::path& path, GameSource& source, std::wstring& problem) {
+// Beside the module's stamp, under the same name on every system: the launcher's `done` file
+// (recomp-hub.toml [prepare]). Written after a build has finished, removed before one starts.
+constexpr wchar_t kReadyName[] = L"game_code.ready";
+
+void markBuilt(const std::filesystem::path& user, const std::string& stamp) {
+    std::ofstream(user / (std::wstring(kModuleName) + L".stamp"), std::ios::binary | std::ios::trunc) << stamp;
+    std::ofstream(user / kReadyName, std::ios::binary | std::ios::trunc) << stamp;
+}
+
+void unmarkBuilt(const std::filesystem::path& user) {
+    std::error_code error;
+    std::filesystem::remove(user / kReadyName, error);
+    std::filesystem::remove(user / (std::wstring(kModuleName) + L".stamp"), error);
+}
+
+// default.xex itself stands for its folder: the file picker cannot choose folders.
+std::filesystem::path gamePath(const std::filesystem::path& path) {
+    std::wstring name = path.filename().wstring();
+    for (auto& c : name) c = wchar_t(towlower(c));
+    return name == L"default.xex" ? path.parent_path() : path;
+}
+
+// A disc image or an extracted folder with the supported default.xex (or that file itself).
+bool openGame(const std::filesystem::path& given, GameSource& source, std::wstring& problem) {
     source = {};
+    const std::filesystem::path path = gamePath(given);
     std::error_code error;
     if (std::filesystem::is_directory(path, error)) {
         std::ifstream file(path / "default.xex", std::ios::binary);
@@ -215,6 +244,7 @@ bool chooseGame(int argc, wchar_t** argv, GameSource& source) {
     std::filesystem::path given;
     for (int i = 1; i < argc; ++i) {
         if (std::wstring(argv[i]) == L"--disc" && i + 1 < argc) given = argv[++i];
+        else if (std::wcsncmp(argv[i], L"--disc=", 7) == 0) given = argv[i] + 7;
         else if (argv[i][0] != L'-') given = argv[i];
     }
     wchar_t value[MAX_PATH]{};
@@ -344,12 +374,12 @@ bool loadModule(const GameSource& source) {
             return false;
         }
     }
-    std::filesystem::remove(stampFile, error);
+    unmarkBuilt(user);
     if (!firststart::build(utf8(executableDirectory() / "tools" / "make_module.sh"), utf8(xexPath), utf8(built),
                            !updating && !GetEnvironmentVariableW(L"LOLLIPOP_AUTO_BUILD", nullptr, 0)))
         return false;
     if (!tryModule(built, xexHash, true)) return false;
-    std::ofstream(stampFile, std::ios::binary | std::ios::trunc) << stamp;
+    markBuilt(user, stamp);
     std::filesystem::remove(xexPath, error);
     return true;
 #else
@@ -379,16 +409,300 @@ bool loadModule(const GameSource& source) {
             return false;
         }
     }
-    std::filesystem::remove(stampFile, error);
+    unmarkBuilt(user);
     if (!buildModule(xexPath, built, work)) return false;
     if (!tryModule(built, xexHash, true)) return false;
-    std::ofstream(stampFile, std::ios::binary | std::ios::trunc) << stamp;
+    markBuilt(user, stamp);
     std::filesystem::remove(xexPath, error);
     return true;
 #endif
 }
 
+// Reads a file of the disc by its path there, in any letter case as on the console.
+bool readGameFile(const GameSource& source, const std::string& path, std::vector<uint8_t>& bytes) {
+    if (source.disc) return source.disc->readFileBackground(path, bytes);
+    const auto lower = [](const std::filesystem::path& name) {
+        std::wstring text = name.wstring();
+        for (auto& c : text) c = wchar_t(towlower(c));
+        return text;
+    };
+    std::filesystem::path at = source.folder;
+    std::error_code error;
+    for (const auto& part : std::filesystem::path(path)) {
+        std::filesystem::path match;
+        for (const auto& entry : std::filesystem::directory_iterator(at, error))
+            if (lower(entry.path().filename()) == lower(part)) match = entry.path();
+        if (match.empty()) return false;
+        at = match;
+    }
+    std::ifstream file(at, std::ios::binary);
+    bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    return !bytes.empty();
+}
+
 }  // namespace
+
+host::launcher_art::ReadFile gameFileReader(const GameSource& source) {
+    // Without the executable's 20 MB, which `source` also holds.
+    GameSource files;
+    files.disc = source.disc;
+    files.folder = source.folder;
+    return [files](const std::string& path, std::vector<uint8_t>& bytes) { return readGameFile(files, path, bytes); };
+}
+
+namespace {
+
+void say(const std::string& line) {
+    std::fwrite(line.data(), 1, line.size(), stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
+}
+
+// The build's output (make_module, compile_module.py), echoed with the launcher's progress lines.
+struct BuildProgress {
+    int total = 0;
+    int lastPercent = -1;
+    void step(double fraction, const std::string& text) {
+        char value[16];
+        snprintf(value, sizeof(value), "%.3f", fraction);
+        say(std::string("progress ") + value + " " + text);
+    }
+    void line(std::string text) {
+        while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) text.pop_back();
+        say(text);
+        int done = 0, count = 0;
+        if (text.rfind("# Compiling ", 0) == 0 && sscanf(text.c_str(), "# Compiling %d files", &count) == 1) {
+            total = count;
+            step(0.10, "Compiling the game code");
+        } else if (total > 0 && sscanf(text.c_str(), "[%d/%d]", &done, &count) == 2 && count > 0) {
+            const int percent = done * 100 / count;
+            if (percent == lastPercent) return;
+            lastPercent = percent;
+            step(0.10 + 0.85 * done / count, "Compiling the game code (" + std::to_string(percent) + "%)");
+        } else if (text.rfind("# Preparing the included compiler", 0) == 0 || text.rfind("# Unpacking the compiler", 0) == 0) {
+            step(0.02, "Preparing the included compiler");
+        } else if (text.rfind("# Translating the game code", 0) == 0) {
+            step(0.05, "Translating the game code");
+        } else if (text.rfind("# The game code is unchanged", 0) == 0) {
+            step(0.95, "The game code is unchanged");
+        } else if (text.rfind("# Linking", 0) == 0) {
+            step(0.96, "Linking the game code");
+        }
+    }
+};
+
+#ifdef _WIN32
+// tools/make_module.ps1 without a window, its output read line by line. Ends with this process.
+bool buildModuleHidden(const std::filesystem::path& xexPath, const std::filesystem::path& out,
+                       const std::filesystem::path& work, BuildProgress& progress) {
+    const auto script = executableDirectory() / "tools" / "make_module.ps1";
+    wchar_t system[MAX_PATH]{};
+    GetSystemDirectoryW(system, MAX_PATH);
+    const std::wstring powershell = std::wstring(system) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::wstring command = L"\"" + powershell + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" +
+                           script.wstring() + L"\" -Xex \"" + xexPath.wstring() + L"\" -Out \"" + out.wstring() +
+                           L"\" -Work \"" + work.wstring() + L"\"";
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    HANDLE readEnd = nullptr, writeEnd = nullptr;
+    if (!CreatePipe(&readEnd, &writeEnd, &inherit, 0)) {
+        say("Cannot start the compiler (pipe).");
+        return false;
+    }
+    SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOW startup{sizeof(startup)};
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = nul;
+    startup.hStdOutput = writeEnd;
+    startup.hStdError = writeEnd;
+    PROCESS_INFORMATION process{};
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    const std::wstring directory = executableDirectory().wstring();
+    const bool started = CreateProcessW(powershell.c_str(), command.data(), nullptr, nullptr, TRUE,
+                                        CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, directory.c_str(), &startup, &process);
+    CloseHandle(writeEnd);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (!started) {
+        CloseHandle(readEnd);
+        if (job) CloseHandle(job);
+        say("Cannot start PowerShell to compile the game code (error " + std::to_string(GetLastError()) + ").");
+        return false;
+    }
+    if (job) AssignProcessToJobObject(job, process.hProcess);
+    ResumeThread(process.hThread);
+    std::string pending;
+    char buffer[4096];
+    DWORD read = 0;
+    while (ReadFile(readEnd, buffer, sizeof(buffer), &read, nullptr) && read) {
+        pending.append(buffer, read);
+        for (size_t end; (end = pending.find('\n')) != std::string::npos; pending.erase(0, end + 1))
+            progress.line(pending.substr(0, end));
+    }
+    if (!pending.empty()) progress.line(pending);
+    CloseHandle(readEnd);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(process.hProcess, &exitCode);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    if (job) CloseHandle(job);
+    return exitCode == 0;
+}
+#endif
+
+// The disc of a launcher's step: --disc <path>, --disc=<path> or the path alone. False (said on
+// the output) when there is none or it is not the game.
+bool openStepDisc(int argc, wchar_t** argv, GameSource& source) {
+    std::filesystem::path given;
+    for (int i = 2; i < argc; ++i) {
+        const std::wstring argument = argv[i];
+        if (argument == L"--disc" && i + 1 < argc) given = argv[++i];
+        else if (argument.rfind(L"--disc=", 0) == 0) given = argument.substr(7);
+        else if (!argument.empty() && argument[0] != L'-') given = argument;
+    }
+    if (given.empty()) {
+        say("wrong-input game No disc was given: choose your Lollipop Chainsaw disc image (.iso) or its folder.");
+        return false;
+    }
+    BuildProgress().step(0, "Checking your disc");
+    std::wstring problem;
+    if (openGame(given, source, problem)) return true;
+    for (auto& c : problem)
+        if (c == L'\n' || c == L'\r') c = L' ';
+    say("wrong-input game " + utf8(std::filesystem::path(problem)));
+    return false;
+}
+
+// The disc chosen in the launcher also serves a start without it, unless that one has its own.
+void rememberDisc(const GameSource& source) {
+    auto& settings = host::editableSettings();
+    std::error_code error;
+    if (!settings.disc.empty() && std::filesystem::exists(std::filesystem::u8path(settings.disc), error)) return;
+    settings.disc = utf8(std::filesystem::absolute(source.disc ? source.disc->path() : source.folder, error));
+    host::saveSettings();
+}
+
+}  // namespace
+
+int writeLauncherArt(int argc, wchar_t** argv) {
+    GameSource source;
+    if (!openStepDisc(argc, argv, source)) return 2;
+    BuildProgress progress;
+    progress.step(0.1, "Reading the title screen from your disc");
+    std::string problem;
+    const auto folder = userDataDirectory() / "launcher";
+    const bool made = host::launcher_art::write(gameFileReader(source), folder, problem);
+    // Only the launcher's looks: what could not be made never stops the player from playing. The
+    // marker tells the launcher that this step has run.
+    std::ofstream marker(folder / "ready", std::ios::binary | std::ios::trunc);
+    marker << (made ? "complete" : problem) << '\n';
+    marker.close();
+    if (!marker) {
+        say("Cannot write " + utf8(folder / "ready"));
+        return 1;
+    }
+    progress.step(1, made ? "The launcher has the game's look" : problem + " The launcher keeps its own look for that.");
+    return 0;
+}
+
+int compileShaders(int argc, wchar_t** argv) {
+    GameSource source;
+    if (!openStepDisc(argc, argv, source)) return 2;
+    namespace prep = gpu::shader_prepare;
+    prep::setSource(source.disc, source.folder);
+    if (!prep::start(false)) {
+        say("The game's packages could not be read.");
+        return 1;
+    }
+    BuildProgress progress;
+    std::string last;
+    for (;; std::this_thread::sleep_for(std::chrono::milliseconds(200))) {
+        const auto p = prep::progress();
+        if (p.state != prep::State::Reading && p.state != prep::State::Compiling) break;
+        const bool reading = p.state == prep::State::Reading;
+        const double part = double(reading ? p.packagesRead : p.done) / double((std::max)(reading ? p.packages : p.shaders, size_t(1)));
+        const std::string text = reading ? "Reading the game's files (" + std::to_string(p.packagesRead) + " of " + std::to_string(p.packages) + ")"
+                                         : "Compiling shaders (" + std::to_string(p.done) + " of " + std::to_string(p.shaders) + ")";
+        if (text == last) continue;
+        last = text;
+        progress.step(reading ? part * 0.1 : 0.1 + part * 0.9, text);
+    }
+    prep::wait();
+    const auto p = prep::progress();
+    if (p.state != prep::State::Done) {
+        say("The game's packages could not be read.");
+        return 1;
+    }
+    if (p.failed) say(std::to_string(p.failed) + " shaders could not be compiled. The game tries those again while playing.");
+    progress.step(1, std::to_string(p.compiled + p.cached) + " shaders are ready (" + std::to_string(p.compiled) + " compiled now)");
+    return 0;
+}
+
+// The launcher's setup step (recomp-hub.toml [prepare]): LollipopChainsaw --prepare <disc>. No window and
+// no questions: checks the disc, compiles the game code into the user folder unless this release
+// already did, and prints "progress <0-1> <text>" lines. 0 when the game is ready to play.
+int prepareForLauncher(int argc, wchar_t** argv) {
+    GameSource source;
+    if (!openStepDisc(argc, argv, source)) return 2;
+    BuildProgress progress;
+    rememberDisc(source);
+    const std::string stamp = kitStamp();
+    if (stamp.empty()) {
+        say("This build cannot compile the game code. Use a release of Lollipop Chainsaw Recomp.");
+        return 1;
+    }
+    const auto user = userDataDirectory();
+    std::error_code error;
+    std::filesystem::create_directories(user, error);
+    const auto built = user / kModuleName;
+    if (readText(user / (std::wstring(kModuleName) + L".stamp")) == stamp && std::filesystem::exists(built, error)) {
+        if (readText(user / kReadyName) != stamp) markBuilt(user, stamp);  // built by an earlier first start
+        progress.step(1, "Already built");
+        return 0;
+    }
+    const auto work = user / L"module_build";
+    std::filesystem::create_directories(work, error);
+    const auto xexPath = work / L"default.xex";
+#ifdef _WIN32
+    // One build at a time; the lock goes with this process however it ends.
+    HANDLE lock = CreateFileW((work / L"lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (lock == INVALID_HANDLE_VALUE) {
+        say("Lollipop Chainsaw is compiling the game code already. Close it, then set the game up again.");
+        return 1;
+    }
+    struct Unlock { HANDLE handle; ~Unlock() { CloseHandle(handle); } } unlock{lock};
+#endif
+    {
+        std::ofstream file(xexPath, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(source.xex.data()), std::streamsize(source.xex.size()));
+        if (!file) {
+            say("Cannot write " + utf8(xexPath));
+            return 1;
+        }
+    }
+    unmarkBuilt(user);
+#ifdef _WIN32
+    const bool ok = buildModuleHidden(xexPath, built, work, progress);
+#else
+    const bool ok = firststart::build(utf8(executableDirectory() / "tools" / "make_module.sh"), utf8(xexPath),
+                                      utf8(built), false, [&](const std::string& line) { progress.line(line); });
+#endif
+    std::filesystem::remove(xexPath, error);
+    if (!ok) {
+#ifdef _WIN32
+        say("Compiling needs Python 3.11 or newer, and Visual Studio 2022 or its Build Tools with C++ and Clang (README.md).");
+#endif
+        say("Compiling the game code failed. All of its output is in " + utf8(work / L"build.log"));
+        return 1;
+    }
+    markBuilt(user, stamp);
+    progress.step(1, "Ready to play");
+    return 0;
+}
 
 bool prepareGame(int argc, wchar_t** argv, GameSource& source) {
     if (!chooseGame(argc, argv, source)) return false;

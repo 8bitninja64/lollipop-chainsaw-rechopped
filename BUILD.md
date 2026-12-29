@@ -46,7 +46,7 @@ works for development (it is ignored by Git).
 ### Release packaging
 
 ```bash
-powershell -ExecutionPolicy Bypass -File tools/package.ps1 -Zip
+powershell -ExecutionPolicy Bypass -File tools/package.ps1 -RecompHub (python -I tools/fetch_recomp_hub.py windows) -Zip
 ```
 
 produces `dist/LollipopChainsaw-windows-x64.zip`: the runtime, its DLLs and the kit the first start

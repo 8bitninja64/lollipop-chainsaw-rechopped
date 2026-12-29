@@ -44,6 +44,18 @@ fi
 put assets/gamecontrollerdb.txt gamecontrollerdb.txt
 put README.md README.md
 put COPYING COPYING
+put recomp-hub.toml recomp-hub.toml   # the launcher's description of this game (docs/LAUNCHER.md)
+# RECOMP_HUB_DIR: an unpacked Recomp Hub release (tools/fetch_recomp_hub.py linux prints its folder),
+# shipped unmodified as the game's launcher. A release needs it; ./LollipopChainsaw --no-launcher plays without.
+if [ -n "$RECOMP_HUB_DIR" ]; then
+  for f in recomp-hub LICENSE THIRD_PARTY_NOTICES.txt; do
+    [ -f "$RECOMP_HUB_DIR/$f" ] || { echo "Recomp Hub folder: $f is missing" >&2; exit 1; }
+  done
+  put "$RECOMP_HUB_DIR/recomp-hub" launcher
+  put "$RECOMP_HUB_DIR/LICENSE" LICENSE-launcher.txt
+  put "$RECOMP_HUB_DIR/THIRD_PARTY_NOTICES.txt" THIRD_PARTY_NOTICES.txt
+  chmod +x "$out/launcher"
+else echo "warning: no RECOMP_HUB_DIR: this package has no launcher (not for a release)" >&2; fi
 
 # The kit: generator, scripts, export tables, configuration, module headers, simde.
 put "$generator" tools/XenonRecomp
@@ -127,7 +139,8 @@ put "$simde/COPYING" licenses/simde/COPYING
 
 # Never ship anything derived from the game.
 bad=$(find "$out" \( -name 'lollipop_game.*' -o -name 'ppc_recomp.*.cpp' -o -name 'ppc_func_mapping.cpp' \
-      -o -name 'ppc_module.cpp' -o -name 'ppc_recomp_shared.h' -o -name '*.xex' -o -name '*.iso' -o -name 'LollipopChainsaw.ini' \))
+      -o -name 'ppc_module.cpp' -o -name 'ppc_recomp_shared.h' -o -name '*.xex' -o -name '*.iso' -o -name 'LollipopChainsaw.ini' \
+      -o -name 'menu.ttf' -o -name 'logo.png' -o -name 'background.jpg' \))
 [ -z "$bad" ] || { echo "refusing to package game-derived files: $bad" >&2; exit 1; }
 echo "packaged $out ($(du -sh "$out" | cut -f1))"
 tar -C "$(dirname "$out")" -cJf "$out-linux-x64.tar.xz" "$(basename "$out")"

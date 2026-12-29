@@ -82,6 +82,9 @@ add_library(LollipopRuntime OBJECT
     runtime/host/input.cpp
     runtime/host/gamepad.cpp
     runtime/host/overlay.cpp
+    runtime/host/menu_look.cpp
+    runtime/host/launcher_art.cpp
+    runtime/host/launcher_link.cpp
     runtime/host/trainer.cpp
     runtime/host/thong_mode.cpp
     runtime/host/frame_pacing.cpp
@@ -222,6 +225,7 @@ list(APPEND LOLLIPOP_FFMPEG_DLLS "${CMAKE_SOURCE_DIR}/assets/gamecontrollerdb.tx
 
 add_executable(LollipopChainsaw app/main.cpp app/boot.cpp app/prepare_shaders.cpp)
 if(WIN32)
+    target_sources(LollipopChainsaw PRIVATE app/LollipopChainsaw.manifest)
     target_link_libraries(LollipopChainsaw PRIVATE LollipopRuntime comdlg32)
 else()
     target_link_libraries(LollipopChainsaw PRIVATE LollipopRuntime)

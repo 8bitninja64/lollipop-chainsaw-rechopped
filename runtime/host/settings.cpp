@@ -1,6 +1,7 @@
 #include "host/settings.h"
 #include "host/overlay.h"
 #include "host/thong_mode.h"
+#include "host/trainer.h"
 
 #include <windows.h>
 
@@ -111,6 +112,16 @@ rumble = 100
 ; Extra deadzone of the controller sticks in percent (0-30; 0 = only the game's own), for
 ; worn sticks that drift.
 stick_deadzone = 0
+
+; Trainer cheats (the F1 menu's Cheats page); they stay on until you turn them off. Medals,
+; purchases and unlocks made with them stay in your save.
+[cheats]
+unlimited_health = false
+full_special = false
+unlimited_medals = false
+unlimited_tickets = false
+one_hit_kills = false
+all_stages = false
 
 ; Controller buttons: each game control (left) is driven by the controller button on
 ; the right, named by position on an Xbox pad: a, b, x, y, lb, rb, lt, rt, start, back,
@@ -232,6 +243,13 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "invert_mouse_y") settings.invertMouseY = parseBool(value);
             else if (key == "rumble") settings.rumble = std::clamp(std::stoi(value), 0, 100);
             else if (key == "stick_deadzone") settings.stickDeadzone = std::clamp(std::stoi(value), 0, 30);
+        } else if (section == "cheats") {
+            if (key == "unlimited_health") settings.cheatHealth = parseBool(value);
+            else if (key == "full_special") settings.cheatSpecial = parseBool(value);
+            else if (key == "unlimited_medals") settings.cheatMedals = parseBool(value);
+            else if (key == "unlimited_tickets") settings.cheatTickets = parseBool(value);
+            else if (key == "one_hit_kills") settings.cheatOneHit = parseBool(value);
+            else if (key == "all_stages") settings.cheatStages = parseBool(value);
         } else if (section == "keyboard") {
             settings.keys[key] = value;
         } else if (section == "controller") {
@@ -289,6 +307,12 @@ Settings& instance() {
             apply(result, "graphics", "ambient_occlusion", value);
         if (GetEnvironmentVariableA("LOLLIPOP_FIELD_OF_VIEW", value, sizeof(value)))
             apply(result, "graphics", "field_of_view", value);
+        trainer::health = result.cheatHealth;
+        trainer::special = result.cheatSpecial;
+        trainer::money = result.cheatMedals;
+        trainer::tickets = result.cheatTickets;
+        trainer::oneHit = result.cheatOneHit;
+        trainer::stages = result.cheatStages;
         return result;
     }();
     return instance;
@@ -454,6 +478,12 @@ void saveSettings() {
         {"input", "invert_mouse_y", text(s.invertMouseY)},
         {"input", "rumble", std::to_string(s.rumble)},
         {"input", "stick_deadzone", std::to_string(s.stickDeadzone)},
+        {"cheats", "unlimited_health", text(trainer::health)},
+        {"cheats", "full_special", text(trainer::special)},
+        {"cheats", "unlimited_medals", text(trainer::money)},
+        {"cheats", "unlimited_tickets", text(trainer::tickets)},
+        {"cheats", "one_hit_kills", text(trainer::oneHit)},
+        {"cheats", "all_stages", text(trainer::stages)},
     };
     for (const auto& [key, value] : s.keys) values.emplace_back("keyboard", key, value);
     for (const auto& [key, value] : s.pad) values.emplace_back("controller", key, value);

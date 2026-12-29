@@ -32,10 +32,16 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File tools/build.ps1 -SkipRecomp -Target LollipopChainsaw
       - name: Test package guards
         shell: pwsh
-        run: python -m unittest discover -s tests -p test_release_package.py -v
+        run: python -m unittest discover -s tests -p "test_*.py" -v
       - name: Package
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File tools/package.ps1 -Zip
+        # The launcher: the pinned Recomp Hub release (tools/fetch_recomp_hub.py).
+        run: |
+          $hub = python -I tools/fetch_recomp_hub.py windows
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          powershell -ExecutionPolicy Bypass -File tools/package.ps1 -RecompHub $hub -Zip
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Test-Path dist/LollipopChainsaw/launcher.exe)) { throw "The launcher is missing from the package" }
       - uses: actions/upload-artifact@v5
         with:
           name: LollipopChainsaw-windows-x64
@@ -79,7 +85,10 @@ jobs:
           echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  zig.tar.xz" | sha256sum -c
           mkdir -p "$HOME/zig" && tar -C "$HOME/zig" -xJf zig.tar.xz && rm zig.tar.xz
       - name: Package
-        run: LOLLIPOP_MAX_GLIBC=2.35 sh tools/package_linux.sh build/linux-release
+        run: |
+          RECOMP_HUB_DIR=$(python3 -I tools/fetch_recomp_hub.py linux)
+          RECOMP_HUB_DIR="$RECOMP_HUB_DIR" LOLLIPOP_MAX_GLIBC=2.35 sh tools/package_linux.sh build/linux-release
+          test -x dist/LollipopChainsaw/launcher && test -f dist/LollipopChainsaw/recomp-hub.toml
       - uses: actions/upload-artifact@v5
         with:
           name: LollipopChainsaw-linux-x64

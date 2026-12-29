@@ -805,6 +805,11 @@ std::filesystem::path userDataDirectory() {
     // Isolated profiles for repeatable tests without changing the player's saves.
     if (const char* path = getenv("LOLLIPOP_USER_DIR"); path && *path)
         return std::filesystem::absolute(path);
+    wchar_t executable[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, executable, MAX_PATH);
+    const auto program = std::filesystem::path(executable).parent_path();
+    // Portable: a file portable.txt next to the program keeps everything in user/ there.
+    if (std::error_code error; std::filesystem::is_regular_file(program / "portable.txt", error)) return program / "user";
 #ifdef _WIN32
     wchar_t* appData = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appData))) {
@@ -818,9 +823,7 @@ std::filesystem::path userDataDirectory() {
     if (const char* home = getenv("HOME"); home && *home)
         return std::filesystem::path(home) / ".local" / "share" / "LollipopChainsawRecomp";
 #endif
-    wchar_t executable[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, executable, MAX_PATH);
-    return std::filesystem::path(executable).parent_path() / "user";
+    return program / "user";
 }
 
 void initializeKernel(const std::vector<uint8_t>& xexData) {

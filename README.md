@@ -34,7 +34,7 @@ or use its Windows Actions artifact. This update is not a public alpha release.
 | Audio | XAudio render driver to XAudio2, XMA decoding with FFmpeg |
 | Movies | Bink, decoded by the game itself |
 | Input | SDL3 controllers, keyboard and mouse |
-| PC features | Resolution scaling, frame rate limit, borderless fullscreen, F1/Esc settings menu, SSAO/sharpening/MSAA options (inherited from Tenchu Z, not all verified here) |
+| PC features | Launcher with setup, settings and updates (release packages, [docs/LAUNCHER.md](docs/LAUNCHER.md)); resolution scaling, frame rate limit, borderless fullscreen, F1/Esc settings menu, SSAO/sharpening/MSAA options (inherited from Tenchu Z, not all verified here) |
 | Linux | Build scripts inherited from Tenchu Z; **untested** for this game |
 
 Known rendering gaps: some distant objects render black at times; fog and exposure have not been
@@ -76,6 +76,7 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 
 | File | Contents |
 | --- | --- |
+| [docs/LAUNCHER.md](docs/LAUNCHER.md) | The launcher in release packages, and the game's command line for it |
 | [BUILD.md](BUILD.md) | Building, the first-start module compile, packaging |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | How the recompiler, game module and runtime fit together |
 | [DEBUGGING.md](DEBUGGING.md) | Test automation, tracing, GPU and UnrealScript debugging tools |
@@ -90,7 +91,9 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 settings menu and pauses the game. The same settings, cheats and unlocks are also in the game's own
 menu: pause, **Options → Recomp Settings** (left/right change a value, row 1 switches pages, Default
 resets the page, B returns). **Alt+Enter** / **F11** toggles borderless fullscreen. Keyboard and
-mouse act as controller 1. Saves and the compiled game module live in `%APPDATA%\LollipopChainsawRecomp`.
+mouse act as controller 1. Saves and the compiled game module live in
+`%APPDATA%\LollipopChainsawRecomp`, or in `user` beside the program when a `portable.txt` lies there (a first
+setup in the launcher creates it).
 
 PC frame-rate modes now replace the game's internal 58 FPS limiter with native display pacing.
 The original 30 FPS mode keeps the original engine limiter. A short local street-combat test
@@ -102,7 +105,7 @@ are not a guarantee of a locked rate. See [DEBUGGING.md](DEBUGGING.md) for timin
 Open **F1 / Esc / Back + Start → Cheats** for unlimited health (continuous refill while alive),
 an always-full special meter, medals, Nick tickets, one-hit kills, upgrades, technique/shop/cosmetic
 unlocks, level-select controls, individual refills, and **Disable all cheats**.
-Switches start off on every launch and are not saved to the INI. Refills apply when gameplay
+Switches are off at first and are saved to the INI: they stay as you set them. Refills apply when gameplay
 resumes. Scripted deaths are not bypassed; the special-meter option does not unlock abilities
 early or extend the active Star Soul timer. Normal autosaves still record gameplay progress.
 Money, purchases and unlocks can persist; disabling cheats does not undo them. Back up saves first.
@@ -113,5 +116,5 @@ GPLv3 (see `COPYING`). The runtime derives from the Tenchu Z port and The Darkne
 portingpete (GPLv3); the generator is hedge-dev's XenonRecomp (MIT) with the patch series in
 `tools/patches`. The first-start module build follows the NFL Blitz 2003 port. FFmpeg (LGPL 2.1+),
 SDL3 (zlib), Dear ImGui (MIT) and, on Linux, DXVK-native and vkd3d-shader are used as libraries; see
-`third_party_licenses`. Lollipop Chainsaw is a trademark of its owners; this project is not affiliated
+`third_party_licenses`. Release packages include Recomp Hub (GPL-3.0-or-later) as the launcher. Lollipop Chainsaw is a trademark of its owners; this project is not affiliated
 with or endorsed by them and distributes none of their content.

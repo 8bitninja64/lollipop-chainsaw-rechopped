@@ -3,6 +3,8 @@
 // reads .zip). The Linux side follows the NFL Blitz 2003 port's updater.
 #include "host/update_check.h"
 
+#include "host/launcher_link.h"
+
 #include "platform/crypto.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -636,7 +638,16 @@ bool versionNewer(const std::string& latest, const std::string& current) {
     return a > b;
 }
 
+bool launcherManaged() {
+    static const bool managed = [] {
+        const char* value = std::getenv("RECOMPLAUNCHER");
+        return value && std::string(value) == "1";
+    }();
+    return managed;
+}
+
 void checkStart() {
+    if (launcherManaged()) return;
     {
         std::lock_guard lock(g_mutex);
         if (g_release.state == Release::Checking) return;
@@ -685,6 +696,7 @@ bool canInstall(const Release& release, std::string& why) {
 }
 
 void installStart(const Release& release) {
+    if (launcherManaged()) return;
     {
         std::lock_guard lock(g_mutex);
         if (g_install.state != Install::Idle && g_install.state != Install::Failed) return;
@@ -700,6 +712,7 @@ Install installStatus() {
 }
 
 bool restart() {
+    launcher_link::forgetWaitingLauncher();
     const fs::path exe = exeDir() / kExe;
 #ifndef _WIN32
     // The original arguments (/proc/self/cmdline) with the new executable.

@@ -1,11 +1,14 @@
 # Makes the release: the runtime (LollipopChainsaw.exe and its DLLs) plus the kit the first start
 # compiles the game module with (the generator, scripts, configuration, headers). It never
 # contains game code or data: the player's own disc provides those.
-#   powershell -ExecutionPolicy Bypass -File tools/package.ps1 [-BuildDir build/windows-clang] [-Out dist/LollipopChainsaw] [-Zip]
+#   powershell -ExecutionPolicy Bypass -File tools/package.ps1 [-BuildDir build/windows-clang] [-Out dist/LollipopChainsaw] [-RecompHub <folder>] [-Zip]
+# -RecompHub: an unpacked Recomp Hub release (tools/fetch_recomp_hub.py windows prints its folder), shipped
+# unmodified as the game's launcher, launcher.exe (docs/LAUNCHER.md). A release needs it.
 param(
   [string]$BuildDir = "build/windows-clang",
   [string]$Out = "dist/LollipopChainsaw",
   [string]$BuildReceipt = "",
+  [string]$RecompHub = "",
   [switch]$Zip
 )
 $ErrorActionPreference = "Stop"
@@ -46,6 +49,18 @@ Copy-To "." @("SDL3.dll", "avcodec-tenchu-62.dll", "avformat-tenchu-62.dll",
 . "$PSScriptRoot\vsenv.ps1"
 $redist = Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT" -Directory | Select-Object -First 1
 Copy-To "." @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll" | ForEach-Object { Join-Path $redist.FullName $_ })
+
+# The launcher and its description of this game; the game also starts without them.
+Copy-To "." @("recomp-hub.toml")
+if ($RecompHub) {
+  foreach ($name in "recomp-hub.exe", "LICENSE", "THIRD_PARTY_NOTICES.txt") {
+    if (-not (Test-Path -LiteralPath "$RecompHub/$name" -PathType Leaf)) { throw "Recomp Hub folder: $name is missing." }
+  }
+  Copy-Item -Force -LiteralPath "$RecompHub/recomp-hub.exe" "$Out/launcher.exe"
+  Copy-Item -Force -LiteralPath "$RecompHub/LICENSE" "$Out/LICENSE-launcher.txt"
+  # The launcher's About page looks for this name next to it.
+  Copy-Item -Force -LiteralPath "$RecompHub/THIRD_PARTY_NOTICES.txt" "$Out/THIRD_PARTY_NOTICES.txt"
+} else { Write-Warning "No -RecompHub: this package has no launcher (not for a release)." }
 
 # The kit: generator, scripts and export tables.
 Copy-To "tools" @($generator, "tools/recompile.py", "tools/xex_image.py", "tools/compile_module.py",
