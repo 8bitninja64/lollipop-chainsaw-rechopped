@@ -10,6 +10,8 @@ automatically (GitHub Actions only runs when started by hand and only makes arti
 - **History audit (2026-12-29).** Every version of every file in all commits and pull requests (689
   blobs, 115 commits), all commit messages and pull request texts: no game files or data, no
   generated game code, no keys or tokens, no binary files.
+- **Commit addresses (2026-12-30).** Every commit uses a noreply address. The project moved to a fresh
+  repository for this; pull requests 1-15 mentioned in the history are not here.
 - **License review (2026-12-29).** Every component in the packages has its license text; the list is
   [third_party_licenses/README.md](third_party_licenses/README.md). The missing notices (FidelityFX
   CAS, XeGTAO, Xenia's export tables, SDL_GameControllerDB, and inside the Linux package dxbc-spirv,
@@ -23,17 +25,14 @@ automatically (GitHub Actions only runs when started by hand and only makes arti
 
 ## Left before the repository goes public or a full release
 
-1. **Personal email in the history.** Early merge commits carry a private address. Publish only a
-   history without it (the pull requests of the current repository keep the old commits, so
-   rewriting its branch is not enough).
-2. **Final package** (done for v0.1.0-alpha on Windows) from a clean checkout of the chosen commit: the official Recomp Hub release, a real
+1. **Final package** (done for v0.1.0-alpha on Windows) from a clean checkout of the chosen commit: the official Recomp Hub release, a real
    version number (F1 > About must show it), `verify_package.py` passing, SHA-256 noted.
-3. **Owner play test of that package**: new game, the opening cinematic, save, load, a real
+2. **Owner play test of that package**: new game, the opening cinematic, save, load, a real
    controller with one button remapped, pause, settings; then a full playthrough or testers for it.
-4. **A PC that never had the build tools**: the messages for missing Python / Visual Studio parts.
-5. **Linux**: a real PC or Steam Deck. The package must come from the Ubuntu 22.04 container
+3. **A PC that never had the build tools**: the messages for missing Python / Visual Studio parts.
+4. **Linux**: a real PC or Steam Deck. The package must come from the Ubuntu 22.04 container
    (`tools/build_linux_release.sh`; GitHub Actions or Docker), or it will not start on older systems.
-6. **Owner approval** for each release, made by hand. The in-game updater only sees full
+5. **Owner approval** for each release, made by hand. The in-game updater only sees full
    releases, not prereleases.
 
 ## Candidate commands (after selecting a clean source revision)
