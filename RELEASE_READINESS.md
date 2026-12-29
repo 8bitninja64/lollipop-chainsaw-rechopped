@@ -1,7 +1,8 @@
 # Release readiness
 
-Target: **v0.1.0-alpha** (Windows first). Status on 2026-12-29: **released as a prerelease in the
-private repository**, at the owner's request and before a full play test. The repository is not public.
+Current: **v0.1.1-alpha** (Windows), v0.1.0-alpha plus the Discord and Buy me a coffee buttons in the
+F1 menu. Both are prereleases in the **private repository**, made at the owner's request and before a
+full play test. The repository is not public.
 Publishing a release, a tag or the repository itself is the owner's decision; nothing does it
 automatically (GitHub Actions only runs when started by hand and only makes artifacts).
 
@@ -25,7 +26,7 @@ automatically (GitHub Actions only runs when started by hand and only makes arti
 
 ## Left before the repository goes public or a full release
 
-1. **Final package** (done for v0.1.0-alpha on Windows) from a clean checkout of the chosen commit: the official Recomp Hub release, a real
+1. **Final package** (done for v0.1.0-alpha and v0.1.1-alpha on Windows) from a clean checkout of the chosen commit: the official Recomp Hub release, a real
    version number (F1 > About must show it), `verify_package.py` passing, SHA-256 noted.
 2. **Owner play test of that package**: new game, the opening cinematic, save, load, a real
    controller with one button remapped, pause, settings; then a full playthrough or testers for it.
@@ -38,7 +39,7 @@ automatically (GitHub Actions only runs when started by hand and only makes arti
 ## Candidate commands (after selecting a clean source revision)
 
 ```powershell
-$env:LOLLIPOP_VERSION = 'v0.1.0-alpha'
+$env:LOLLIPOP_VERSION = 'v0.1.1-alpha'
 # Use a new build directory so an older cached version cannot leak into the binary.
 powershell -ExecutionPolicy Bypass -File tools/build.ps1 -SkipRecomp -BuildDir build/windows-alpha -Target LollipopChainsaw
 python -m unittest discover -s tests -p test_release_package.py -v
