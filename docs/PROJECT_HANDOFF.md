@@ -1,5 +1,8 @@
 # Project handoff — 2026-10-31 (updated 2026-12-15)
 
+> History. Current state: [README.md](../README.md), [KNOWN_ISSUES.md](../KNOWN_ISSUES.md) and
+> [CLAUDE.md](../CLAUDE.md).
+
 ## 2026-12-15 (evening): non-volatile register locals, from ReXGlue's analysis (branch `register-locals`)
 
 ReXGlue SDK 0.15.0 (`rexglue codegen`, BSD-3 source, the tool reports GPL-2.0-or-later) analyzes

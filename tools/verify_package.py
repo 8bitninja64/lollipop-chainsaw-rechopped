@@ -24,7 +24,9 @@ REQUIRED = (
     "vcruntime140.dll", "vcruntime140_1.dll", "licenses/imgui/LICENSE.txt",
     "licenses/ffmpeg/PROVENANCE.json", "licenses/ffmpeg/COPYING.LGPLv2.1",
     "licenses/xenonrecomp/LICENSE.md", "licenses/simde/COPYING",
-    "licenses/xenonrecomp/tiny-AES-c-UNLICENSE.txt",
+    "licenses/xenonrecomp/tiny-AES-c-UNLICENSE.txt", "licenses/sdl3/LICENSE.txt",
+    "licenses/README.md", "licenses/GPL-2.0.txt", "licenses/LGPL-2.1.txt", "licenses/FidelityFX-CAS.txt",
+    "licenses/XeGTAO.txt", "licenses/Xenia.txt", "licenses/SDL_GameControllerDB.txt",
 )
 # With the launcher (Recomp Hub, GPL-3.0-or-later) go its license and notices.
 LAUNCHER = ("launcher.exe", "LICENSE-launcher.txt", "THIRD_PARTY_NOTICES.txt")

@@ -183,7 +183,7 @@ not proof that every material or effect renders correctly.
 ## Verified reverse-engineering toolchain (2026-10-30)
 
 Audit scope: current PATH, VS developer environment, installed-application registry,
-Program Files and user Programs, `D:/Game_Projects/Tools`, and the shared Recomp tools
+Program Files and user Programs, `<tools folder>`, and the shared Recomp tools
 tree. Full application inventory is local `build/ghidra/installed-apps.json`.
 "Not located" below is bounded to that search; it is not a claim about every disk.
 
@@ -249,7 +249,7 @@ Ghidra's inferred return values and boundaries; cross-check assembly and caller 
 
 ```powershell
 python tools/prepare_ghidra.py
-& 'D:/Game_Projects/Recomps/_Tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless.bat' `
+& '../_Tools/ghidra_12.1.4_PUBLIC/support/analyzeHeadless.bat' `
   build/ghidra LollipopXenon -import build/ghidra/lollipop_mapped.bin `
   -loader BinaryLoader -loader-baseAddr 0x82000000 -processor PowerPC:BE:64:Xenon `
   -cspec default -noanalysis -scriptPath tools/ghidra `
@@ -264,7 +264,7 @@ Start the server with `tools/run_ghidra_server.ps1 -GhidraHome <installation>
 The launch command uses the regular Ghidra profile so the Xenon extension is found.
 
 The installed bridge is
-`D:/Game_Projects/Tools/ghidra-mcp/.venv/Scripts/bridge-mcp-ghidra.exe`.
+`<tools folder>/ghidra-mcp/.venv/Scripts/bridge-mcp-ghidra.exe`.
 Use its sibling `python.exe` to run `tools/ghidra_mcp.py --bridge <bridge.exe>
 --requests <requests.json> --output build/ghidra/<capture>`.
 Requests are an array of `{ "tool": "get_functions", "arguments": {

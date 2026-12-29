@@ -241,7 +241,8 @@ add_custom_command(TARGET LollipopChainsaw POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LOLLIPOP_FFMPEG_DLLS} "$<TARGET_FILE_DIR:LollipopChainsaw>")
 # Translated code recurses deeply on the host stack (Linux: guest threads get their own size).
 if(WIN32)
-    target_link_options(LollipopChainsaw PRIVATE /STACK:16777216 /DEBUG /OPT:REF /OPT:NOICF)
+    target_link_options(LollipopChainsaw PRIVATE /STACK:16777216 /DEBUG /OPT:REF /OPT:NOICF
+        /PDBALTPATH:%_PDB%)  # no build path of this PC in the shipped file
 endif()
 
 # Shader microcode tools.

@@ -41,7 +41,7 @@ function Copy-To([string]$destination, [string[]]$sources) {
 
 # The runtime and the libraries it loads (the game module is built on the player's PC).
 Copy-To "." @("$BuildDir/LollipopChainsaw.exe", "assets/gamecontrollerdb.txt", "README.md", "COPYING",
-  "WINDOWS_ALPHA.md", "KNOWN_ISSUES.md", "RELEASE_READINESS.md", "ALPHA_VALIDATION.md")
+  "WINDOWS_ALPHA.md", "KNOWN_ISSUES.md")
 # Explicit runtime dependencies: never sweep arbitrary local DLLs into a release.
 Copy-To "." @("SDL3.dll", "avcodec-tenchu-62.dll", "avformat-tenchu-62.dll",
   "avutil-tenchu-60.dll", "libwinpthread-1.dll" | ForEach-Object { Join-Path $BuildDir $_ })
@@ -102,7 +102,9 @@ Set-Content -LiteralPath "$Out/$licenses/xenonrecomp/README.txt" -Encoding ascii
   "TinySHA1 (ISC-style notice), and tiny-AES-c (Unlicense). Source: https://github.com/hedge-dev/XenonRecomp plus the",
   "patches; tools/setup_generator.py reproduces the tree.")
 Copy-To "$licenses/simde" @("$simde/COPYING")
-Copy-To "$licenses" @("third_party_licenses/GPL-2.0.txt", "third_party_licenses/LGPL-2.1.txt", "third_party_licenses/Linux-syscall-note.txt")
+Copy-To "$licenses" @("third_party_licenses/README.md", "third_party_licenses/GPL-2.0.txt", "third_party_licenses/LGPL-2.1.txt",
+  "third_party_licenses/FidelityFX-CAS.txt", "third_party_licenses/XeGTAO.txt", "third_party_licenses/Xenia.txt",
+  "third_party_licenses/SDL_GameControllerDB.txt")
 
 # This records the packaging workspace, not a claim that an existing EXE was built
 # from it. Release approval must separately establish binary/source provenance.

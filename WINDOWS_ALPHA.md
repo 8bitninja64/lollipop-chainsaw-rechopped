@@ -1,7 +1,7 @@
-# Windows alpha installation
+# Installation (Windows)
 
-Release target: **v0.1.0-alpha**, Windows x64. Preparation is in progress; this
-document does not announce a published or approved build. Linux is not part of this alpha.
+For the first release, **v0.1.0-alpha** (Windows x64). It is not out yet. Linux packages are
+built the same way but have not been tried on a real Linux PC; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## Requirements
 
@@ -29,7 +29,7 @@ document does not announce a published or approved build. Linux is not part of t
 
 On first use, shader compilation can delay scene loading and cause long hitches.
 The local shader cache helps subsequent launches; it does not remove all frame-time
-spikes. This remains an alpha limitation.
+spikes. The launcher offers to prepare the shaders beforehand, which removes most of them.
 
 Open settings with **F1 / Esc** or **Back + Start**. **Alt+Enter / F11** toggles
 borderless fullscreen. Controllers use SDL3; keyboard/mouse bindings are in settings.

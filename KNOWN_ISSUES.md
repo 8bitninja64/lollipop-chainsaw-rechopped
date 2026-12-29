@@ -1,27 +1,26 @@
-# Windows alpha known issues
+# Known issues
 
-- **Bus engine fire:** a flickering rectangular effect remains around the front of
-  the Stage 00 bus, affecting nearby surfaces and Juliet. Investigation is on hold.
-  Camera position changes where the effect is visible. No confirmed fix is claimed.
-- **Performance:** with a warm shader cache the Stage 00 checkpoint route holds 60 FPS
-  at 1x (worst frame 17.8 ms over 60 s) on an i7-10750H / RTX 3070 Laptop; 120 FPS
-  averages 119 with occasional drops (CPU-bound on the engine's main thread at 1x,
-  GPU-bound at 3x). Other levels and hardware are not measured; a locked 4K60 has
-  not been verified.
-  A fresh shader cache can cause long black loading periods and multi-second
-  first-use stalls (reduced in December 2026 from ~98 s to 14-19 s of blocking
-  compiles on the Stage 00 checkpoint route; not eliminated). A warm-cache FPS result does not represent first-run performance.
-- **Rendering:** exposure, fog, distant black objects and some effects still require
-  comparison with original hardware. Experimental renderer changes are not approved
-  merely because they compile or pass isolated tests.
-- **Progression:** local Stage 00 gameplay and restored car/bus cinematics have been
-  observed during development. Full campaign completion is not certified.
+- **First-time hitches:** the first time an effect appears, the graphics driver compiles its
+  shader and the picture can hitch. Preparing the shaders first (offered by the launcher, or
+  F1 > Graphics) removes most of it; that takes about 20 minutes and 600 MB. Starting a level
+  also has one slow frame (about 0.07 s).
+- **Performance:** measured on one PC only (i7-10750H, RTX 3070 Laptop). With shaders prepared,
+  all seven stages hold 60 FPS at 1080p; 120 FPS is limited by the processor and drops at times.
+  4K60 worked in short tests, but this laptop slows down when hot. The game's own loading cards
+  run at 30 FPS, as on the console.
+- **Rendering:** exposure and fog have not been compared with a real Xbox 360. The optional
+  ambient occlusion (off by default) can show faintly on glowing, see-through effects.
+- **Progression:** every stage loads and plays, but nobody has finished the whole campaign on
+  this port in one go. Keep more than one save.
 - **Cheats:** grants/unlocks can affect saves permanently; scripted restrictions
   still apply. Cheat-assisted progress is not evidence of normal progression.
-- **Installation:** first launch needs Python and a C++/Clang toolchain. Clean-machine
-  installation of the final candidate still needs validation.
-- **Updates:** alpha discovery through the in-app updater is not implemented.
-- **Platforms:** this release targets Windows x64. Linux remains untested.
+- **Installation:** first launch needs Python and a C++/Clang toolchain. It was
+  tested from a clean folder, but not on a PC that never had these tools.
+- **Controllers:** remapping was tested without a physical controller.
+- **Updates:** the updater does not see releases marked as pre-release on GitHub.
+- **Linux:** tested only under WSL with a software renderer (title, menus, gameplay, settings and
+  the first-start code build). Not yet tried on a real Linux PC or Steam Deck. Linux packages
+  bring their own compiler, so Python is the only extra tool they need.
 
-Earlier development observations are not a substitute for testing the exact
-release ZIP. See `RELEASE_READINESS.md` in the source tree for release gates.
+Fixed since earlier notes: the flickering box around the bus fire (December 17, 2026), black
+Stages 3-5 and black distant objects.

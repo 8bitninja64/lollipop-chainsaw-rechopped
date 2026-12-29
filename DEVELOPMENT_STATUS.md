@@ -1,5 +1,8 @@
 # Stage 00 investigation and development status
 
+> History, written while Stage 00 was being repaired. Current state: [README.md](README.md) and
+> [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
 ## 2026-10-30: black event flashes / black metallic pickups
 
 Two renderer defects repaired on the audit branch; the exact reported bus/car
@@ -308,7 +311,7 @@ does not certify every scene or full Stage 00 completion.
 TextureCache has a similar per-page/per-entry validity risk;
 investigate it separately rather than assuming the shader correction fixes textures.
 
-The requested local reference `D:/Game_Projects/Recomps/TenchuZ_Recomp`, HEAD
+The requested local reference `../TenchuZ_Recomp`, HEAD
 `617eeda`, contains the same IM_LOAD watched-page shortcut in
 `runtime/gpu/null_gpu.cpp` and the same shared validity-bit implementation in
 `runtime/kernel/memory.cpp`. It therefore corroborates the inherited mechanism,

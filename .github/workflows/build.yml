@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       build_linux:
-        description: Also build the untested Linux artifact
+        description: Also build the Linux artifact
         type: boolean
         default: false
 

@@ -63,10 +63,11 @@ generator change: edit `../_Tools/XenonRecomp`, write the diff of only that chan
 After regenerating, check that `build/generated` contains no `__builtin_debugtrap` (unimplemented
 instruction forms).
 
-## Linux (inherited, untested)
+## Linux
 
-The Linux build path comes from the Tenchu Z port (DXVK-native + vkd3d-shader + SDL3) and has
-**not** been tested with this game:
+The renderer is the same, through DXVK-native and vkd3d-shader, with SDL3 for the window. Tested under
+WSL (Ubuntu, software renderer) from the first-start build to gameplay; **not yet on a real Linux PC
+or Steam Deck**:
 
 ```bash
 sudo tools/install_linux_deps.sh
@@ -77,6 +78,6 @@ See `CLAUDE.md` (section "Linux") for the platform layer and packaging scripts.
 
 ## Continuous integration
 
-`.github/workflows/build.yml` builds and packages the runtime (no disc, no game code) on pushes to
-`master`, on pull requests and on manual dispatch. It uploads development artifacts;
+`.github/workflows/build.yml` builds and packages the runtime (no disc, no game code) when
+started by hand. It uploads development artifacts;
 tag-triggered publication is disabled. Linux builds are optional manual runs.
