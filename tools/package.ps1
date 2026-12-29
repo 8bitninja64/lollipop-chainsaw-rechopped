@@ -107,19 +107,17 @@ Copy-To "$licenses" @("third_party_licenses/README.md", "third_party_licenses/GP
   "third_party_licenses/SDL_GameControllerDB.txt")
 
 # This records the packaging workspace, not a claim that an existing EXE was built
-# from it. Release approval must separately establish binary/source provenance.
+# from it: that is only known when the build ran from a clean checkout of this commit.
 $sourceCommit = (git rev-parse HEAD).Trim()
 if ($LASTEXITCODE) { throw "Cannot record source commit." }
 $sourceChanges = @(git status --porcelain)
 if ($LASTEXITCODE) { throw "Cannot record workspace state." }
 $buildInfo = @{
   schema = 1
-  publicationApproved = $false
   packagingCommit = $sourceCommit
   packagingWorkspaceDirty = ($sourceChanges.Count -ne 0)
   binarySourceVerified = $false
   executableSha256 = (Get-FileHash -LiteralPath "$Out/LollipopChainsaw.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-  note = "Unapproved packaging artifact. Complete RELEASE_READINESS.md gates before publication."
 }
 if ($BuildReceipt) {
   $receipt = Get-Content -LiteralPath $BuildReceipt -Raw | ConvertFrom-Json

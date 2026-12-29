@@ -16,9 +16,9 @@ is emulated instruction by instruction at run time. The runtime started as a cop
 ## Status: experimental
 
 All seven stages load, render and play in tests on Windows, but nobody has finished the whole
-campaign on this port yet. There is no public release yet: build it with [BUILD.md](BUILD.md).
-What is left before one is in [RELEASE_READINESS.md](RELEASE_READINESS.md), and what may bother
-you while playing in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+campaign on this port yet. The first test version is v0.1.0-alpha for Windows:
+[installation guide](WINDOWS_ALPHA.md), [known issues](KNOWN_ISSUES.md). What is left before a full
+release is in [RELEASE_READINESS.md](RELEASE_READINESS.md).
 
 | Area | State |
 | --- | --- |
@@ -74,7 +74,7 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 | [ARCHITECTURE.md](ARCHITECTURE.md) | How the recompiler, game module and runtime fit together |
 | [DEBUGGING.md](DEBUGGING.md) | Test automation, tracing, GPU and UnrealScript debugging tools |
 | [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | What does not work, or has not been tested |
-| [RELEASE_READINESS.md](RELEASE_READINESS.md) | What is left before a public release |
+| [RELEASE_READINESS.md](RELEASE_READINESS.md) | What is left before a full release |
 | [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md), [ASTRA_HANDOFF.md](ASTRA_HANDOFF.md), [ALPHA_VALIDATION.md](ALPHA_VALIDATION.md) | Dated records of earlier work, kept as history |
 | [CLAUDE.md](CLAUDE.md) | Detailed working notes (addresses, fixes, lessons), kept up to date during development |
 

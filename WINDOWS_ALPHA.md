@@ -1,6 +1,6 @@
 # Installation (Windows)
 
-For the first release, **v0.1.0-alpha** (Windows x64). It is not out yet. Linux packages are
+For the first test version, **v0.1.0-alpha** (Windows x64). Linux packages are
 built the same way but have not been tried on a real Linux PC; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## Requirements

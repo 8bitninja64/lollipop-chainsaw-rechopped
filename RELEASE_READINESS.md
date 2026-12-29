@@ -1,6 +1,7 @@
 # Release readiness
 
-Target: **v0.1.0-alpha** (Windows first). Status on 2026-12-29: **in preparation, not released**.
+Target: **v0.1.0-alpha** (Windows first). Status on 2026-12-29: **released as a prerelease in the
+private repository**, at the owner's request and before a full play test. The repository is not public.
 Publishing a release, a tag or the repository itself is the owner's decision; nothing does it
 automatically (GitHub Actions only runs when started by hand and only makes artifacts).
 
@@ -20,19 +21,19 @@ automatically (GitHub Actions only runs when started by hand and only makes arti
 - **Launcher (2026-12-29).** Setup, code build, settings and Play on Windows. The Linux launcher itself
   has not been run.
 
-## Left before publishing
+## Left before the repository goes public or a full release
 
 1. **Personal email in the history.** Early merge commits carry a private address. Publish only a
    history without it (the pull requests of the current repository keep the old commits, so
    rewriting its branch is not enough).
-2. **Final package** from a clean checkout of the chosen commit: the official Recomp Hub release, a real
+2. **Final package** (done for v0.1.0-alpha on Windows) from a clean checkout of the chosen commit: the official Recomp Hub release, a real
    version number (F1 > About must show it), `verify_package.py` passing, SHA-256 noted.
 3. **Owner play test of that package**: new game, the opening cinematic, save, load, a real
    controller with one button remapped, pause, settings; then a full playthrough or testers for it.
 4. **A PC that never had the build tools**: the messages for missing Python / Visual Studio parts.
 5. **Linux**: a real PC or Steam Deck. The package must come from the Ubuntu 22.04 container
    (`tools/build_linux_release.sh`; GitHub Actions or Docker), or it will not start on older systems.
-6. **Owner approval**, then a GitHub prerelease made by hand. The in-game updater only sees full
+6. **Owner approval** for each release, made by hand. The in-game updater only sees full
    releases, not prereleases.
 
 ## Candidate commands (after selecting a clean source revision)
