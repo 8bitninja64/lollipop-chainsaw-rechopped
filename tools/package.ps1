@@ -159,6 +159,7 @@ if ($Zip) {
   & "$env:SystemRoot\System32\tar.exe" -a -c -f $archiveFull -C $Out @entries
   if ($LASTEXITCODE) { throw "tar failed to write $archive." }
   $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-  "$hash  $([IO.Path]::GetFileName($archive))" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+  # LF: sha256sum -c takes a carriage return as part of the file name.
+  [IO.File]::WriteAllText("$archiveFull.sha256", "$hash  $([IO.Path]::GetFileName($archive))`n")
   Write-Host ("Wrote {0} ({1:N1} MB)" -f $archive, ((Get-Item $archive).Length / 1MB))
 }
