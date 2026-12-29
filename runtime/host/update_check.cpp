@@ -625,7 +625,7 @@ const char* version() { return LOLLIPOP_VERSION; }
 const char* repository() {
     static const std::string repo = [] {
         const std::string test = environment("LOLLIPOP_UPDATE_REPO");
-        return test.empty() ? std::string("8bitninja64/lollipop-chainsaw-recomp-xd") : test;
+        return test.empty() ? std::string("8bitninja64/lollipop-chainsaw-rechopped") : test;
     }();
     return repo.c_str();
 }

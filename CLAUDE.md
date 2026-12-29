@@ -116,7 +116,7 @@ builds when build/generated has sources). Run `<build>/LollipopChainsaw.exe game
 (skip the first-start prompt). Release: tools/package.ps1 -Zip; the first start of a release
 runs tools/make_module.ps1 (recompile.py --strict + compile_module.py, about 110 s here).
 Patches are byte-exact (.gitattributes): Git for Windows' autocrlf broke them in clones.
-GitHub: github.com/8bitninja64/lollipop-chainsaw-recomp-xd (private, branch master). The build
+GitHub: github.com/8bitninja64/lollipop-chainsaw-rechopped (private, branch master). The build
 workflow (inherited from Tenchu Z) runs on pushes to `main` and on `v*` tags, so it does not run for
 master pushes. FFmpeg for builds is Tenchu Z's `deps-ffmpeg-n8.1.2-1` pre-release asset (public
 TenchuZ-PC repo), pinned by SHA-256 in tools/fetch_ffmpeg.py.

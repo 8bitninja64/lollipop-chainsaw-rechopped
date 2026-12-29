@@ -106,7 +106,7 @@ GitHub `master` was synchronized through PR #2, merge commit
 `7f8d8a41b393c2bd9c27b2fa76b256a99622b49a`. This brought across 20 commits
 since the original `dc9aac8` handoff, including the latest renderer helpers and
 tests. Its source tree matches local `1faea97`. The PR Windows workflow
-[run 41195960278](https://github.com/8bitninja64/lollipop-chainsaw-recomp-xd/actions/runs/41195960278)
+[run 41195960278](https://github.com/8bitninja64/lollipop-chainsaw-rechopped/actions/runs/41195960278)
 completed successfully. This is development-build evidence, not release acceptance.
 
 The current working source includes primitive visibility/query completion,

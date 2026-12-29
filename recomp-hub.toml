@@ -91,7 +91,7 @@ diagnostics = true
 
 [updates]
 provider = "github"
-repository = "8bitninja64/lollipop-chainsaw-recomp-xd"
+repository = "8bitninja64/lollipop-chainsaw-rechopped"
 assets.windows = ["LollipopChainsaw-windows-x64.zip"]
 assets.linux = ["LollipopChainsaw-linux-x64.tar.xz"]
 channels = ["stable", "experimental"]
@@ -114,7 +114,7 @@ label = "About 15 minutes and 450 MB, once"
 progress = "lines"
 
 [diagnostics]
-issues_url = "https://github.com/8bitninja64/lollipop-chainsaw-recomp-xd/issues"
+issues_url = "https://github.com/8bitninja64/lollipop-chainsaw-rechopped/issues"
 
 [graphics]
 format = "ini"
@@ -716,4 +716,4 @@ choices = [
 ]
 [[links]]
 label = "Project page"
-url = "https://github.com/8bitninja64/lollipop-chainsaw-recomp-xd"
+url = "https://github.com/8bitninja64/lollipop-chainsaw-rechopped"
