@@ -1,6 +1,6 @@
 # Architecture
 
-Lollipop Chainsaw Recomp XD has three parts: an offline **translation pipeline** that turns the
+Lollipop Chainsaw Rechopped has three parts: an offline **translation pipeline** that turns the
 game's PowerPC executable into C++, the resulting **game module** (`lollipop_game.dll`, built
 locally from the player's disc and never distributed), and the native **runtime**
 (`LollipopChainsaw.exe`), which implements the Xbox 360 the game expects.

@@ -8,6 +8,8 @@
 #include <memory>
 #include <vector>
 
+#include "host/launcher_art.h"
+
 namespace lc {
 
 class DiscImage;
@@ -20,5 +22,17 @@ struct GameSource {
 
 // Returns false when the player cancelled or the game cannot start (already reported).
 bool prepareGame(int argc, wchar_t** argv, GameSource& source);
+// Reads the disc's files by their path there, in any letter case as on the console.
+host::launcher_art::ReadFile gameFileReader(const GameSource& source);
+
+// The launcher's steps (recomp-hub.toml): no window and no questions, "progress <0-1> <text>" lines
+// on the output, and the process exit code as the result.
+// LollipopChainsaw --prepare <disc>: checks the disc and builds the game code.
+int prepareForLauncher(int argc, wchar_t** argv);
+// LollipopChainsaw --launcher-art <disc>: <user dir>/launcher/ logo, background and menu font, made
+// from the player's disc (host/launcher_art.h), then launcher/ready.
+int writeLauncherArt(int argc, wchar_t** argv);
+// LollipopChainsaw --compile-shaders <disc>: fills the shader cache (gpu/shader_prepare.h).
+int compileShaders(int argc, wchar_t** argv);
 
 }  // namespace lc

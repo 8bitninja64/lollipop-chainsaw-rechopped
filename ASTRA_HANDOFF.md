@@ -1,6 +1,8 @@
-# Astra handoff: Lollipop Chainsaw Recomp XD
+# Astra handoff: Lollipop Chainsaw Rechopped
 
-**Current handoff (2026-10-31):** start from GitHub `master`, updated through PR #2.
+**History.** Current state: [README.md](README.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and [CLAUDE.md](CLAUDE.md).
+
+**Handoff of 2026-10-31:** start from GitHub `master`, updated through PR #2.
 Read [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) for the working build,
 alpha withdrawal, recovery findings and deferred experiments. The branch and next
 steps in the earlier investigation below are historical, not the current task.

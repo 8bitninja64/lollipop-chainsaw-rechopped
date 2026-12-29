@@ -5,6 +5,9 @@
 #include "host/settings.h"
 #include "host/settings_page.h"
 #include "host/aspect.h"
+#include "host/launcher_link.h"
+#include "host/menu_look.h"
+#include "host/pad_picture.h"
 #include "host/trainer.h"
 #include "host/update_check.h"
 #include "gpu/shader_prepare.h"
@@ -12,6 +15,7 @@
 #include "kernel/control.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <backends/imgui_impl_dx11.h>
 #ifdef _WIN32
 #include <backends/imgui_impl_win32.h>
@@ -75,12 +79,19 @@ int g_section = 0;
 enum class Focus { None, Sections, Content };
 Focus g_focusTo = Focus::Sections;
 
-// Tenchu colours: charcoal panels, crimson accents, gold highlights.
-const ImVec4 kCrimson(0.72f, 0.09f, 0.12f, 1.0f);
-const ImVec4 kSteel(0.33f, 0.40f, 0.52f, 1.0f);
-const ImVec4 kGold(0.95f, 0.76f, 0.30f, 1.0f);
+// Recomp Hub's look for this game (host/menu_look.h): its palette, rounded corners, the disc's
+// logo and menu lettering. kGold = the accent (values, highlights), kCrimson = problems.
+ImVec4 rgb(uint32_t color, float alpha = 1.0f) {
+    return ImVec4(((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f, (color & 255) / 255.0f, alpha);
+}
+const ImVec4 kGold = rgb(menu_look::kAccent);
+const ImVec4 kCrimson = rgb(menu_look::kDanger);
 ImFont* g_fontBody = nullptr;
 ImFont* g_fontTitle = nullptr;
+ID3D11Device* g_device = nullptr;
+ID3D11ShaderResourceView* g_logo = nullptr;  // the disc's logo, once read
+float g_logoAspect = 0;
+bool g_lookApplied = false;
 constexpr float kFontPx = 40.0f;  // rasterized large, scaled down to the window (stays sharp)
 
 void setOpen(bool open) {
@@ -100,40 +111,59 @@ void setOpen(bool open) {
 }
 
 void applyStyle() {
+    using namespace menu_look;
     ImGuiStyle& s = ImGui::GetStyle();
-    s.WindowRounding = 10;
-    s.ChildRounding = 8;
-    s.FrameRounding = 6;
-    s.GrabRounding = 6;
-    s.PopupRounding = 6;
     s.WindowBorderSize = 0;
-    s.FrameBorderSize = 0;
+    s.ChildBorderSize = 1;
+    s.PopupBorderSize = 1;
+    s.FrameBorderSize = 1;
     s.WindowPadding = ImVec2(18, 16);
-    s.FramePadding = ImVec2(10, 6);
-    s.ItemSpacing = ImVec2(10, 9);
-    s.ScrollbarSize = 14;
+    s.FramePadding = ImVec2(12, 8);
+    s.ItemSpacing = ImVec2(10, 10);
+    s.ScrollbarSize = 10;
+    s.GrabMinSize = 14;
     ImVec4* c = s.Colors;
-    c[ImGuiCol_WindowBg] = ImVec4(0.06f, 0.06f, 0.07f, 0.96f);
-    c[ImGuiCol_ChildBg] = ImVec4(0.10f, 0.10f, 0.12f, 1.0f);
-    c[ImGuiCol_PopupBg] = ImVec4(0.09f, 0.09f, 0.11f, 0.98f);
-    c[ImGuiCol_Text] = ImVec4(0.95f, 0.94f, 0.92f, 1.0f);
-    c[ImGuiCol_TextDisabled] = ImVec4(0.58f, 0.58f, 0.62f, 1.0f);
-    c[ImGuiCol_FrameBg] = ImVec4(0.17f, 0.17f, 0.20f, 1.0f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.24f, 0.24f, 0.28f, 1.0f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(0.30f, 0.30f, 0.35f, 1.0f);
-    c[ImGuiCol_CheckMark] = kGold;
-    c[ImGuiCol_SliderGrab] = kCrimson;
-    c[ImGuiCol_SliderGrabActive] = ImVec4(0.92f, 0.20f, 0.22f, 1.0f);
-    c[ImGuiCol_Button] = ImVec4(0.20f, 0.20f, 0.24f, 1.0f);
-    c[ImGuiCol_ButtonHovered] = kSteel;
-    c[ImGuiCol_ButtonActive] = kCrimson;
-    c[ImGuiCol_Header] = ImVec4(0.22f, 0.22f, 0.27f, 1.0f);
-    c[ImGuiCol_HeaderHovered] = kSteel;
-    c[ImGuiCol_HeaderActive] = kCrimson;
-    c[ImGuiCol_Separator] = ImVec4(0.30f, 0.30f, 0.36f, 1.0f);
-    c[ImGuiCol_NavHighlight] = kGold;
+    c[ImGuiCol_WindowBg] = rgb(kBg, 0.94f);
+    c[ImGuiCol_ChildBg] = rgb(kSurface);
+    c[ImGuiCol_PopupBg] = rgb(kSurface, 0.99f);
+    c[ImGuiCol_ModalWindowDimBg] = rgb(kBg, 0.6f);
+    for (const int title : {ImGuiCol_TitleBg, ImGuiCol_TitleBgActive, ImGuiCol_TitleBgCollapsed}) c[title] = rgb(kSurface2);
+    c[ImGuiCol_Border] = rgb(kBorder);
+    c[ImGuiCol_Text] = rgb(kText);
+    c[ImGuiCol_TextDisabled] = rgb(kMuted);
+    c[ImGuiCol_FrameBg] = rgb(kSurface2);
+    c[ImGuiCol_FrameBgHovered] = rgb(kFocusSurface);
+    c[ImGuiCol_FrameBgActive] = rgb(kFocusSurface);
+    c[ImGuiCol_CheckMark] = rgb(kAccent);
+    c[ImGuiCol_SliderGrab] = rgb(kAccent);
+    c[ImGuiCol_SliderGrabActive] = rgb(kAccentFocus);
+    c[ImGuiCol_Button] = rgb(kSurface2);
+    c[ImGuiCol_ButtonHovered] = rgb(kFocusSurface);
+    c[ImGuiCol_ButtonActive] = rgb(kFocusSurface);
+    c[ImGuiCol_Header] = rgb(kSurface2);
+    c[ImGuiCol_HeaderHovered] = rgb(kFocusSurface);
+    c[ImGuiCol_HeaderActive] = rgb(kFocusSurface);
+    c[ImGuiCol_Separator] = rgb(kBorder);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab] = rgb(kFocusSurface);
+    c[ImGuiCol_ScrollbarGrabHovered] = rgb(kMuted);
+    c[ImGuiCol_ScrollbarGrabActive] = rgb(kMuted);
+    c[ImGuiCol_NavCursor] = rgb(0xFFFFFF);  // the launcher's white focus ring
     c[ImGuiCol_TableRowBg] = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_TableRowBgAlt] = ImVec4(1, 1, 1, 0.03f);
+    c[ImGuiCol_TableHeaderBg] = rgb(kSurface2);
+    c[ImGuiCol_TableBorderLight] = rgb(kBorder);
+    c[ImGuiCol_TableBorderStrong] = rgb(kBorder);
+}
+
+// The launcher's rounded corners, which grow with the window (`u` is the launcher's unit).
+void applyRounding(float u) {
+    ImGuiStyle& s = ImGui::GetStyle();
+    s.WindowRounding = s.ChildRounding = 24 * u;
+    s.FrameRounding = 16 * u;
+    s.PopupRounding = 14 * u;
+    s.GrabRounding = 10 * u;
+    s.ScrollbarRounding = 5 * u;
 }
 
 // The system UI font (nothing to ship), else ImGui's built-in one.
@@ -168,6 +198,68 @@ void loadFonts() {
 #endif
     if (!g_fontTitle) g_fontTitle = g_fontBody;
     io.FontDefault = g_fontBody;
+}
+
+ID3D11ShaderResourceView* makeTexture(const void* rgba, int width, int height, int pitch) {
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = UINT(width);
+    desc.Height = UINT(height);
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data{rgba, UINT(pitch), 0};
+    ID3D11Texture2D* texture = nullptr;
+    ID3D11ShaderResourceView* view = nullptr;
+    if (SUCCEEDED(g_device->CreateTexture2D(&desc, &data, &texture))) {
+        g_device->CreateShaderResourceView(texture, nullptr, &view);
+        texture->Release();
+    }
+    return view;
+}
+
+// Once the disc's lettering and logo are read (host/menu_look.h): the menu font becomes the
+// game's, with the system font filling in the characters the game's alphabet lacks.
+void applyLook() {
+    const menu_look::Art* art = menu_look::art();
+    if (g_lookApplied || !art) return;
+    g_lookApplied = true;
+    if (!art->font.empty()) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.Fonts->Clear();
+        auto add = [&](float px, std::initializer_list<const char*> fallbacks) {
+            ImFontConfig config;
+            config.FontDataOwnedByAtlas = false;
+            ImFont* font = io.Fonts->AddFontFromMemoryTTF(const_cast<uint8_t*>(art->font.data()), int(art->font.size()), px,
+                                                          &config);
+            ImFontConfig merge;
+            merge.MergeMode = true;
+            for (const char* path : fallbacks)
+                if (std::filesystem::exists(path) && io.Fonts->AddFontFromFileTTF(path, px, &merge)) break;
+            return font;
+        };
+#ifdef _WIN32
+        g_fontBody = add(kFontPx, {"C:/Windows/Fonts/segoeui.ttf"});
+        g_fontTitle = add(kFontPx * 1.4f, {"C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/segoeui.ttf"});
+#else
+        g_fontBody = add(kFontPx, {"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                                   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"});
+        g_fontTitle = add(kFontPx * 1.4f, {"/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                                           "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                                           "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"});
+#endif
+        if (!g_fontBody || !g_fontTitle) {  // the file did not load: the system font again
+            io.Fonts->Clear();
+            loadFonts();
+        }
+        io.FontDefault = g_fontBody;
+        ImGui_ImplDX11_InvalidateDeviceObjects();  // the font texture is made again at the next frame
+    }
+    if (!art->logo.empty() && g_device) {
+        g_logo = makeTexture(art->logo.data(), art->logoWidth, art->logoHeight, art->logoWidth * 4);
+        if (g_logo) g_logoAspect = float(art->logoWidth) / float(art->logoHeight);
+    }
 }
 
 // ---- Controllers --------------------------------------------------------------------
@@ -484,7 +576,7 @@ bool drawGraphics(Settings& st) {
         changed |= ImGui::SliderInt("Occlusion radius", &st.aoRadius, 10, 400, "%d units");
         changed |= ImGui::Checkbox("Indirect light (experimental)", &st.indirectLight);
     }
-    ImGui::TextDisabled("Soft shadows in corners, under eaves and around objects on the ground.");
+    ImGui::TextDisabled("Soft shadows in corners and around objects on the ground.");
     changed |= ImGui::SliderInt("Sharpening", &st.sharpening, 0, 100, st.sharpening ? "%d%%" : "Off");
     changed |= ImGui::Checkbox("Stable bloom", &st.stableBloom);
     ImGui::TextDisabled("Above 720p internal resolution: bloom from the original footprint, no sparkle.");
@@ -537,9 +629,9 @@ bool drawAudio(Settings& st) {
 const char* controlLabel(const char* name) {
     static const std::pair<const char*, const char*> labels[] = {
         {"move_up", "Move forward"}, {"move_down", "Move back"}, {"move_left", "Move left"},
-        {"move_right", "Move right"}, {"walk", "Walk (hold)"}, {"a", "A (jump)"}, {"b", "B (draw sword)"},
-        {"x", "X (attack)"}, {"y", "Y (reset view)"}, {"lb", "LB (item)"}, {"rb", "RB (crouch)"},
-        {"lt", "LT (aid)"}, {"rt", "RT (strafe)"}, {"start", "Start"}, {"back", "Back"},
+        {"move_right", "Move right"}, {"walk", "Walk (hold)"}, {"a", "A button"}, {"b", "B button"},
+        {"x", "X button"}, {"y", "Y button"}, {"lb", "Left bumper"}, {"rb", "Right bumper"},
+        {"lt", "Left trigger"}, {"rt", "Right trigger"}, {"start", "Start"}, {"back", "Back"},
         {"dpad_up", "D-pad up"}, {"dpad_down", "D-pad down"}, {"dpad_left", "D-pad left"},
         {"dpad_right", "D-pad right"}, {"ls", "Left stick click"}, {"rs", "Right stick click"}};
     for (const auto& [key, label] : labels)
@@ -557,42 +649,74 @@ bool drawControls(Settings& st) {
         anyPad = true;
     }
     if (!anyPad) ImGui::TextDisabled("No controller connected (Xbox, PlayStation, Switch and most others work).");
-    // Controller buttons (all controllers), by position on an Xbox pad.
-    ImGui::TextUnformatted("Controller buttons:");
+    // Controller buttons (all controllers), by position on an Xbox pad: the picture in the middle,
+    // the controls beside it, as on the launcher's page. Choosing one waits for its new button.
     int padCount = 0;
     const char* const* padControls = controllerControls(padCount);
-    // Tables without their own scrolling: the pane scrolls, and every Change button is
-    // a plain D-pad stop (a scrolling table is a child window the pad must enter first).
-    if (ImGui::BeginTable("pad", 3, ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn("control", ImGuiTableColumnFlags_WidthStretch, 1.2f);
-        ImGui::TableSetupColumn("button", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn("change", ImGuiTableColumnFlags_WidthFixed);
-        for (int i = 0; i < padCount; ++i) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted(controlLabel(padControls[i]));
-            ImGui::TableSetColumnIndex(1);
-            if (g_padCapture == i) {
-                ImGui::TextColored(kGold, "press a controller button (Esc cancels)");
-            } else {
-                const auto it = st.pad.find(padControls[i]);
-                const std::string input = it != st.pad.end() ? it->second : padControls[i];
-                int index = i;
-                for (int j = 0; j < padCount; ++j)
-                    if (input == padControls[j]) index = j;
-                ImGui::TextUnformatted(controllerInputName(index));
+    using namespace pad_picture;
+    static const int kLeftSide[] = {LB, LT, Back, LS, Up, Down, Left, Right};
+    static const int kRightSide[] = {A, B, X, Y, RB, RT, Start, RS};
+    constexpr int kRows = IM_ARRAYSIZE(kLeftSide);
+    auto assigned = [&](int control) {
+        const auto it = st.pad.find(padControls[control]);
+        if (it != st.pad.end())
+            for (int j = 0; j < padCount; ++j)
+                if (it->second == padControls[j]) return j;
+        return control;
+    };
+    if (padCount == Count) {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float avail = ImGui::GetContentRegionAvail().x, em = ImGui::GetFontSize();
+        const float rowHeight = em * 1.55f, step = rowHeight + em * 0.3f;
+        const bool roomy = avail > em * 32;  // a narrow window: the two lists only
+        const float side = roomy ? (std::max)(avail * 0.29f, em * 11.0f) : (avail - em) * 0.5f;
+        ImDrawList* list = ImGui::GetWindowDrawList();
+        int lit = -1;
+        bool litLeft = false;
+        float litY = 0;
+        for (int column = 0; column < 2; ++column) {
+            for (int row = 0; row < kRows; ++row) {
+                const int i = column ? kRightSide[row] : kLeftSide[row];
+                const ImVec2 at(column ? origin.x + avail - side : origin.x, origin.y + row * step);
+                ImGui::SetCursorScreenPos(at);
+                ImGui::PushID(1000 + i);
+                if (!column && !row) focusFirstOption();
+                if (ImGui::Button("##change", ImVec2(side, rowHeight)) && g_padCapture < 0) {
+                    g_padCaptureArmed = false;
+                    g_padCaptureSince = GetTickCount64();
+                    g_padCapture = i;
+                }
+                ImGui::PopID();
+                // The pad's or keyboard's choice counts before the mouse's.
+                const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+                if (g_padCapture == i || (g_padCapture < 0 && (focused || (lit < 0 && ImGui::IsItemHovered())))) {
+                    lit = i;
+                    litLeft = !column;
+                    litY = at.y + rowHeight * 0.5f;
+                }
+                const char* value = g_padCapture == i ? "..." : shortName(assigned(i));
+                const float textY = at.y + (rowHeight - em) * 0.5f;
+                list->AddText(ImVec2(at.x + style.FramePadding.x, textY), ImGui::GetColorU32(ImGuiCol_Text), controlLabel(padControls[i]));
+                list->AddText(ImVec2(at.x + side - style.FramePadding.x - ImGui::CalcTextSize(value).x, textY), ImGui::GetColorU32(kGold), value);
             }
-            ImGui::TableSetColumnIndex(2);
-            ImGui::PushID(1000 + i);
-            if (i == 0) focusFirstOption();
-            if (ImGui::SmallButton("Change") && g_padCapture < 0) {
-                g_padCaptureArmed = false;
-                g_padCaptureSince = GetTickCount64();
-                g_padCapture = i;
-            }
-            ImGui::PopID();
         }
-        ImGui::EndTable();
+        const char* hint = g_padCapture >= 0 ? "Press the new button on your controller. Esc cancels."
+                                             : "Choose a control, then press its new button on your controller.";
+        const float bottom = origin.y + kRows * step;
+        if (roomy) {
+            // Between the lists, and with the hint's three lines no taller than them (ultrawide).
+            const float middle = origin.x + side + em * 0.9f, space = avail - (side + em * 0.9f) * 2;
+            const float width = (std::min)(space, (kRows * step - em * 4.0f) / kHeight);
+            const ImVec2 at(middle + (space - width) * 0.5f, origin.y + em * 0.3f);
+            pad_picture::draw(list, at, width, lit < 0 ? -1 : assigned(lit),
+                              ImVec2(litLeft ? origin.x + side : origin.x + avail - side, litY));
+            const float hintTop = at.y + width * kHeight + em * 0.4f;
+            list->AddText(ImGui::GetFont(), em, ImVec2(at.x, hintTop), ImGui::GetColorU32(g_padCapture >= 0 ? kGold : rgb(menu_look::kMuted)),
+                          hint, nullptr, width);
+        }
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, bottom));
+        if (!roomy) ImGui::TextWrapped("%s", hint);
     }
     if (ImGui::Button("Reset controller to defaults")) {
         resetControllerDefaults();
@@ -673,7 +797,9 @@ bool drawUpdate(Settings& st) {
                               : installable ? "Download and install " + release.latest
                               : available   ? std::string("Open the release page")
                                             : std::string("Check now");
-    const bool disabled = busy || release.state == update::Release::Checking;
+    const bool managed = update::launcherManaged();  // the launcher updates the game (update_check.h)
+    if (managed) ImGui::TextWrapped("The launcher installs updates: open it for a newer version.");
+    const bool disabled = managed || busy || release.state == update::Release::Checking;
     ImGui::BeginDisabled(disabled);
     if (!disabled) focusFirstOption();  // a disabled button cannot take the focus: the checkbox does
     if (ImGui::Button((label + "###update_action").c_str())) {
@@ -722,13 +848,6 @@ void drawAbout() {
     ImGui::TextWrapped("Saves: %s", lc::utf8(lc::userDataDirectory() / "content").c_str());
 }
 
-void hint(const char* button, ImVec4 color, const char* action) {
-    ImGui::TextColored(color, "%s", button);
-    ImGui::SameLine(0, 4);
-    ImGui::TextDisabled("%s", action);
-    ImGui::SameLine(0, 22);
-}
-
 void drawMenu() {
     Settings& st = editableSettings();
     ImGuiIO& io = ImGui::GetIO();
@@ -743,59 +862,180 @@ void drawMenu() {
     const bool back = (g_padPressed & kB) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false);
     if (back && !g_popupOpen && !ImGui::IsAnyItemActive() && g_capture < 0) g_focusTo = Focus::Sections;
 
-    const ImVec2 size(io.DisplaySize.x * 0.72f, io.DisplaySize.y * 0.80f);
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-    if (!ImGui::Begin("##settings", nullptr,
-                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+    // Laid out as Recomp Hub: the paused game under a scrim, the logo at the top left, a column
+    // with Resume and the sections, the page in a card, the prompt bar at the bottom.
+    using namespace menu_look;
+    const float u = io.DisplaySize.y / 800.0f;  // the launcher's unit
+    const ImVec2 screen = io.DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(screen, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    const bool shown = ImGui::Begin("##settings", nullptr,
+                                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    if (!shown) {
         ImGui::End();
         return;
     }
-    // Header: title over a crimson/steel stripe.
+    // Never without a focused window (a click outside drops it): keys and the pad would do nothing.
+    if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow)) ImGui::SetWindowFocus();
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const ImVec2 origin = ImGui::GetWindowPos();
-    const float stripe = ImGui::GetFontSize() / 3.0f;
-    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + stripe), ImGui::GetColorU32(kCrimson), 10,
-                        ImDrawFlags_RoundCornersTop);
-    draw->AddRectFilled(ImVec2(origin.x, origin.y + stripe), ImVec2(origin.x + size.x, origin.y + stripe * 1.6f),
-                        ImGui::GetColorU32(kSteel));
-    ImGui::Dummy(ImVec2(0, stripe));
-    ImGui::PushFont(g_fontTitle);
-    ImGui::TextColored(ImVec4(1, 1, 1, 1), "LOLLIPOP CHAINSAW RECOMP");
-    ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetTextLineHeight() * 0.35f);
-    ImGui::TextDisabled("SETTINGS  -  game paused");
-    ImGui::Spacing();
-
-    const float footer = ImGui::GetFrameHeightWithSpacing() * 1.6f;
+    draw->AddRectFilledMultiColor(ImVec2(0, 0), screen, ImGui::GetColorU32(rgb(kBg, 0.62f)), ImGui::GetColorU32(rgb(kBg, 0.80f)),
+                                  ImGui::GetColorU32(rgb(kBg, 0.94f)), ImGui::GetColorU32(rgb(kBg, 0.90f)));
+    const float margin = 56 * u;
+    const float promptHeight = 56 * u;
+    // Header: the disc's logo (or the name in the game's letters) and what this menu is.
+    float y = margin * 0.55f;
+    const float logoHeight = 64 * u;
+    if (g_logo) {
+        draw->AddImage(ImTextureID(g_logo), ImVec2(margin, y), ImVec2(margin + logoHeight * g_logoAspect, y + logoHeight));
+        y += logoHeight + 6 * u;
+    } else {
+        ImGui::SetCursorScreenPos(ImVec2(margin, y));
+        ImGui::PushFont(g_fontTitle);
+        ImGui::TextUnformatted("Lollipop Chainsaw");
+        ImGui::PopFont();
+        y = ImGui::GetCursorScreenPos().y;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(margin, y));
+    ImGui::TextDisabled("Recomp Settings  -  game paused");
+    const float top = ImGui::GetCursorScreenPos().y + 14 * u;
+    const float bottom = screen.y - promptHeight - 8 * u;
+    const float columnWidth = std::clamp(screen.x * 0.24f, 240 * u, 400 * u);
     bool changed = false;
-    // Both panes take part in the window's navigation, so a pad or the arrow keys also
-    // reach the Resume and Quit buttons below them.
-    ImGui::BeginChild("##sections", ImVec2(size.x * 0.22f, -footer), ImGuiChildFlags_NavFlattened);
-    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.1f, 0.5f));
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const bool launcher = launcher_link::available();  // back to the launcher, also when it was skipped
+    static bool launcherFailed = false;
+
+    // The column: Resume (the main action, in the accent), the sections, then Launcher and Quit.
+    // Both panes take part in the window's navigation, so the pad reaches everything.
+    ImGui::SetCursorScreenPos(ImVec2(margin, top));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("##sections", ImVec2(columnWidth, bottom - top), ImGuiChildFlags_NavFlattened);
+    ImGui::PopStyleColor();
+    {
+        ImGui::PushStyleColor(ImGuiCol_Button, rgb(kAccent));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgb(kAccentFocus));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgb(kAccentFocus));
+        ImGui::PushStyleColor(ImGuiCol_Text, rgb(kOnAccent));
+        ImGui::PushFont(g_fontTitle);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 26 * u);  // a pill, as the launcher's Play
+        if (ImGui::Button("Resume", ImVec2(-1, 52 * u))) setOpen(false);
+        ImGui::PopStyleVar();
+        ImGui::PopFont();
+        ImGui::PopStyleColor(4);
+    }
+    ImGui::Dummy(ImVec2(0, 6 * u));
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.0f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // drawn below, rounded
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(style.ItemSpacing.x, 4 * u));
+    const float entryHeight = ImGui::GetTextLineHeight() * 1.5f;
+    const float entryWidth = ImGui::GetContentRegionAvail().x;  // beside the scroll bar, if there is one
+    // Fills go under the entries' words: channel 0 for the fills, 1 for the entries.
+    ImDrawList* column = ImGui::GetWindowDrawList();
+    column->ChannelsSplit(2);
     for (int i = 0; i < kSectionCount; ++i) {
+        column->ChannelsSetCurrent(1);
         const bool selected = g_section == i;
-        if (selected) ImGui::PushStyleColor(ImGuiCol_Header, kCrimson);
         if (selected && g_focusTo == Focus::Sections) {
+            // Forget the page's focused control: drawn later in this frame, it would take the
+            // focus back and cancel the request (B did nothing).
+            ImGui::GetCurrentContext()->NavId = 0;
             ImGui::SetKeyboardFocusHere();
             g_focusTo = Focus::None;
         }
-        if (ImGui::Selectable(kSectionNames[i], selected, 0, ImVec2(0, ImGui::GetTextLineHeight() * 1.8f))) {
+        // The launcher's menu entries: rounded buttons, the chosen one lighter with an accent
+        // border, the one in focus outlined in white.
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(ImVec2(at.x + 18 * u, at.y));
+        ImGui::PushStyleColor(ImGuiCol_Text, selected ? rgb(kText) : rgb(kMuted));
+        if (ImGui::Selectable(kSectionNames[i], selected, 0, ImVec2(entryWidth - 18 * u, entryHeight))) {
             g_section = i;
             g_focusTo = Focus::Content;
         }
-        if (selected) ImGui::PopStyleColor();
+        ImGui::PopStyleColor();
+        const bool outlined = ImGui::IsItemFocused() && io.NavVisible;
+        const bool lit = outlined || ImGui::IsItemHovered();
+        const ImVec2 end(at.x + entryWidth, at.y + entryHeight);
+        const float round = (std::min)(16 * u, entryHeight * 0.5f);
+        column->ChannelsSetCurrent(0);
+        column->AddRectFilled(at, end, ImGui::GetColorU32(selected || lit ? rgb(kFocusSurface) : rgb(kSurface, 0.92f)), round);
+        const float line = outlined ? 2.5f * u : (std::max)(1.0f, 1.2f * u);
+        column->AddRect(ImVec2(at.x + line * 0.5f, at.y + line * 0.5f), ImVec2(end.x - line * 0.5f, end.y - line * 0.5f),
+                        ImGui::GetColorU32(outlined ? rgb(0xFFFFFF) : selected ? rgb(kAccent) : rgb(kBorder)), round, 0, line);
     }
-    ImGui::PopStyleVar();
+    column->ChannelsMerge();
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar(2);
+    ImGui::Dummy(ImVec2(0, 6 * u));
+    if (launcher) {
+        if (ImGui::Button("Open Launcher", ImVec2(-1, 0))) {
+            launcherFailed = false;
+            ImGui::OpenPopup("Launcher?");
+        }
+    }
+    if (ImGui::Button("Quit game", ImVec2(-1, 0))) ImGui::OpenPopup("Quit?");
+    auto width = [&](const char* text) { return ImGui::CalcTextSize(text).x + style.FramePadding.x * 2; };
+    if (ImGui::BeginPopupModal("Launcher?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::Text(launcherFailed ? "The launcher could not be opened." : "Close the game and open the launcher?");
+        ImGui::TextDisabled("Progress since your last save is lost.");
+        ImGui::Spacing();
+        if (ImGui::Button("Open Launcher")) {
+            saveSettings();
+            if (launcher_link::open()) ExitProcess(0);
+            launcherFailed = true;
+        }
+        ImGui::SameLine();
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button("Cancel", ImVec2(width("Cancel") * 1.6f, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::Text("Quit Lollipop Chainsaw?");
+        ImGui::TextDisabled("Progress since your last save is lost.");
+        ImGui::Spacing();
+        if (ImGui::Button("Quit", ImVec2(width("Cancel") * 1.6f, 0))) ExitProcess(0);
+        ImGui::SameLine();
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button("Cancel", ImVec2(width("Cancel") * 1.6f, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    g_popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::BeginChild("##content", ImVec2(0, -footer),
+
+    // The page: a card with the section's heading and what it is about.
+    static const char* const kSectionHints[kSectionCount] = {
+        "Window, resolution, frame rate and HDR.",
+        "Effects of the 3D scene. The HUD and menus are not affected.",
+        "Volume and speakers.",
+        "Controller and keyboard buttons, vibration, mouse.",
+        "Switches stay as you set them; what they give you stays in your save.",
+        "Newer versions of the port.",
+        "About this port and where its files are."};
+    const float cardX = margin + columnWidth + 36 * u;
+    const ImVec2 cardEnd(screen.x - margin, bottom);
+    const float cardRound = style.ChildRounding, inset = 14 * u;
+    draw->AddRectFilled(ImVec2(cardX, top), cardEnd, ImGui::GetColorU32(rgb(kSurface)), cardRound);
+    draw->AddRect(ImVec2(cardX, top), cardEnd, ImGui::GetColorU32(rgb(kBorder)), cardRound);
+    // The page scrolls inside the card, so its scroll bar stays clear of the round corners.
+    ImGui::SetCursorScreenPos(ImVec2(cardX, top + inset));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32 * u, 12 * u));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("##content", ImVec2(cardEnd.x - cardX - 8 * u, bottom - top - inset * 2),
                       ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
     ImGui::PushFont(g_fontTitle);
-    ImGui::TextColored(kGold, "%s", kSectionNames[g_section]);
+    ImGui::TextUnformatted(kSectionNames[g_section]);
     ImGui::PopFont();
-    ImGui::Separator();
+    ImGui::TextDisabled("%s", kSectionHints[g_section]);
+    ImGui::Dummy(ImVec2(0, 8 * u));
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
     switch (g_section) {
     case kDisplay: changed |= drawDisplay(st); break;
@@ -803,11 +1043,12 @@ void drawMenu() {
     case kAudio: changed |= drawAudio(st); break;
     case kControls: changed |= drawControls(st); break;
     case kTrainer: {
-        ImGui::TextWrapped("Cheat switches start OFF. Money, purchases and unlocks can persist through autosave.");
         focusFirstOption();
-        auto toggle = [](const char* label, std::atomic<bool>& flag) {
+        auto toggle = [&](const char* label, std::atomic<bool>& flag) {
             bool value = flag.load();
-            if (ImGui::Checkbox(label, &value)) flag = value;
+            if (!ImGui::Checkbox(label, &value)) return;
+            flag = value;
+            changed = true;
         };
         changed |= ImGui::Checkbox("Thong Mode (uniform with the seashell bikini bottoms; on by default)", &st.thongMode);
         toggle("Unlimited health (refill)", trainer::health);
@@ -850,7 +1091,10 @@ void drawMenu() {
         }
         ImGui::EndDisabled();
         ImGui::EndDisabled();
-        if (ImGui::Button("Disable all cheats")) trainer::disable();
+        if (ImGui::Button("Disable all cheats")) {
+            trainer::disable();
+            changed = true;
+        }
         ImGui::TextWrapped("Actions apply when gameplay resumes. Disable all stops switches; it does not undo money, purchases or unlocks.");
         break;
     }
@@ -859,31 +1103,31 @@ void drawMenu() {
     }
     ImGui::PopItemWidth();
     if (g_focusTo == Focus::Content) g_focusTo = Focus::None;  // a page without controls (About)
+    g_popupOpen = g_popupOpen || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::EndChild();
-    // Footer: controller hints, Resume and Quit game.
-    ImGui::Spacing();
-    hint("A", ImVec4(0.3f, 0.85f, 0.4f, 1), "select");
-    hint("B", kCrimson, "back");
-    hint("LB / RB", kSteel, "section");
-    hint("F1 / Esc / Back+Start", kGold, "close");
-    const ImGuiStyle& style = ImGui::GetStyle();
-    auto width = [&](const char* text) { return ImGui::CalcTextSize(text).x + style.FramePadding.x * 2; };
-    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - width("Resume") - width("Quit game") - style.ItemSpacing.x);
-    if (ImGui::Button("Resume")) setOpen(false);
-    ImGui::SameLine();
-    if (ImGui::Button("Quit game")) ImGui::OpenPopup("Quit?");
-    if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
-        ImGui::Text("Quit Lollipop Chainsaw?");
-        ImGui::TextDisabled("Progress since your last save is lost.");
-        ImGui::Spacing();
-        if (ImGui::Button("Quit", ImVec2(width("Cancel") * 1.6f, 0))) ExitProcess(0);
-        ImGui::SameLine();
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("Cancel", ImVec2(width("Cancel") * 1.6f, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
-            ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-    g_popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+
+    // The prompt bar: key caps as the launcher draws them, the version on the right.
+    draw = ImGui::GetWindowDrawList();
+    float x = margin;
+    const float capY = screen.y - promptHeight * 0.5f;
+    auto prompt = [&](const char* cap, const char* action) {
+        const ImVec2 capText = ImGui::CalcTextSize(cap);
+        const ImVec2 pad(9 * u, 5 * u);
+        const ImVec2 a(x, capY - capText.y * 0.5f - pad.y), z(x + capText.x + pad.x * 2, capY + capText.y * 0.5f + pad.y);
+        draw->AddRectFilled(a, z, ImGui::GetColorU32(rgb(kText)), 5 * u);
+        draw->AddText(ImVec2(a.x + pad.x, a.y + pad.y), ImGui::GetColorU32(rgb(kOnAccent)), cap);
+        draw->AddText(ImVec2(z.x + 8 * u, capY - capText.y * 0.5f), ImGui::GetColorU32(rgb(kText)), action);
+        x = z.x + 8 * u + ImGui::CalcTextSize(action).x + 30 * u;
+    };
+    prompt("A", "Select");
+    prompt("B", "Back");
+    prompt("LB / RB", "Section");
+    prompt("F1 / Esc", "Close");
+    char footer[96];
+    std::snprintf(footer, sizeof(footer), "Lollipop Chainsaw Rechopped %s", update::version());
+    const ImVec2 footerSize = ImGui::CalcTextSize(footer);
+    if (screen.x - margin - footerSize.x >= x)  // a narrow window has no room for the version
+        draw->AddText(ImVec2(screen.x - margin - footerSize.x, capY - footerSize.y * 0.5f), ImGui::GetColorU32(rgb(kMuted)), footer);
     ImGui::End();
     if (changed) saveSettings();
 }
@@ -1017,6 +1261,7 @@ void initialize(HWND window, ID3D11Device* device, ID3D11DeviceContext* context)
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);  // the menu reads pads itself
 #endif
     ImGui_ImplDX11_Init(device, context);
+    g_device = device;
     g_context = context;
     g_initialized = true;
 }
@@ -1028,20 +1273,24 @@ void render(ID3D11RenderTargetView* target, float fps) {
     const bool showFps = settings().showFps;
     if (!g_open && !showFps) return;
     std::lock_guard lock(g_mutex);
+    if (g_open) menu_look::start();  // the disc's logo and lettering, read once
+    applyLook();
     ImGui_ImplDX11_NewFrame();
 #ifdef _WIN32
     ImGui_ImplWin32_NewFrame();
 #else
     ImGui_ImplSDL3_NewFrame();
 #endif
-    // The fonts are rasterized at kFontPx: scale them to ~18 px per 540 lines of window.
+    // The fonts are rasterized at kFontPx: scale them to the launcher's text, 22 units (a unit is
+    // 1/800 of the window's height).
     ImGuiIO& io = ImGui::GetIO();
-    float px = 18.0f * io.DisplaySize.y / 540.0f;
+    float px = 22.0f * io.DisplaySize.y / 800.0f;
     px = px < 15.0f ? 15.0f : px > 72.0f ? 72.0f : px;
     io.FontGlobalScale = px / (g_fontBody && g_fontBody->FontSize > 20 ? kFontPx : 13.0f);
     if (g_open) feedNavigation();
+    applyRounding(io.DisplaySize.y / 800.0f);
     ImGui::NewFrame();
-    if (showFps) drawFps(fps);
+    if (showFps && !g_open) drawFps(fps);  // the menu's logo is in that corner
     if (g_open) drawMenu();
     ImGui::Render();
     g_context->OMSetRenderTargets(1, &target, nullptr);

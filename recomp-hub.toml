@@ -1,0 +1,719 @@
+# Recomp Hub manifest for the Lollipop Chainsaw recomp. The packages ship Recomp Hub unmodified as
+# launcher(.exe), the game's own "Lollipop Chainsaw Launcher", with this file beside it
+# (tools/package.ps1, tools/package_linux.sh; docs/LAUNCHER.md). It uses only what the game offers, so
+# the game still starts on its own:
+#   LollipopChainsaw --prepare --disc=<disc>          checks the disc, compiles the game code once
+#   LollipopChainsaw --launcher-art --disc=<disc>     <data>/launcher: logo, picture, menu lettering
+#   LollipopChainsaw --compile-shaders --disc=<disc>  fills <data>/shadercache ahead of play
+#   LollipopChainsaw <disc>                           starts the game
+#   LollipopChainsaw.ini beside the program           the settings the F1 menu also uses
+# RECOMPLAUNCHER=1 only switches off the game's own updater for runs the launcher starts.
+
+schema = 1
+
+[game]
+id = "lollipop-chainsaw"
+name = "Lollipop Chainsaw"
+platform = "Xbox 360"
+developer = "Lollipop Chainsaw Rechopped contributors"
+description = "Native PC port of Lollipop Chainsaw by static recompilation. Bring your own disc: no game data is included or downloaded."
+
+[launch]
+args = ["{input:game}"]
+supports_direct_launch = true
+env = { RECOMPLAUNCHER = "1" }
+
+[launch.windows]
+program = ["LollipopChainsaw.exe"]
+
+[launch.linux]
+program = ["LollipopChainsaw"]
+
+[paths]
+data.windows = "{appdata}/LollipopChainsawRecomp"
+data.linux = "{xdg_data}/LollipopChainsawRecomp"
+portable_marker = "portable.txt"
+portable_data = "{game_dir}/user"
+config = "{game_dir}/LollipopChainsaw.ini"
+saves = "{data}/content"
+logs = "{data}"
+cache = "{data}/cache"
+
+[[inputs]]
+id = "game"
+label = "Your copy of Lollipop Chainsaw for Xbox 360 (USA, Europe)"
+help = "Choose its disc image (.iso), or the folder that holds default.xex. The first setup turns the game's code into PC code once; nothing of the game is downloaded."
+kinds = ["file", "folder"]
+extensions = ["iso", "xex"]
+folder_requires = ["default.xex"]
+
+[[inputs.known]]
+name = "USA, Europe"
+size = 8738846720
+crc32 = "daf31496"
+
+[prepare]
+label = "Getting the game ready from your disc (once, several minutes)"
+progress = "lines"
+
+[[prepare.steps]]
+id = "code"
+label = "Compiling the game code"
+args = ["--prepare", "--disc={input:game}"]
+done = ["{data}/game_code.ready"]
+
+# Written also when a picture could not be made: the launcher then keeps its own look for that.
+[[prepare.steps]]
+id = "art"
+label = "Reading the title screen"
+args = ["--launcher-art", "--disc={input:game}"]
+done = ["{data}/launcher/ready"]
+
+# Made on the player's PC by the step above; no picture or letter of the game is in a release.
+[artwork.prepared]
+background = "{data}/launcher/background.jpg"
+logo = "{data}/launcher/logo.png"
+font = "{data}/launcher/menu.ttf"
+
+# The title screen's magenta and the orange of the game's menu plates. runtime/host/menu_look.h
+# holds the palette made from them for the F1 menu: change both together.
+[theme]
+primary = "#7A1E5C"
+accent = "#F5A03C"
+capitals = true
+
+[features]
+first_time_setup = true
+updates = true
+shader_preparation = true
+graphics_presets = true
+diagnostics = true
+
+[updates]
+provider = "github"
+repository = "8bitninja64/lollipop-chainsaw-rechopped"
+assets.windows = ["LollipopChainsaw-windows-x64.zip"]
+assets.linux = ["LollipopChainsaw-linux-x64.tar.xz"]
+channels = ["stable", "experimental"]
+# Made by the game or the player, never part of a release.
+preserve = ["LollipopChainsaw.ini", "user", "portable.txt"]
+version_args = ["--version"]
+
+[safe_mode]
+description = "Starts the game once in a window with the original picture and every cheat off. Your settings are restored afterwards."
+config = { "display/fullscreen" = "false", "display/hdr" = "false", "display/resolution_scale" = "1", "graphics/msaa" = "2", "graphics/ambient_occlusion" = "false", "game/thong_mode" = "false", "cheats/unlimited_health" = "false", "cheats/full_special" = "false", "cheats/unlimited_medals" = "false", "cheats/unlimited_tickets" = "false", "cheats/one_hit_kills" = "false", "cheats/all_stages" = "false" }
+
+# Shader and pipeline bytecode, the same for every graphics card and driver.
+[shaders]
+cache = "{data}/shadercache"
+driver_sensitive = false
+
+[shaders.prepare]
+args = ["--compile-shaders", "--disc={input:game}"]
+label = "About 15 minutes and 450 MB, once"
+progress = "lines"
+
+[diagnostics]
+issues_url = "https://github.com/8bitninja64/lollipop-chainsaw-rechopped/issues"
+
+[graphics]
+format = "ini"
+
+[[graphics.presets]]
+id = "original"
+label = "Original"
+description = "As on the Xbox 360: 720p, 30 frames per second, 2x anti-aliasing."
+set = { "display/resolution_scale" = "1", "display/frame_rate_limit" = "30", "graphics/msaa" = "2", "graphics/ambient_occlusion" = "false" }
+
+[[graphics.presets]]
+id = "performance"
+label = "Performance"
+description = "For integrated graphics and Steam Deck: 720p, 60 frames per second."
+set = { "display/resolution_scale" = "1", "display/frame_rate_limit" = "60", "graphics/msaa" = "2", "graphics/ambient_occlusion" = "false" }
+
+[[graphics.presets]]
+id = "balanced"
+label = "Balanced"
+description = "1080p, 60 frames per second, 2x anti-aliasing."
+set = { "display/resolution_scale" = "1.5", "display/frame_rate_limit" = "60", "graphics/msaa" = "2", "graphics/ambient_occlusion" = "false" }
+
+[[graphics.presets]]
+id = "quality"
+label = "Quality"
+description = "1440p, 60 frames per second, 4x anti-aliasing and ambient occlusion. Needs a dedicated graphics card."
+set = { "display/resolution_scale" = "2", "display/frame_rate_limit" = "60", "graphics/msaa" = "4", "graphics/ambient_occlusion" = "true" }
+
+# The keys the F1 menu and Options > Recomp Settings change (runtime/host/settings.cpp). Values are
+# exactly what the game writes back, and every default is that of a new LollipopChainsaw.ini
+# (tests/test_launcher_manifest.py). At most 64 rows.
+[options]
+format = "ini"
+reset = true
+
+[[options.categories]]
+id = "display"
+label = "Display"
+help = "Window, resolution, frame rate and HDR. The game's F1 menu changes the same settings."
+
+[[options.categories.rows]]
+id = "window"
+label = "Window"
+help = "Fullscreen fills your screen (borderless). Alt+Enter or F11 switches while playing."
+default = "windowed"
+choices = [
+  { id = "windowed", label = "Windowed", set = { "display/fullscreen" = "false" } },
+  { id = "fullscreen", label = "Fullscreen", set = { "display/fullscreen" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "resolution"
+label = "Resolution"
+help = "What the game draws at. 720p is the console's own; higher is sharper and needs a faster graphics card."
+default = "720p"
+choices = [
+  { id = "720p", label = "720p", set = { "display/resolution_scale" = "1" } },
+  { id = "1080p", label = "1080p", set = { "display/resolution_scale" = "1.5" } },
+  { id = "1440p", label = "1440p", set = { "display/resolution_scale" = "2" } },
+  { id = "4k", label = "4K", set = { "display/resolution_scale" = "3" } },
+  { id = "5k", label = "5K", set = { "display/resolution_scale" = "4" } },
+]
+
+[[options.categories.rows]]
+id = "aspect_ratio"
+label = "Aspect ratio"
+help = "Wider shapes fill ultrawide monitors and show more of the world at the sides. The HUD, menus and movies stay 16:9 in the middle."
+default = "16_9"
+choices = [
+  { id = "16_9", label = "16:9 (original)", set = { "display/aspect_ratio" = "16:9" } },
+  { id = "21_9", label = "21:9", set = { "display/aspect_ratio" = "21:9" } },
+  { id = "32_9", label = "32:9", set = { "display/aspect_ratio" = "32:9" } },
+  { id = "auto", label = "Fit to screen", set = { "display/aspect_ratio" = "auto" } },
+]
+
+[[options.categories.rows]]
+id = "frame_rate"
+label = "Frame rate limit"
+help = "30 is the console's pacing. Game speed is the same at every rate."
+default = "60"
+choices = [
+  { id = "30", label = "30 (original)", set = { "display/frame_rate_limit" = "30" } },
+  { id = "60", label = "60", set = { "display/frame_rate_limit" = "60" } },
+  { id = "120", label = "120", set = { "display/frame_rate_limit" = "120" } },
+  { id = "144", label = "144", set = { "display/frame_rate_limit" = "144" } },
+  { id = "165", label = "165", set = { "display/frame_rate_limit" = "165" } },
+  { id = "240", label = "240", set = { "display/frame_rate_limit" = "240" } },
+  { id = "display", label = "Match display", set = { "display/frame_rate_limit" = "-1" } },
+  { id = "unlimited", label = "Unlimited", set = { "display/frame_rate_limit" = "0" } },
+]
+
+[[options.categories.rows]]
+id = "vsync"
+label = "VSync"
+help = "Waits for the screen's refresh: no tearing."
+default = "on"
+choices = [
+  { id = "off", label = "Off", set = { "display/vsync" = "false" } },
+  { id = "on", label = "On", set = { "display/vsync" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "show_fps"
+label = "FPS counter"
+help = "The frame rate in the top left corner."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "display/show_fps" = "false" } },
+  { id = "on", label = "On", set = { "display/show_fps" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "brightness"
+label = "Brightness"
+help = "In percent. 100 is the original."
+kind = "slider"
+key = "display/brightness"
+min = 50
+max = 150
+step = 5
+default = "100"
+
+[[options.categories.rows]]
+id = "upscale_filter"
+label = "Upscaling filter"
+help = "How the picture is enlarged to a larger window. A resolution above the window size is always averaged down."
+default = "bicubic"
+choices = [
+  { id = "bicubic", label = "Bicubic (sharper)", set = { "display/upscale_filter" = "bicubic" } },
+  { id = "bilinear", label = "Bilinear", set = { "display/upscale_filter" = "bilinear" } },
+]
+
+[[options.categories.rows]]
+id = "hdr"
+label = "HDR"
+help = "HDR10 output on monitors with Windows HDR turned on: brighter highlights. Without it the picture stays as it is."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "display/hdr" = "false" } },
+  { id = "on", label = "On", set = { "display/hdr" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "hdr_peak"
+label = "HDR peak brightness"
+help = "Auto takes the screen's own peak."
+when = { row = "hdr", choices = ["on"] }
+default = "auto"
+choices = [
+  { id = "auto", label = "Auto", set = { "display/hdr_peak_nits" = "0" } },
+  { id = "400", label = "400 nits", set = { "display/hdr_peak_nits" = "400" } },
+  { id = "600", label = "600 nits", set = { "display/hdr_peak_nits" = "600" } },
+  { id = "800", label = "800 nits", set = { "display/hdr_peak_nits" = "800" } },
+  { id = "1000", label = "1000 nits", set = { "display/hdr_peak_nits" = "1000" } },
+  { id = "1200", label = "1200 nits", set = { "display/hdr_peak_nits" = "1200" } },
+  { id = "1400", label = "1400 nits", set = { "display/hdr_peak_nits" = "1400" } },
+  { id = "2000", label = "2000 nits", set = { "display/hdr_peak_nits" = "2000" } },
+  { id = "3000", label = "3000 nits", set = { "display/hdr_peak_nits" = "3000" } },
+  { id = "4000", label = "4000 nits", set = { "display/hdr_peak_nits" = "4000" } },
+]
+
+[[options.categories.rows]]
+id = "hdr_paper_white"
+label = "HDR paper white"
+help = "How bright white in the HUD and menus is. Auto takes the Windows SDR content brightness."
+when = { row = "hdr", choices = ["on"] }
+default = "auto"
+choices = [
+  { id = "auto", label = "Auto", set = { "display/hdr_paper_white_nits" = "0" } },
+  { id = "80", label = "80 nits", set = { "display/hdr_paper_white_nits" = "80" } },
+  { id = "120", label = "120 nits", set = { "display/hdr_paper_white_nits" = "120" } },
+  { id = "160", label = "160 nits", set = { "display/hdr_paper_white_nits" = "160" } },
+  { id = "200", label = "200 nits", set = { "display/hdr_paper_white_nits" = "200" } },
+  { id = "240", label = "240 nits", set = { "display/hdr_paper_white_nits" = "240" } },
+  { id = "280", label = "280 nits", set = { "display/hdr_paper_white_nits" = "280" } },
+  { id = "320", label = "320 nits", set = { "display/hdr_paper_white_nits" = "320" } },
+  { id = "360", label = "360 nits", set = { "display/hdr_paper_white_nits" = "360" } },
+  { id = "400", label = "400 nits", set = { "display/hdr_paper_white_nits" = "400" } },
+]
+
+[[options.categories.rows]]
+id = "hdr_highlights"
+label = "HDR highlights"
+help = "How strongly highlights are brightened, in percent."
+when = { row = "hdr", choices = ["on"] }
+kind = "slider"
+key = "display/hdr_highlights"
+min = 0
+max = 200
+step = 10
+default = "100"
+
+[[options.categories]]
+id = "graphics"
+label = "Graphics"
+help = "Effects of the 3D scene. The HUD and menus are not affected."
+
+[[options.categories.rows]]
+id = "msaa"
+label = "Anti-aliasing (MSAA)"
+help = "Smooths edges. 2x is the original; 4x is the most used at 4K and above."
+default = "2x"
+choices = [
+  { id = "2x", label = "2x (original)", set = { "graphics/msaa" = "2" } },
+  { id = "4x", label = "4x", set = { "graphics/msaa" = "4" } },
+  { id = "8x", label = "8x", set = { "graphics/msaa" = "8" } },
+]
+
+[[options.categories.rows]]
+id = "anisotropic"
+label = "Texture filtering"
+help = "Keeps textures sharp at a distance."
+default = "16x"
+choices = [
+  { id = "off", label = "Off", set = { "display/anisotropic_filtering" = "1" } },
+  { id = "2x", label = "2x", set = { "display/anisotropic_filtering" = "2" } },
+  { id = "4x", label = "4x", set = { "display/anisotropic_filtering" = "4" } },
+  { id = "8x", label = "8x", set = { "display/anisotropic_filtering" = "8" } },
+  { id = "16x", label = "16x", set = { "display/anisotropic_filtering" = "16" } },
+]
+
+[[options.categories.rows]]
+id = "sharpening"
+label = "Sharpening"
+help = "In percent. 0 is the original."
+kind = "slider"
+key = "graphics/sharpening"
+min = 0
+max = 100
+step = 10
+default = "0"
+
+[[options.categories.rows]]
+id = "scene_haze"
+label = "Scene haze"
+help = "The soft haze of the stages' depth of field, in percent. 100 is the original; lower is clearer."
+kind = "slider"
+key = "graphics/scene_haze"
+min = 0
+max = 100
+step = 10
+default = "100"
+
+[[options.categories.rows]]
+id = "field_of_view"
+label = "Field of view"
+help = "Gameplay camera only, in percent of the original. Cutscenes keep their framing."
+kind = "slider"
+key = "graphics/field_of_view"
+min = 75
+max = 150
+step = 5
+default = "100"
+
+[[options.categories.rows]]
+id = "stable_bloom"
+label = "Stable bloom"
+help = "Above 720p: bloom keeps its original size and does not sparkle."
+default = "on"
+choices = [
+  { id = "off", label = "Off", set = { "graphics/stable_bloom" = "false" } },
+  { id = "on", label = "On", set = { "graphics/stable_bloom" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "ambient_occlusion"
+label = "Ambient occlusion"
+help = "Soft shadows in corners and around objects on the ground."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "graphics/ambient_occlusion" = "false" } },
+  { id = "on", label = "On", set = { "graphics/ambient_occlusion" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "ao_strength"
+label = "Occlusion strength"
+help = "In percent."
+when = { row = "ambient_occlusion", choices = ["on"] }
+kind = "slider"
+key = "graphics/ao_strength"
+min = 0
+max = 200
+step = 10
+default = "100"
+
+[[options.categories.rows]]
+id = "ao_radius"
+label = "Occlusion radius"
+help = "In game units, about centimeters."
+when = { row = "ambient_occlusion", choices = ["on"] }
+kind = "slider"
+key = "graphics/ao_radius"
+min = 10
+max = 400
+step = 10
+default = "80"
+
+[[options.categories.rows]]
+id = "indirect_light"
+label = "Indirect light"
+help = "Experimental: light bounced off bright surfaces tints what faces them."
+when = { row = "ambient_occlusion", choices = ["on"] }
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "graphics/indirect_light" = "false" } },
+  { id = "on", label = "On", set = { "graphics/indirect_light" = "true" } },
+]
+
+[[options.categories]]
+id = "audio"
+label = "Audio"
+help = "Volume and speakers."
+
+[[options.categories.rows]]
+id = "volume"
+label = "Volume"
+help = "Master volume, in percent."
+kind = "slider"
+key = "audio/volume"
+min = 0
+max = 100
+step = 5
+default = "100"
+
+[[options.categories.rows]]
+id = "mute"
+label = "Mute"
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "audio/mute" = "false" } },
+  { id = "on", label = "On", set = { "audio/mute" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "speakers"
+label = "Speakers"
+help = "Auto plays the game's 5.1 mix on your speakers. Stereo suits headphones and TV speakers."
+default = "auto"
+choices = [
+  { id = "auto", label = "Auto (5.1)", set = { "audio/speakers" = "auto" } },
+  { id = "stereo", label = "Stereo", set = { "audio/speakers" = "stereo" } },
+]
+
+[[options.categories.rows]]
+id = "mute_in_background"
+label = "Mute in background"
+help = "While another window is in front."
+default = "on"
+choices = [
+  { id = "off", label = "Off", set = { "game/mute_in_background" = "false" } },
+  { id = "on", label = "On", set = { "game/mute_in_background" = "true" } },
+]
+
+[[options.categories]]
+id = "controls"
+label = "Controls"
+help = "Keyboard keys and mouse speed are on the F1 menu's Controls page."
+
+[[options.categories.rows]]
+id = "rumble"
+label = "Vibration"
+help = "Controller vibration, in percent. 0 is off."
+kind = "slider"
+key = "input/rumble"
+min = 0
+max = 100
+step = 10
+default = "100"
+
+[[options.categories.rows]]
+id = "stick_deadzone"
+label = "Stick deadzone"
+help = "For worn sticks that drift, in percent. 0 keeps the game's own."
+kind = "slider"
+key = "input/stick_deadzone"
+min = 0
+max = 30
+step = 1
+default = "0"
+
+[[options.categories.rows]]
+id = "invert_mouse_y"
+label = "Invert mouse Y"
+help = "Moving the mouse forward looks down."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "input/invert_mouse_y" = "false" } },
+  { id = "on", label = "On", set = { "input/invert_mouse_y" = "true" } },
+]
+
+# [controller] in LollipopChainsaw.ini, the same as F1 > Controls. Needs Recomp Hub 0.3.0 or newer.
+[[options.categories.rows]]
+id = "button_a"
+label = "A button"
+kind = "button"
+key = "controller/a"
+default = "a"
+
+[[options.categories.rows]]
+id = "button_b"
+label = "B button"
+kind = "button"
+key = "controller/b"
+default = "b"
+
+[[options.categories.rows]]
+id = "button_x"
+label = "X button"
+kind = "button"
+key = "controller/x"
+default = "x"
+
+[[options.categories.rows]]
+id = "button_y"
+label = "Y button"
+kind = "button"
+key = "controller/y"
+default = "y"
+
+[[options.categories.rows]]
+id = "button_lb"
+label = "Left bumper"
+kind = "button"
+key = "controller/lb"
+default = "lb"
+
+[[options.categories.rows]]
+id = "button_rb"
+label = "Right bumper"
+kind = "button"
+key = "controller/rb"
+default = "rb"
+
+[[options.categories.rows]]
+id = "button_lt"
+label = "Left trigger"
+kind = "button"
+key = "controller/lt"
+default = "lt"
+
+[[options.categories.rows]]
+id = "button_rt"
+label = "Right trigger"
+kind = "button"
+key = "controller/rt"
+default = "rt"
+
+[[options.categories.rows]]
+id = "button_start"
+label = "Start"
+kind = "button"
+key = "controller/start"
+default = "start"
+
+[[options.categories.rows]]
+id = "button_back"
+label = "Back"
+kind = "button"
+key = "controller/back"
+default = "back"
+
+[[options.categories.rows]]
+id = "button_ls"
+label = "Left stick click"
+kind = "button"
+key = "controller/ls"
+default = "ls"
+
+[[options.categories.rows]]
+id = "button_rs"
+label = "Right stick click"
+kind = "button"
+key = "controller/rs"
+default = "rs"
+
+[[options.categories.rows]]
+id = "button_dpad_up"
+label = "D-pad up"
+kind = "button"
+key = "controller/dpad_up"
+default = "dpad_up"
+
+[[options.categories.rows]]
+id = "button_dpad_down"
+label = "D-pad down"
+kind = "button"
+key = "controller/dpad_down"
+default = "dpad_down"
+
+[[options.categories.rows]]
+id = "button_dpad_left"
+label = "D-pad left"
+kind = "button"
+key = "controller/dpad_left"
+default = "dpad_left"
+
+[[options.categories.rows]]
+id = "button_dpad_right"
+label = "D-pad right"
+kind = "button"
+key = "controller/dpad_right"
+default = "dpad_right"
+
+[[options.categories]]
+id = "game"
+label = "Game"
+
+[[options.categories.rows]]
+id = "skip_intro"
+label = "Skip intro movies"
+help = "Straight to the title screen, without the logo movies."
+default = "on"
+choices = [
+  { id = "off", label = "Off", set = { "game/skip_intro" = "false" } },
+  { id = "on", label = "On", set = { "game/skip_intro" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "pause_in_background"
+label = "Pause in background"
+help = "While another window is in front."
+default = "on"
+choices = [
+  { id = "off", label = "Off", set = { "game/pause_in_background" = "false" } },
+  { id = "on", label = "On", set = { "game/pause_in_background" = "true" } },
+]
+
+[[options.categories]]
+id = "cheats"
+label = "Cheats"
+help = "Switches stay as you set them. Medals and unlocks made with them stay in your save."
+
+[[options.categories.rows]]
+id = "thong_mode"
+label = "Thong Mode"
+help = "The cheerleader uniform with the Sexy Seashell Bikini's bottoms under the skirt."
+default = "on"
+choices = [
+  { id = "off", label = "Off", set = { "game/thong_mode" = "false" } },
+  { id = "on", label = "On", set = { "game/thong_mode" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "unlimited_health"
+label = "Unlimited health"
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/unlimited_health" = "false" } },
+  { id = "on", label = "On", set = { "cheats/unlimited_health" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "full_special"
+label = "Full special meter"
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/full_special" = "false" } },
+  { id = "on", label = "On", set = { "cheats/full_special" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "unlimited_medals"
+label = "Unlimited medals"
+help = "Gold and platinum."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/unlimited_medals" = "false" } },
+  { id = "on", label = "On", set = { "cheats/unlimited_medals" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "unlimited_tickets"
+label = "Unlimited Nick tickets"
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/unlimited_tickets" = "false" } },
+  { id = "on", label = "On", set = { "cheats/unlimited_tickets" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "one_hit_kills"
+label = "One-hit kills"
+help = "Scripted boss phases still apply."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/one_hit_kills" = "false" } },
+  { id = "on", label = "On", set = { "cheats/one_hit_kills" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "all_stages"
+label = "All stages"
+help = "Every stage in level select."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/all_stages" = "false" } },
+  { id = "on", label = "On", set = { "cheats/all_stages" = "true" } },
+]
+[[links]]
+label = "Project page"
+url = "https://github.com/8bitninja64/lollipop-chainsaw-rechopped"

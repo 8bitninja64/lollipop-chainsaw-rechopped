@@ -1,4 +1,4 @@
-# Lollipop Chainsaw Recomp XD
+# Lollipop Chainsaw Rechopped
 
 Experimental native PC recompilation of **Lollipop Chainsaw** (Xbox 360), featuring PowerPC
 recompilation, Unreal Engine runtime development, and modern PC enhancements.
@@ -15,30 +15,26 @@ is emulated instruction by instruction at run time. The runtime started as a cop
 
 ## Status: experimental
 
-Current project record and continuation instructions: [Project handoff](docs/PROJECT_HANDOFF.md).
-
-The current source includes the later Windows development fixes used in local
-playtesting, including the render-target alias, masked depth/stencil clear and
-partial-resolve corrections. The earlier local `v0.1.0-alpha` ZIP is withdrawn;
-it omitted these renderer changes. Build this revision using [BUILD.md](BUILD.md)
-or use its Windows Actions artifact. This update is not a public alpha release.
+All seven stages load, render and play in tests on Windows, but nobody has finished the whole
+campaign on this port yet. There is no public release yet: build it with [BUILD.md](BUILD.md).
+What is left before one is in [RELEASE_READINESS.md](RELEASE_READINESS.md), and what may bother
+you while playing in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 | Area | State |
 | --- | --- |
 | Boot | Disc image read in place, XEX decrypted and decompressed, module compiled from the disc |
 | Startup | Logo movies skipped by default (`skip_intro`); title screen ~10 s after launch |
 | Menus | Title, Xbox LIVE prompts (answered offline), new save, main menu |
-| Gameplay | Prologue, courtyard and Stage 00 street combat run locally; car/bus event cinematics render again. See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for evidence and limits. |
-| **Remaining work** | Bus-fire lighting artifacts, occasional frame-time spikes and broader campaign validation. The old courtyard visibility blocker has been repaired; a complete campaign is not certified. |
-| Graphics | Xenos command processor, microcode-to-HLSL translator, EDRAM/resolve emulation on D3D11 |
-| Audio | XAudio render driver to XAudio2, XMA decoding with FFmpeg |
+| Gameplay | The prologue and all seven stages load, render and play; saves and checkpoints work. Checked in parts, not as one full playthrough |
+| **Remaining work** | A full playthrough, first-use shader hitches, and tests on more hardware |
+| Graphics | Xenos command processor, own shader translator (DXBC and HLSL), EDRAM/resolve emulation on D3D11 |
+| Audio | 5.1 or stereo: XAudio render driver to XAudio2, XMA decoding with FFmpeg |
 | Movies | Bink, decoded by the game itself |
 | Input | SDL3 controllers, keyboard and mouse |
-| PC features | Resolution scaling, frame rate limit, borderless fullscreen, F1/Esc settings menu, SSAO/sharpening/MSAA options (inherited from Tenchu Z, not all verified here) |
-| Linux | Build scripts inherited from Tenchu Z; **untested** for this game |
+| PC features | Launcher with setup, settings and updates (release packages, [docs/LAUNCHER.md](docs/LAUNCHER.md)); resolution scaling up to 4K, 30/60/120 fps or the display's rate, ultrawide, field of view, ambient occlusion, sharpening, MSAA, button remapping, cheats, F1/Esc settings menu and a Recomp Settings page in the game's own Options |
+| Linux | Builds and runs (Direct3D 11 through DXVK): title, menus, gameplay, settings and the first-start code build were tested under WSL with a software renderer. **Not yet tried on a real Linux PC or Steam Deck** |
 
-Known rendering gaps: some distant objects render black at times; fog and exposure have not been
-compared with real hardware; memexport is emulated only for the one copy shader the game uses.
+Known rendering gaps: fog and exposure have not been compared with real hardware; memexport is emulated only for the one copy shader the game uses.
 
 ## Supported game
 
@@ -56,10 +52,7 @@ Other regions and releases are not supported: the build refuses a `default.xex` 
 
 ## Quick start (development build, Windows)
 
-Windows alpha preparation: [installation guide](WINDOWS_ALPHA.md),
-[known issues](KNOWN_ISSUES.md), and [release readiness](RELEASE_READINESS.md).
-Local candidate tests are recorded in [ALPHA_VALIDATION.md](ALPHA_VALIDATION.md).
-No release candidate is approved for publication yet; publication remains on hold.
+This is for building from source. Playing from a release package: [installation guide](WINDOWS_ALPHA.md).
 
 Requirements: Windows 10/11 x64, Git, Python 3.11+, Visual Studio 2022 (Build Tools are enough) with
 *Desktop development with C++* and *C++ Clang tools for Windows*, a Direct3D 11 GPU, and your own disc
@@ -76,10 +69,13 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 
 | File | Contents |
 | --- | --- |
+| [docs/LAUNCHER.md](docs/LAUNCHER.md) | The launcher in release packages, and the game's command line for it |
 | [BUILD.md](BUILD.md) | Building, the first-start module compile, packaging |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | How the recompiler, game module and runtime fit together |
 | [DEBUGGING.md](DEBUGGING.md) | Test automation, tracing, GPU and UnrealScript debugging tools |
-| [ASTRA_HANDOFF.md](ASTRA_HANDOFF.md) | Current status, known problems and next steps for an independent review |
+| [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | What does not work, or has not been tested |
+| [RELEASE_READINESS.md](RELEASE_READINESS.md) | What is left before a public release |
+| [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md), [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md), [ASTRA_HANDOFF.md](ASTRA_HANDOFF.md), [ALPHA_VALIDATION.md](ALPHA_VALIDATION.md) | Dated records of earlier work, kept as history |
 | [CLAUDE.md](CLAUDE.md) | Detailed working notes (addresses, fixes, lessons), kept up to date during development |
 
 ## Settings and controls
@@ -90,19 +86,20 @@ argument). Details, release packaging and Linux notes are in [BUILD.md](BUILD.md
 settings menu and pauses the game. The same settings, cheats and unlocks are also in the game's own
 menu: pause, **Options → Recomp Settings** (left/right change a value, row 1 switches pages, Default
 resets the page, B returns). **Alt+Enter** / **F11** toggles borderless fullscreen. Keyboard and
-mouse act as controller 1. Saves and the compiled game module live in `%APPDATA%\LollipopChainsawRecomp`.
+mouse act as controller 1. Saves and the compiled game module live in
+`%APPDATA%\LollipopChainsawRecomp`, or in `user` beside the program when a `portable.txt` lies there (a first
+setup in the launcher creates it).
 
 PC frame-rate modes now replace the game's internal 58 FPS limiter with native display pacing.
-The original 30 FPS mode keeps the original engine limiter. A short local street-combat test
-held 60 FPS; the 120 FPS setting averaged 106 FPS on an RTX 3070 Laptop GPU, so higher settings
-are not a guarantee of a locked rate. See [DEBUGGING.md](DEBUGGING.md) for timings and test limits.
+The original 30 FPS mode keeps the original engine limiter. On an i7-10750H with an RTX 3070
+Laptop GPU, 60 FPS holds at 1080p and the 120 FPS setting averages about 119 at 720p. See [DEBUGGING.md](DEBUGGING.md) for timings and test limits.
 
 ### Cheats
 
 Open **F1 / Esc / Back + Start → Cheats** for unlimited health (continuous refill while alive),
 an always-full special meter, medals, Nick tickets, one-hit kills, upgrades, technique/shop/cosmetic
 unlocks, level-select controls, individual refills, and **Disable all cheats**.
-Switches start off on every launch and are not saved to the INI. Refills apply when gameplay
+Switches are off at first and are saved to the INI: they stay as you set them. Refills apply when gameplay
 resumes. Scripted deaths are not bypassed; the special-meter option does not unlock abilities
 early or extend the active Star Soul timer. Normal autosaves still record gameplay progress.
 Money, purchases and unlocks can persist; disabling cheats does not undo them. Back up saves first.
@@ -112,6 +109,9 @@ Money, purchases and unlocks can persist; disabling cheats does not undo them. B
 GPLv3 (see `COPYING`). The runtime derives from the Tenchu Z port and The Darkness Recomp by
 portingpete (GPLv3); the generator is hedge-dev's XenonRecomp (MIT) with the patch series in
 `tools/patches`. The first-start module build follows the NFL Blitz 2003 port. FFmpeg (LGPL 2.1+),
-SDL3 (zlib), Dear ImGui (MIT) and, on Linux, DXVK-native and vkd3d-shader are used as libraries; see
-`third_party_licenses`. Lollipop Chainsaw is a trademark of its owners; this project is not affiliated
+SDL3 (zlib), Dear ImGui (MIT) and, on Linux, DXVK-native and vkd3d-shader are used as libraries.
+The sharpening is AMD's FidelityFX CAS (MIT), the ambient occlusion is simplified from Intel's XeGTAO
+(MIT), and controller layouts come from SDL_GameControllerDB (zlib). Everything is listed in
+[third_party_licenses](third_party_licenses/README.md). Release packages include Recomp Hub
+(GPL-3.0-or-later) as the launcher. Lollipop Chainsaw is a trademark of its owners; this project is not affiliated
 with or endorsed by them and distributes none of their content.

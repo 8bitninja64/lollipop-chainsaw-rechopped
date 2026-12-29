@@ -43,7 +43,20 @@ if [ -n "$LOLLIPOP_MAX_GLIBC" ]; then
 fi
 put assets/gamecontrollerdb.txt gamecontrollerdb.txt
 put README.md README.md
+put KNOWN_ISSUES.md KNOWN_ISSUES.md
 put COPYING COPYING
+put recomp-hub.toml recomp-hub.toml   # the launcher's description of this game (docs/LAUNCHER.md)
+# RECOMP_HUB_DIR: an unpacked Recomp Hub release (tools/fetch_recomp_hub.py linux prints its folder),
+# shipped unmodified as the game's launcher. A release needs it; ./LollipopChainsaw --no-launcher plays without.
+if [ -n "$RECOMP_HUB_DIR" ]; then
+  for f in recomp-hub LICENSE THIRD_PARTY_NOTICES.txt; do
+    [ -f "$RECOMP_HUB_DIR/$f" ] || { echo "Recomp Hub folder: $f is missing" >&2; exit 1; }
+  done
+  put "$RECOMP_HUB_DIR/recomp-hub" launcher
+  put "$RECOMP_HUB_DIR/LICENSE" LICENSE-launcher.txt
+  put "$RECOMP_HUB_DIR/THIRD_PARTY_NOTICES.txt" THIRD_PARTY_NOTICES.txt
+  chmod +x "$out/launcher"
+else echo "warning: no RECOMP_HUB_DIR: this package has no launcher (not for a release)" >&2; fi
 
 # The kit: generator, scripts, export tables, configuration, module headers, simde.
 put "$generator" tools/XenonRecomp
@@ -85,9 +98,7 @@ rm -rf "$ztmp"
 # Licenses of the bundled components.
 put "$zig_dir/LICENSE" licenses/zig.txt
 put "$zig_dir/lib/libc/glibc/LICENSES" licenses/glibc-LICENSES.txt
-put third_party_licenses/LGPL-2.1.txt licenses/LGPL-2.1.txt
-put third_party_licenses/GPL-2.0.txt licenses/GPL-2.0.txt
-put third_party_licenses/Linux-syscall-note.txt licenses/Linux-syscall-note.txt
+for f in third_party_licenses/*; do put "$f" "licenses/$(basename "$f")"; done
 cat >> "$out/licenses/zig.txt" <<'EOF'
 
 tools/zig.tar.xz holds files of the unmodified Zig 0.17.0 release (https://ziglang.org), limited to
@@ -114,20 +125,22 @@ put "$xenon/thirdparty/xxHash/LICENSE" licenses/xenonrecomp/xxHash-LICENSE
 put "$xenon/thirdparty/tomlplusplus/LICENSE" licenses/xenonrecomp/tomlplusplus-LICENSE
 put "$xenon/thirdparty/fmt/LICENSE" licenses/xenonrecomp/fmt-LICENSE
 put "$xenon/thirdparty/libmspack/libmspack/COPYING.LIB" licenses/xenonrecomp/libmspack-COPYING.LIB
+put "$xenon/thirdparty/tiny-AES-c/unlicense.txt" licenses/xenonrecomp/tiny-AES-c-UNLICENSE.txt
 head -30 "$xenon/thirdparty/TinySHA1/TinySHA1.hpp" > "$out/licenses/xenonrecomp/TinySHA1-NOTICE.txt"
 cat > "$out/licenses/xenonrecomp/README.txt" <<'EOF'
 tools/XenonRecomp is hedge-dev's XenonRecomp (MIT, LICENSE.md) at the commit pinned in
 tools/setup_generator.py with the patches in tools/patches (GPLv3, from The Darkness Recomp),
 built with Clang. It links binutils' PowerPC disassembler (GPL-2.0-or-later; see COPYING at the
-top of this release), xxHash (BSD-2-Clause), toml++ (MIT), fmt (MIT), libmspack (LGPL-2.1)
-and TinySHA1 (ISC-style notice). Source: https://github.com/hedge-dev/XenonRecomp plus the
+top of this release), xxHash (BSD-2-Clause), toml++ (MIT), fmt (MIT), libmspack (LGPL-2.1),
+TinySHA1 (ISC-style notice) and tiny-AES-c (Unlicense). Source: https://github.com/hedge-dev/XenonRecomp plus the
 patches; tools/setup_generator.py reproduces the tree.
 EOF
 put "$simde/COPYING" licenses/simde/COPYING
 
 # Never ship anything derived from the game.
 bad=$(find "$out" \( -name 'lollipop_game.*' -o -name 'ppc_recomp.*.cpp' -o -name 'ppc_func_mapping.cpp' \
-      -o -name 'ppc_module.cpp' -o -name 'ppc_recomp_shared.h' -o -name '*.xex' -o -name '*.iso' -o -name 'LollipopChainsaw.ini' \))
+      -o -name 'ppc_module.cpp' -o -name 'ppc_recomp_shared.h' -o -name '*.xex' -o -name '*.iso' -o -name 'LollipopChainsaw.ini' \
+      -o -name 'menu.ttf' -o -name 'logo.png' -o -name 'background.jpg' \))
 [ -z "$bad" ] || { echo "refusing to package game-derived files: $bad" >&2; exit 1; }
 echo "packaged $out ($(du -sh "$out" | cut -f1))"
 tar -C "$(dirname "$out")" -cJf "$out-linux-x64.tar.xz" "$(basename "$out")"

@@ -175,7 +175,7 @@ std::vector<Item> buildItems() {
     add(toggle("Game", "Thong Mode", &Settings::thongMode));
     add(toggle("Game", "Update check", &Settings::updateCheck));
 
-    // Cheats (start off every session; money, purchases and unlocks persist through autosave).
+    // Cheats (kept in the ini; money, purchases and unlocks persist through autosave).
     add(cheat("Cheats", "Unlimited health", trainer::health));
     add(cheat("Cheats", "Full special meter", trainer::special));
     add(cheat("Cheats", "Unlimited medals", trainer::money));
@@ -222,6 +222,7 @@ const std::vector<Item>& items() {
 }
 
 std::mutex g_mutex;
+std::atomic<bool> g_saveCheats{false};  // a cheat was switched: written to the ini by applyPending
 std::vector<std::pair<int, int>> g_pending;  // item, choice (oldest first)
 
 // Side effects the F1 menu also performs when these change.
@@ -272,6 +273,7 @@ bool change(int index, int choice) {
     if (item.kind == Kind::Action || choice < 0 || choice >= int(item.choices.size())) return false;
     if (item.live) {
         item.set(editableSettings(), choice);  // touches only its own flag
+        g_saveCheats = true;
         return true;
     }
     std::lock_guard lock(g_mutex);
@@ -282,14 +284,17 @@ bool change(int index, int choice) {
 bool activate(int index) {
     if (index < 0 || index >= itemCount()) return false;
     const Item& item = items()[size_t(index)];
-    return item.kind == Kind::Action && item.run && item.run();
+    const bool ran = item.kind == Kind::Action && item.run && item.run();
+    if (ran && std::string(item.page) == "Cheats") g_saveCheats = true;  // Disable all cheats
+    return ran;
 }
 
 void applyPending(HWND window) {
+    const bool cheats = g_saveCheats.exchange(false);
     std::vector<std::pair<int, int>> pending;
     {
         std::lock_guard lock(g_mutex);
-        if (g_pending.empty()) return;
+        if (g_pending.empty() && !cheats) return;
         pending.swap(g_pending);
     }
     Settings& s = editableSettings();

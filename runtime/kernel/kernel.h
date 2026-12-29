@@ -193,7 +193,8 @@ void dumpThreads();
 // SuspendThread/ResumeThread: return the previous suspend count.
 uint32_t suspendThread(GuestThread& thread);
 uint32_t resumeThread(GuestThread& thread);
-// The per-user data folder (Windows %APPDATA%\LollipopChainsawRecomp, Linux $XDG_DATA_HOME/LollipopChainsawRecomp).
+// The per-user data folder (Windows %APPDATA%\LollipopChainsawRecomp, Linux $XDG_DATA_HOME/LollipopChainsawRecomp),
+// or user/ next to the program when a portable.txt lies there.
 std::filesystem::path userDataDirectory();
 
 // Kernel bring-up: loads the executable, data imports and the function table.

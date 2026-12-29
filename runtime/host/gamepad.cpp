@@ -273,7 +273,6 @@ const char* const* controllerControls(int& count) {
     return names.data();
 }
 
-const char* controllerInputName(int input) { return input >= 0 && input < kInputCount ? kInputs[input].label : "?"; }
 
 uint32_t controllerInputs(const VirtualPad& raw) {
     uint32_t pressed = 0;

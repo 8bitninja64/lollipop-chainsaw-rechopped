@@ -50,6 +50,9 @@ struct Settings {
     bool invertMouseY = false;
     int rumble = 100;             // controller vibration strength, percent (0 = off)
     int stickDeadzone = 0;        // extra radial deadzone of the controller sticks, percent (0 = the game's own)
+    // The trainer switches as saved ([cheats]); while playing host/trainer.h holds them.
+    bool cheatHealth = false, cheatSpecial = false, cheatMedals = false, cheatTickets = false;
+    bool cheatOneHit = false, cheatStages = false;
     // Keyboard bindings: controller control -> key names ("w", "space", "mouse1", ...).
     std::map<std::string, std::string> keys;
     // Controller remapping: game control -> the physical button driving it (Xbox names).

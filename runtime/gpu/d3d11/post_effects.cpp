@@ -93,7 +93,8 @@ float prepass(float4 position : SV_Position) : SV_Target {
     return farthest - nearest < 0.05 * nearest ? 4.0 / dot(1.0 / z, 1.0) : nearest;
 }
 
-// ---- 2. Ground-truth ambient occlusion (Jimenez et al. 2016), simplified from XeGTAO:
+// ---- 2. Ground-truth ambient occlusion (Jimenez et al. 2016), simplified from XeGTAO
+// (Copyright (C) 2016-2021, Intel Corporation; MIT, third_party_licenses/XeGTAO.txt):
 // in each slice through the view vector, the highest horizon on either side bounds the
 // visible arc, which is integrated against the normal's cosine. Output: visibility
 // (1 = open) and the view depth for the depth-aware passes. With indirect light
@@ -227,7 +228,8 @@ Texture2D<float> depthFull : register(t1);
 Texture2D<float2> occlusion : register(t2);
 Texture2D<float4> indirectLight : register(t3);
 float3 SceneAt(int2 p, int2 last) { return scene.Load(int3(clamp(p, 0, last), 0)).rgb; }
-// AMD FidelityFX CAS (MIT), without scaling: a 5-tap sharpen whose strength follows the
+// AMD FidelityFX CAS (Copyright (c) 2020 Advanced Micro Devices, Inc.; MIT,
+// third_party_licenses/FidelityFX-CAS.txt), without scaling: a 5-tap sharpen whose strength follows the
 // local contrast (soft minimum and maximum of the 3x3 neighborhood), so edges do not ring.
 float3 Cas(int2 p, int2 last) {
     float3 a = SceneAt(p + int2(-1, -1), last), b = SceneAt(p + int2(0, -1), last), c = SceneAt(p + int2(1, -1), last);

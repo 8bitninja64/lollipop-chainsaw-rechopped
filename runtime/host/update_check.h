@@ -38,7 +38,10 @@ struct Install {
 
 const char* version();     // this build's version ("dev" outside releases)
 const char* repository();  // "owner/name"
-void checkStart();         // background check (ignored while one runs)
+// Started by the launcher (RECOMPLAUNCHER=1): it installs every release itself, so the game neither
+// checks nor installs updates (never two updaters on one folder).
+bool launcherManaged();
+void checkStart();         // background check (ignored while one runs; never under the launcher)
 Release checkStatus();
 bool versionNewer(const std::string& latest, const std::string& current);
 // Whether `release` can be installed in place here; `why` says why not (the menu then offers

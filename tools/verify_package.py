@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 
 REQUIRED = (
-    "LollipopChainsaw.exe", "README.md", "COPYING", "WINDOWS_ALPHA.md",
+    "LollipopChainsaw.exe", "recomp-hub.toml", "README.md", "COPYING", "WINDOWS_ALPHA.md",
     "KNOWN_ISSUES.md", "build-info.json", "gamecontrollerdb.txt", "tools/XenonRecomp.exe",
     "tools/make_module.ps1", "tools/recompile.py", "tools/compile_module.py",
     "tools/xex_image.py", "tools/python.ps1", "tools/vsenv.ps1",
@@ -24,13 +24,18 @@ REQUIRED = (
     "vcruntime140.dll", "vcruntime140_1.dll", "licenses/imgui/LICENSE.txt",
     "licenses/ffmpeg/PROVENANCE.json", "licenses/ffmpeg/COPYING.LGPLv2.1",
     "licenses/xenonrecomp/LICENSE.md", "licenses/simde/COPYING",
-    "licenses/xenonrecomp/tiny-AES-c-UNLICENSE.txt",
+    "licenses/xenonrecomp/tiny-AES-c-UNLICENSE.txt", "licenses/sdl3/LICENSE.txt",
+    "licenses/README.md", "licenses/GPL-2.0.txt", "licenses/LGPL-2.1.txt", "licenses/FidelityFX-CAS.txt",
+    "licenses/XeGTAO.txt", "licenses/Xenia.txt", "licenses/SDL_GameControllerDB.txt",
 )
+# With the launcher (Recomp Hub, GPL-3.0-or-later) go its license and notices.
+LAUNCHER = ("launcher.exe", "LICENSE-launcher.txt", "THIRD_PARTY_NOTICES.txt")
 FORBIDDEN_EXT = {".iso", ".xex", ".xbe", ".xxx", ".upk", ".tfc", ".bik",
                  ".sav", ".obj", ".pdb", ".dmp", ".log", ".bmp", ".pem", ".key", ".pfx"}
 FORBIDDEN_NAME = re.compile(
     r"^(lollipop_game\..*|ppc_recomp.*|ppc_func_mapping\.cpp|ppc_module\.cpp|"
-    r"LollipopChainsaw\.ini|Coalesced.*\.bin|GlobalShaderCache.*\.bin|Xbox360TOC.*|\.env.*)$", re.I)
+    r"LollipopChainsaw\.ini|Coalesced.*\.bin|GlobalShaderCache.*\.bin|Xbox360TOC.*|\.env.*|"
+    r"menu\.ttf|logo\.png|background\.jpg)$", re.I)
 
 
 def audit(root):
@@ -49,6 +54,10 @@ def audit(root):
     for rel in REQUIRED:
         if rel not in inventory or not inventory[rel]["bytes"]:
             errors.append(f"Missing or empty required file: {rel}")
+    if any(rel in inventory for rel in LAUNCHER):
+        for rel in LAUNCHER:
+            if rel not in inventory or not inventory[rel]["bytes"]:
+                errors.append(f"The launcher is incomplete: {rel}")
     return errors, inventory
 
 

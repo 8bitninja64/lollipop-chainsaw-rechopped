@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 project(LollipopChainsawRecomp LANGUAGES CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
-    message(FATAL_ERROR "Lollipop Chainsaw Recomp requires 64-bit Windows or Linux")
+    message(FATAL_ERROR "Lollipop Chainsaw Rechopped requires 64-bit Windows or Linux")
 endif()
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR "Use Clang (Windows: the ClangCL toolset, -T ClangCL); generated code relies on Clang extensions")
@@ -82,6 +82,9 @@ add_library(LollipopRuntime OBJECT
     runtime/host/input.cpp
     runtime/host/gamepad.cpp
     runtime/host/overlay.cpp
+    runtime/host/menu_look.cpp runtime/host/pad_picture.cpp
+    runtime/host/launcher_art.cpp
+    runtime/host/launcher_link.cpp
     runtime/host/trainer.cpp
     runtime/host/thong_mode.cpp
     runtime/host/frame_pacing.cpp
@@ -222,6 +225,7 @@ list(APPEND LOLLIPOP_FFMPEG_DLLS "${CMAKE_SOURCE_DIR}/assets/gamecontrollerdb.tx
 
 add_executable(LollipopChainsaw app/main.cpp app/boot.cpp app/prepare_shaders.cpp)
 if(WIN32)
+    target_sources(LollipopChainsaw PRIVATE app/LollipopChainsaw.manifest)
     target_link_libraries(LollipopChainsaw PRIVATE LollipopRuntime comdlg32)
 else()
     target_link_libraries(LollipopChainsaw PRIVATE LollipopRuntime)
@@ -237,7 +241,8 @@ add_custom_command(TARGET LollipopChainsaw POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LOLLIPOP_FFMPEG_DLLS} "$<TARGET_FILE_DIR:LollipopChainsaw>")
 # Translated code recurses deeply on the host stack (Linux: guest threads get their own size).
 if(WIN32)
-    target_link_options(LollipopChainsaw PRIVATE /STACK:16777216 /DEBUG /OPT:REF /OPT:NOICF)
+    target_link_options(LollipopChainsaw PRIVATE /STACK:16777216 /DEBUG /OPT:REF /OPT:NOICF
+        /PDBALTPATH:%_PDB%)  # no build path of this PC in the shipped file
 endif()
 
 # Shader microcode tools.
