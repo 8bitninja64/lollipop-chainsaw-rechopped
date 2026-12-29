@@ -76,6 +76,8 @@ Copied from Tenchu Z (original code following Darkness's architecture).
   Resume/Quit); focusFirstOption() goes right before a page's first focusable widget.
   Controller remapping ([controller] in LollipopChainsaw.ini, gamepad.cpp remap()): the menu reads
   the physical buttons (gamepadRawState), the game the mapped ones.
+  F1 > Controls draws the pad itself (host/pad_picture.*): the lists beside it, a line to the chosen
+  control's button; a narrow window shows the lists only.
 - Launcher (docs/LAUNCHER.md; recomp-hub.toml; packages carry Recomp Hub unmodified as launcher.exe):
   `host/launcher_link.*` opens it instead of the game on a start without arguments and from F1 (it waits
   on RECOMP_HUB_RETURN or is started with --show-hub). Boot steps --prepare, --launcher-art,

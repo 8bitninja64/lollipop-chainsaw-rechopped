@@ -7,6 +7,7 @@
 #include "host/aspect.h"
 #include "host/launcher_link.h"
 #include "host/menu_look.h"
+#include "host/pad_picture.h"
 #include "host/trainer.h"
 #include "host/update_check.h"
 #include "gpu/shader_prepare.h"
@@ -648,42 +649,74 @@ bool drawControls(Settings& st) {
         anyPad = true;
     }
     if (!anyPad) ImGui::TextDisabled("No controller connected (Xbox, PlayStation, Switch and most others work).");
-    // Controller buttons (all controllers), by position on an Xbox pad.
-    ImGui::TextUnformatted("Controller buttons:");
+    // Controller buttons (all controllers), by position on an Xbox pad: the picture in the middle,
+    // the controls beside it, as on the launcher's page. Choosing one waits for its new button.
     int padCount = 0;
     const char* const* padControls = controllerControls(padCount);
-    // Tables without their own scrolling: the pane scrolls, and every Change button is
-    // a plain D-pad stop (a scrolling table is a child window the pad must enter first).
-    if (ImGui::BeginTable("pad", 3, ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn("control", ImGuiTableColumnFlags_WidthStretch, 1.2f);
-        ImGui::TableSetupColumn("button", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn("change", ImGuiTableColumnFlags_WidthFixed);
-        for (int i = 0; i < padCount; ++i) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted(controlLabel(padControls[i]));
-            ImGui::TableSetColumnIndex(1);
-            if (g_padCapture == i) {
-                ImGui::TextColored(kGold, "press a controller button (Esc cancels)");
-            } else {
-                const auto it = st.pad.find(padControls[i]);
-                const std::string input = it != st.pad.end() ? it->second : padControls[i];
-                int index = i;
-                for (int j = 0; j < padCount; ++j)
-                    if (input == padControls[j]) index = j;
-                ImGui::TextUnformatted(controllerInputName(index));
+    using namespace pad_picture;
+    static const int kLeftSide[] = {LB, LT, Back, LS, Up, Down, Left, Right};
+    static const int kRightSide[] = {A, B, X, Y, RB, RT, Start, RS};
+    constexpr int kRows = IM_ARRAYSIZE(kLeftSide);
+    auto assigned = [&](int control) {
+        const auto it = st.pad.find(padControls[control]);
+        if (it != st.pad.end())
+            for (int j = 0; j < padCount; ++j)
+                if (it->second == padControls[j]) return j;
+        return control;
+    };
+    if (padCount == Count) {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float avail = ImGui::GetContentRegionAvail().x, em = ImGui::GetFontSize();
+        const float rowHeight = em * 1.55f, step = rowHeight + em * 0.3f;
+        const bool roomy = avail > em * 32;  // a narrow window: the two lists only
+        const float side = roomy ? (std::max)(avail * 0.29f, em * 11.0f) : (avail - em) * 0.5f;
+        ImDrawList* list = ImGui::GetWindowDrawList();
+        int lit = -1;
+        bool litLeft = false;
+        float litY = 0;
+        for (int column = 0; column < 2; ++column) {
+            for (int row = 0; row < kRows; ++row) {
+                const int i = column ? kRightSide[row] : kLeftSide[row];
+                const ImVec2 at(column ? origin.x + avail - side : origin.x, origin.y + row * step);
+                ImGui::SetCursorScreenPos(at);
+                ImGui::PushID(1000 + i);
+                if (!column && !row) focusFirstOption();
+                if (ImGui::Button("##change", ImVec2(side, rowHeight)) && g_padCapture < 0) {
+                    g_padCaptureArmed = false;
+                    g_padCaptureSince = GetTickCount64();
+                    g_padCapture = i;
+                }
+                ImGui::PopID();
+                // The pad's or keyboard's choice counts before the mouse's.
+                const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+                if (g_padCapture == i || (g_padCapture < 0 && (focused || (lit < 0 && ImGui::IsItemHovered())))) {
+                    lit = i;
+                    litLeft = !column;
+                    litY = at.y + rowHeight * 0.5f;
+                }
+                const char* value = g_padCapture == i ? "..." : shortName(assigned(i));
+                const float textY = at.y + (rowHeight - em) * 0.5f;
+                list->AddText(ImVec2(at.x + style.FramePadding.x, textY), ImGui::GetColorU32(ImGuiCol_Text), controlLabel(padControls[i]));
+                list->AddText(ImVec2(at.x + side - style.FramePadding.x - ImGui::CalcTextSize(value).x, textY), ImGui::GetColorU32(kGold), value);
             }
-            ImGui::TableSetColumnIndex(2);
-            ImGui::PushID(1000 + i);
-            if (i == 0) focusFirstOption();
-            if (ImGui::SmallButton("Change") && g_padCapture < 0) {
-                g_padCaptureArmed = false;
-                g_padCaptureSince = GetTickCount64();
-                g_padCapture = i;
-            }
-            ImGui::PopID();
         }
-        ImGui::EndTable();
+        const char* hint = g_padCapture >= 0 ? "Press the new button on your controller. Esc cancels."
+                                             : "Choose a control, then press its new button on your controller.";
+        const float bottom = origin.y + kRows * step;
+        if (roomy) {
+            // Between the lists, and with the hint's three lines no taller than them (ultrawide).
+            const float middle = origin.x + side + em * 0.9f, space = avail - (side + em * 0.9f) * 2;
+            const float width = (std::min)(space, (kRows * step - em * 4.0f) / kHeight);
+            const ImVec2 at(middle + (space - width) * 0.5f, origin.y + em * 0.3f);
+            pad_picture::draw(list, at, width, lit < 0 ? -1 : assigned(lit),
+                              ImVec2(litLeft ? origin.x + side : origin.x + avail - side, litY));
+            const float hintTop = at.y + width * kHeight + em * 0.4f;
+            list->AddText(ImGui::GetFont(), em, ImVec2(at.x, hintTop), ImGui::GetColorU32(g_padCapture >= 0 ? kGold : rgb(menu_look::kMuted)),
+                          hint, nullptr, width);
+        }
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, bottom));
+        if (!roomy) ImGui::TextWrapped("%s", hint);
     }
     if (ImGui::Button("Reset controller to defaults")) {
         resetControllerDefaults();

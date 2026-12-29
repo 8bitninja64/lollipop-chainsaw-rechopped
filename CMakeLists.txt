@@ -82,7 +82,7 @@ add_library(LollipopRuntime OBJECT
     runtime/host/input.cpp
     runtime/host/gamepad.cpp
     runtime/host/overlay.cpp
-    runtime/host/menu_look.cpp
+    runtime/host/menu_look.cpp runtime/host/pad_picture.cpp
     runtime/host/launcher_art.cpp
     runtime/host/launcher_link.cpp
     runtime/host/trainer.cpp

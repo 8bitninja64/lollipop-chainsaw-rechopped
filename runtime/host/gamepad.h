@@ -15,8 +15,6 @@ bool gamepadRawState(uint32_t user, VirtualPad& out);
 // Controller remapping ([controller] in LollipopChainsaw.ini). The game controls and the physical
 // inputs share these names (Xbox layout; "lt"/"rt" are the triggers).
 const char* const* controllerControls(int& count);
-// Display name of an input or control ("A", "LT", "D-pad up", ...).
-const char* controllerInputName(int input);
 // Inputs pressed on a physical state, one bit per index of controllerControls.
 uint32_t controllerInputs(const VirtualPad& raw);
 // Re-reads the mapping from the settings.
