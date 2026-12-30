@@ -54,5 +54,25 @@ float4 ps(V i):SV_Target { return float4(frac(i.uv.x*16-.03125),0,0,1); }
         if(corrected || scale==1) CHECK(std::abs(first)<.00001f); else CHECK(first>.98f);
         printf("scale %.1f native %d first column %.7f\n",scale,corrected,first);
     }
+    // A driver whose interpolation rounds a step low (Mesa's lavapipe), modelled in the shader:
+    // the first column of a slice wraps to 1; with the bias every column keeps its value.
+    const char* lowShader="float4 ps(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target"
+                          "{ return float4(frac(uv.x*16-.03125-2e-6),0,0,1); }";
+    ComPtr<ID3DBlob> lowCode; ComPtr<ID3D11PixelShader> low;
+    CHECK(SUCCEEDED(D3DCompile(lowShader,strlen(lowShader),nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&lowCode,nullptr)));
+    CHECK(SUCCEEDED(device->CreatePixelShader(lowCode->GetBufferPointer(),lowCode->GetBufferSize(),nullptr,&low)));
+    context->PSSetShader(low.Get(),nullptr,0);
+    for(bool biased : {false,true}) {
+        D3D11_VIEWPORT viewport{biased?-lc::gpu::kColorLookupBias:0.0f,0,512,16,0,1};
+        context->RSSetViewports(1,&viewport); context->Draw(3,0);
+        context->CopyResource(readback.Get(),target.Get()); D3D11_MAPPED_SUBRESOURCE mapped{};
+        CHECK(SUCCEEDED(context->Map(readback.Get(),0,D3D11_MAP_READ,0,&mapped)));
+        int wrong=0;
+        for(int x=0;x<512;++x)
+            if(std::abs(static_cast<float*>(mapped.pData)[x*4]-(x%32)/32.0f)>.0005f) ++wrong;
+        context->Unmap(readback.Get(),0);
+        printf("low rounding, bias %d: %d wrong columns\n",biased,wrong);
+        CHECK(biased ? wrong==0 : wrong>=1);
+    }
     puts("PASS: native LUT texel centers at 720p, 1080p, 1440p and 4K; scaled negative control reproduces wrap");
 }

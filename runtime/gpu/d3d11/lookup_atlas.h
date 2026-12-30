@@ -10,4 +10,8 @@ inline bool isColorLookupAtlas(DXGI_FORMAT format, uint32_t samples, uint32_t de
     return format == DXGI_FORMAT_R8G8B8A8_UNORM && samples == 1 && !(depthControl & 2) &&
            xScale == 256 && yScale == -8 && xOffset == 256 && yOffset == 8;
 }
+// Each slice's first texel samples frac() at exactly 0. A driver that interpolates one rounding
+// step lower (Mesa's lavapipe) wraps it to 1: dark scene pixels turn bright red. Moving the table's
+// geometry this far left (pixels) keeps the coordinate above 0; colors change by < 0.1/255.
+inline constexpr float kColorLookupBias = 1.0f / 256;
 }

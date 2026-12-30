@@ -2975,8 +2975,9 @@ struct XenosBackend::Impl {
         // Enlarging the depth map without changing those weights mixes grids.
         const bool nativeShadow = nativeShadowMaps && firstTarget->depth && firstTarget->samples == 1 &&
                                   firstTarget->format == DXGI_FORMAT_R24G8_TYPELESS;
-        const bool nativeLookup = nativeShadow || isColorLookupAtlas(firstTarget->format, firstTarget->samples, depthControl,
-                                                     scale[0], scale[1], offset[0], offset[1]);
+        const bool colorLookup = isColorLookupAtlas(firstTarget->format, firstTarget->samples, depthControl,
+                                                    scale[0], scale[1], offset[0], offset[1]);
+        const bool nativeLookup = nativeShadow || colorLookup;
         firstTarget->nativeLookup = nativeLookup;
         // Ultrawide: 2D (the HUD after the scene composite; whole frames without one: menus,
         // movies, loading screens) is squeezed back to 16:9 around the picture's middle.
@@ -2996,6 +2997,7 @@ struct XenosBackend::Impl {
             offset[0] += 0.5f;
             offset[1] += 0.5f;
         }
+        if (colorLookup) offset[0] -= kColorLookupBias;
         if (aliased4x)
             for (int axis = 0; axis < 2; ++axis) {
                 scale[axis] *= 2;

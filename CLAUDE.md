@@ -589,6 +589,10 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
 - WSL testing (Ubuntu 26.04, lavapipe, WSLg): scripts in build/linux (build_runtime.sh,
   module_build.sh, run_title.sh with a control file; nav_hideout.txt). Copy saves into
   ~/.local/share/LollipopChainsawRecomp/content or the game starts at character creation.
+- Red speckles in dark areas on Linux (fixed 2026-12-30): UE3's color table pass (ps 39A07E9C5D75C16F, 512x16
+  atlas) takes frac() of a coordinate that is exactly 0 on each slice's first texel; lavapipe interpolates it
+  a rounding step lower and it wraps to 1. The pass is shifted by 1/256 pixel (lookup_atlas.h kColorLookupBias).
+  Red speckles again = look at this table first. tests/lookup_atlas.cpp models the rounding (WARP and hardware).
 - 2026-12-18 parity pass (WSL, lavapipe): title, menus, gameplay, Options > Recomp Settings (all
   pages), F12 (XDG Pictures folder via SDL_GetUserFolder), speakers = stereo (channels 3-6 silent),
   pause/mute in background, haze and fire-mask variants ("[d3d11] ps ... variant N ready") all work.
