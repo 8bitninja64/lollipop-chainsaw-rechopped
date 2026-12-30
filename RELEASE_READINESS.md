@@ -1,7 +1,8 @@
 # Release readiness
 
 Current: **v0.1.1-alpha** (Windows), v0.1.0-alpha plus the Discord and Buy me a coffee buttons in the
-F1 menu. Both are prereleases in the **private repository**, made at the owner's request and before a
+F1 menu. v0.1.1-alpha also has the first
+Linux package (Ubuntu 22.04 container, tested in WSL only). Both are prereleases in the **private repository**, made at the owner's request and before a
 full play test. The repository is not public.
 Publishing a release, a tag or the repository itself is the owner's decision; nothing does it
 automatically (GitHub Actions only runs when started by hand and only makes artifacts).
@@ -21,8 +22,8 @@ automatically (GitHub Actions only runs when started by hand and only makes arti
   review, not legal advice.
 - **Packages from a clean folder (2026-12-22).** Windows and Linux (WSL) packages unpacked into an empty
   folder, built the game code from the disc and started; the second start skipped the build.
-- **Launcher (2026-12-29).** Setup, code build, settings and Play on Windows. The Linux launcher itself
-  has not been run.
+- **Launcher (2026-12-29).** Setup, code build, settings and Play on Windows. On Linux (WSL, 2026-12-30)
+  it opens at the setup screen; its later steps have not been run there.
 
 ## Left before the repository goes public or a full release
 

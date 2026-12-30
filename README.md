@@ -16,7 +16,8 @@ is emulated instruction by instruction at run time. The runtime started as a cop
 ## Status: experimental
 
 All seven stages load, render and play in tests on Windows, but nobody has finished the whole
-campaign on this port yet. The current test version is v0.1.1-alpha for Windows:
+campaign on this port yet. The current test version is v0.1.1-alpha for Windows, with an
+experimental Linux package:
 [installation guide](WINDOWS_ALPHA.md), [known issues](KNOWN_ISSUES.md). What is left before a full
 release is in [RELEASE_READINESS.md](RELEASE_READINESS.md).
 

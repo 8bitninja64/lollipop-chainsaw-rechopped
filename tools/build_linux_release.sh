@@ -24,6 +24,7 @@ cmake --build "$bdir/xenonrecomp" --target XenonRecomp
 LOLLIPOP_DEPS_DIR="$bdir/deps" LOLLIPOP_DEPS_WORK="$bdir/deps-work" bash tools/setup_linux_deps.sh
 cmake -S "$src" -B "$bdir/runtime" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ \
   -DLOLLIPOP_GENERATED_DIR=/nonexistent -DLOLLIPOP_DEPS="$bdir/deps" \
-  -DLOLLIPOP_SIMDE_DIR="$bdir/xenonrecomp-src/thirdparty/simde"
+  -DLOLLIPOP_SIMDE_DIR="$bdir/xenonrecomp-src/thirdparty/simde" \
+  -DLOLLIPOP_MSPACK_DIR="$bdir/xenonrecomp-src/thirdparty/libmspack/libmspack/mspack"
 cmake --build "$bdir/runtime" --target LollipopChainsaw
 echo "built $bdir/runtime/LollipopChainsaw"

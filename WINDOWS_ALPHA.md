@@ -1,7 +1,7 @@
 # Installation (Windows)
 
-For the current test version, **v0.1.1-alpha** (Windows x64). Linux packages are
-built the same way but have not been tried on a real Linux PC; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+For the current test version, **v0.1.1-alpha** (Windows x64). The Linux package
+of the same version is experimental and has not been tried on a real Linux PC; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## Requirements
 
