@@ -17,7 +17,7 @@
 - **Installation:** the Windows package brings its own compiler and Python. The setup was tested with the
   installed developer tools hidden, but not on a PC that never had them.
 - **Controllers:** remapping was tested without a physical controller.
-- **Updates:** test versions marked "pre-release" on GitHub are not offered by the updater.
+- **Updates:** test versions marked "pre-release" on GitHub are not offered by the F1 menu's updater.
 - **Linux:** tested only under WSL with a software renderer (title, menus, gameplay, settings and
   the first-start code build). Not yet tried on a real Linux PC or Steam Deck. Linux packages
   bring their own compiler, so Python is the only extra tool they need.

@@ -51,7 +51,7 @@ Settings are in `LollipopChainsaw.ini` beside the program. Saves, the built game
 ## Updating
 
 The launcher and the F1 menu tell you about new releases and install them. Test versions marked
-"pre-release" are not offered: download them by hand, into a new folder. To take saves along, copy the `user`
+"pre-release" are not offered by default: download them by hand, into a new folder. To take saves along, copy the `user`
 folder and `LollipopChainsaw.ini` over. After an update the game code may be built again.
 
 ## Cheats
