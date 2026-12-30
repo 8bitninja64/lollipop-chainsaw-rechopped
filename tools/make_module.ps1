@@ -1,7 +1,8 @@
 # Builds only the game module (lollipop_game.dll) from default.xex: translate it with
-# XenonRecomp (tools/recompile.py), compile with clang-cl (tools/compile_module.py). The
+# XenonRecomp (tools/recompile.py), compile it (tools/compile_module.py). The
 # game's first start runs this on the player's PC; the runtime (LollipopChainsaw.exe) is not rebuilt.
-# Needs Python 3.11+ and Visual Studio 2022 Build Tools with C++ and its Clang compiler.
+# Releases carry Python and Zig (tools/bundle_windows_tools.py) and need nothing installed; a source
+# checkout uses Python 3.11+ and Visual Studio 2022 with C++ and its Clang compiler.
 #   powershell -ExecutionPolicy Bypass -File tools/make_module.ps1 -Xex <default.xex> [-Out <dll>] [-Work <dir>] [-PauseOnError]
 param(
   [string]$Xex = "build/xex/default.xex",
@@ -31,9 +32,22 @@ try {
   Write-Host "Lollipop Chainsaw: compiling the game code from your disc. This is done once."
   Write-Host ""
   Set-Location -LiteralPath $root
-  # Visual Studio's own Clang first: another LLVM on PATH may not match its C++ library.
-  . (Join-Path $PSScriptRoot "vsenv.ps1")
-  . (Join-Path $PSScriptRoot "python.ps1")
+  # A release's own tools first, whatever is installed on the machine.
+  . (Join-Path $PSScriptRoot "prerequisites.ps1")
+  if ($prerequisiteErrors.Count) { throw ($prerequisiteErrors -join "`n") }
+  $compilerArgs = @()
+  $compilerWork = Join-Path $Work "compiler"
+  if (Test-Path -LiteralPath $bundledCompiler) {
+    Write-Host "# Preparing the included compiler"
+    if (Test-Path -LiteralPath $compilerWork) { Remove-Item -LiteralPath $compilerWork -Recurse -Force }
+    Invoke-Logged { Invoke-Python tools/compile_module.py unpack-zig $bundledCompiler $compilerWork }
+    if ($LASTEXITCODE) { throw "Could not unpack the included compiler. Extract the release ZIP again." }
+    $zig = Join-Path $compilerWork "zig-x86_64-windows-0.17.1/zig.exe"
+    if (-not (Test-Path -LiteralPath $zig)) { throw "The included compiler is incomplete." }
+    $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $compilerWork "cache"
+    $env:ZIG_LOCAL_CACHE_DIR = Join-Path $compilerWork "local-cache"
+    $compilerArgs = @("--zig", $zig, "--winrt", (Join-Path $PSScriptRoot "winrt"))
+  }
 
   # Every unit is rewritten; units of another version must not be compiled in.
   $gen = Join-Path $Work "gen"
@@ -48,11 +62,11 @@ try {
   if (-not $simde) { throw "simde headers are missing (third_party\simde)." }
   $obj = Join-Path $Work "obj"
   Invoke-Logged { Invoke-Python tools/compile_module.py --gen $gen --out $Out --obj $obj `
-    --include "$root\runtime\guest" --include $simde --extra "$root\runtime\guest\module_rt.cpp" }
+    --include "$root\runtime\guest" --include $simde --extra "$root\runtime\guest\module_rt.cpp" @compilerArgs }
   if ($LASTEXITCODE) { throw "Compiling the game code failed." }
 
   # The sources and objects are only needed again after an update.
-  Remove-Item -LiteralPath $gen, $obj -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $gen, $obj, $compilerWork -Recurse -Force -ErrorAction SilentlyContinue
   Write-Host ("# Done in {0:N0} s: {1}" -f ((Get-Date) - $started).TotalSeconds, $Out)
 } catch {
   Write-Host ""

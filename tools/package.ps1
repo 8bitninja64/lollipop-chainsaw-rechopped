@@ -41,7 +41,7 @@ function Copy-To([string]$destination, [string[]]$sources) {
 
 # The runtime and the libraries it loads (the game module is built on the player's PC).
 Copy-To "." @("$BuildDir/LollipopChainsaw.exe", "assets/gamecontrollerdb.txt", "README.md", "COPYING",
-  "WINDOWS_ALPHA.md", "KNOWN_ISSUES.md")
+  "INSTALL.md", "KNOWN_ISSUES.md")
 # Explicit runtime dependencies: never sweep arbitrary local DLLs into a release.
 Copy-To "." @("SDL3.dll", "avcodec-tenchu-62.dll", "avformat-tenchu-62.dll",
   "avutil-tenchu-60.dll", "libwinpthread-1.dll" | ForEach-Object { Join-Path $BuildDir $_ })
@@ -64,7 +64,11 @@ if ($RecompHub) {
 
 # The kit: generator, scripts and export tables.
 Copy-To "tools" @($generator, "tools/recompile.py", "tools/xex_image.py", "tools/compile_module.py",
-  "tools/make_module.ps1", "tools/vsenv.ps1", "tools/python.ps1", "tools/setup_generator.py")
+  "tools/make_module.ps1", "tools/prerequisites.ps1", "tools/python.ps1", "tools/setup_generator.py")
+# Python and the compiler for the first start, so players install nothing (pinned, checked by SHA-256).
+. "$PSScriptRoot\python.ps1"
+Invoke-Python tools/bundle_windows_tools.py "$Out/tools"
+if ($LASTEXITCODE) { throw "Bundling the first-start tools failed." }
 Copy-To "tools/xbox" @("$tools/XenonUtils/xbox/xboxkrnl_table.inc", "$tools/XenonUtils/xbox/xam_table.inc")
 # The generator's corresponding source: the pinned upstream commit (tools/setup_generator.py) and these patches.
 Copy-To "tools/patches" @(Get-ChildItem "tools/patches/*" | ForEach-Object FullName)
@@ -102,6 +106,10 @@ Set-Content -LiteralPath "$Out/$licenses/xenonrecomp/README.txt" -Encoding ascii
   "TinySHA1 (ISC-style notice), and tiny-AES-c (Unlicense). Source: https://github.com/hedge-dev/XenonRecomp plus the",
   "patches; tools/setup_generator.py reproduces the tree.")
 Copy-To "$licenses/simde" @("$simde/COPYING")
+# The first start's tools. Python's own license is in tools/python/LICENSE.txt; Zig's archive keeps every
+# license inside, the ones of what ends up in or beside the compiled game code are also put here.
+Invoke-Python tools/bundle_windows_tools.py "$Out/$licenses" --licenses
+if ($LASTEXITCODE) { throw "Copying the first-start tools' licenses failed." }
 Copy-To "$licenses" @("third_party_licenses/README.md", "third_party_licenses/GPL-2.0.txt", "third_party_licenses/LGPL-2.1.txt",
   "third_party_licenses/FidelityFX-CAS.txt", "third_party_licenses/XeGTAO.txt", "third_party_licenses/Xenia.txt",
   "third_party_licenses/SDL_GameControllerDB.txt")
@@ -136,12 +144,12 @@ if ($BuildReceipt) {
 }
 $buildInfo | ConvertTo-Json | Set-Content -LiteralPath "$Out/build-info.json" -Encoding UTF8
 
-# Never ship anything derived from the game.
+# Never ship anything derived from the game. The one object file is MinGW-w64's DLL startup code.
+$startup = Join-Path (Resolve-Path -LiteralPath $Out).Path "tools\winrt\dllcrt2.obj"
 $forbidden = '^(lollipop_game\.(dll|lib|exp|pdb)|ppc_recomp\.\d+\.cpp|ppc_func_mapping\.cpp|ppc_module\.cpp|ppc_recomp_shared\.h|default\.xex|LollipopChainsaw\.ini)$'
-$bad = Get-ChildItem -Recurse -File $Out | Where-Object { $_.Name -match $forbidden -or $_.Extension -in ".iso", ".xex", ".obj", ".pdb" }
+$bad = Get-ChildItem -Recurse -File $Out | Where-Object { $_.FullName -ne $startup } | Where-Object { $_.Name -match $forbidden -or $_.Extension -in ".iso", ".xex", ".obj", ".pdb" }
 if ($bad) { throw "Refusing to package game-derived files: $($bad.FullName -join ', ')" }
 
-. "$PSScriptRoot\python.ps1"
 Invoke-Python tools/verify_package.py $Out --write-manifest
 if ($LASTEXITCODE) { throw "Package verification failed." }
 Invoke-Python tools/verify_package.py $Out

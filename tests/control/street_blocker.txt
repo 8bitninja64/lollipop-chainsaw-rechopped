@@ -1,4 +1,4 @@
-# Reproduces the street-section blocker (ASTRA_HANDOFF.md 3.1). Run from the folder that holds
+# Reproduces the street-section blocker (docs/history/ASTRA_HANDOFF.md 3.1). Run from the folder that holds
 # a shots/ directory: LOLLIPOP_CONTROL=tests/control/street_blocker.txt LollipopChainsaw.exe <iso>
 # Boot route, random combat until the courtyard fight ends, then no input; shots every 3 s.
 wait 45000

@@ -1,4 +1,4 @@
-"""Audit an unpacked Windows alpha kit and verify its SHA-256 inventory.
+"""Audit an unpacked Windows package and verify its SHA-256 inventory.
 
 No game data is read. Run with --write-manifest only while assembling a kit.
 This is a packaging guard, not a copyright, secrets or license clearance.
@@ -10,10 +10,12 @@ from pathlib import Path
 import re
 
 REQUIRED = (
-    "LollipopChainsaw.exe", "recomp-hub.toml", "README.md", "COPYING", "WINDOWS_ALPHA.md",
+    "LollipopChainsaw.exe", "recomp-hub.toml", "README.md", "COPYING", "INSTALL.md",
     "KNOWN_ISSUES.md", "build-info.json", "gamecontrollerdb.txt", "tools/XenonRecomp.exe",
     "tools/make_module.ps1", "tools/recompile.py", "tools/compile_module.py",
-    "tools/xex_image.py", "tools/python.ps1", "tools/vsenv.ps1",
+    "tools/xex_image.py", "tools/python.ps1", "tools/prerequisites.ps1", "tools/bundled-tools.txt",
+    "tools/zig.zip", "tools/winrt/link.txt", "tools/winrt/dllcrt2.obj",
+    "tools/python/python.exe", "tools/python/LICENSE.txt", "licenses/zig.txt",
     "tools/setup_generator.py", "config/lollipop.toml",
     "config/lollipop_switch_tables.toml", "config/lollipop_switch_tables_manual.toml",
     "config/overrides.txt", "runtime/guest/module_abi.h",
@@ -32,6 +34,8 @@ REQUIRED = (
 LAUNCHER = ("launcher.exe", "LICENSE-launcher.txt", "THIRD_PARTY_NOTICES.txt")
 FORBIDDEN_EXT = {".iso", ".xex", ".xbe", ".xxx", ".upk", ".tfc", ".bik",
                  ".sav", ".obj", ".pdb", ".dmp", ".log", ".bmp", ".pem", ".key", ".pfx"}
+# The one object file allowed: MinGW-w64's DLL startup code (tools/bundle_windows_tools.py).
+ALLOWED = {"tools/winrt/dllcrt2.obj"}
 FORBIDDEN_NAME = re.compile(
     r"^(lollipop_game\..*|ppc_recomp.*|ppc_func_mapping\.cpp|ppc_module\.cpp|"
     r"LollipopChainsaw\.ini|Coalesced.*\.bin|GlobalShaderCache.*\.bin|Xbox360TOC.*|\.env.*|"
@@ -47,7 +51,7 @@ def audit(root):
             continue
         if not path.is_file() or rel == "package-manifest.json":
             continue
-        if path.suffix.lower() in FORBIDDEN_EXT or FORBIDDEN_NAME.match(path.name):
+        if rel not in ALLOWED and path.suffix.lower() in FORBIDDEN_EXT or FORBIDDEN_NAME.match(path.name):
             errors.append(f"Forbidden file: {rel}")
         inventory[rel] = {"bytes": path.stat().st_size,
                           "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}

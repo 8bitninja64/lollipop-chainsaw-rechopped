@@ -4,7 +4,7 @@ These files preserve research, not accepted runtime changes. CMake and packaging
 do not consume this directory.
 
 `shader-stall-timing.patch` records the opt-in `LOLLIPOP_PAUSE_SHADER_STALLS=1`
-experiment described in [the project handoff](../PROJECT_HANDOFF.md). Inspect it
+experiment described in [the project handoff](../history/PROJECT_HANDOFF.md). Inspect it
 and use a separate checkout before applying it. `git apply --check` checks its
 applicability; it does not establish correctness. It changes engine time accounting,
 audio pause behavior and the normal foreground request. Audio sync, fixed-step

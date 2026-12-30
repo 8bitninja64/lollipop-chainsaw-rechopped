@@ -52,7 +52,8 @@ constexpr const char* kKitFiles[] = {
 // Needed to build a module, not part of the stamp.
 constexpr const char* kKitTools[] = {
 #ifdef _WIN32
-    "tools/XenonRecomp.exe", "tools/make_module.ps1", "tools/vsenv.ps1", "tools/python.ps1"};
+    "tools/XenonRecomp.exe", "tools/make_module.ps1", "tools/prerequisites.ps1",
+    "tools/python.ps1"};
 #else
     "tools/XenonRecomp", "tools/make_module.sh"};
 #endif
@@ -394,9 +395,8 @@ bool loadModule(const GameSource& source) {
     if (!updating && !GetEnvironmentVariableW(L"LOLLIPOP_AUTO_BUILD", nullptr, 0) &&
         MessageBoxW(nullptr,
                     L"Lollipop Chainsaw needs to compile the game code from your disc. This is done once and takes "
-                    L"a few minutes (about 2 on an 8-core PC, longer on fewer cores).\n\n"
-                    L"Requirements: Python 3.11 or newer, and Visual Studio 2022 Build Tools with "
-                    L"'Desktop development with C++' and 'C++ Clang tools for Windows'.\n\nCompile now?",
+                    L"about 5 to 10 minutes, depending on your processor.\n\n"
+                    L"Everything it needs comes with the game. Compile now?",
                     L"Lollipop Chainsaw Rechopped - first start", MB_YESNO | MB_ICONINFORMATION) != IDYES)
         return false;
 
@@ -693,9 +693,6 @@ int prepareForLauncher(int argc, wchar_t** argv) {
 #endif
     std::filesystem::remove(xexPath, error);
     if (!ok) {
-#ifdef _WIN32
-        say("Compiling needs Python 3.11 or newer, and Visual Studio 2022 or its Build Tools with C++ and Clang (README.md).");
-#endif
         say("Compiling the game code failed. All of its output is in " + utf8(work / L"build.log"));
         return 1;
     }

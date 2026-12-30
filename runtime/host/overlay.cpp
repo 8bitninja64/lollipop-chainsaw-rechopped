@@ -653,7 +653,7 @@ void drawShaderPreparation() {
     ImGui::Separator();
     ImGui::TextColored(kGold, "Shader preparation");
     ImGui::TextWrapped("Compiles every shader on the disc once, so a stage does not stutter the first "
-                       "time it shows new effects. About 15 minutes and 450 MB; it runs in the background "
+                       "time it shows new effects. About 15 to 20 minutes and up to 600 MB; it runs in the background "
                        "while you play (expect a little stutter until it finishes).");
     const auto p = prep::progress();
     const bool active = p.state == prep::State::Reading || p.state == prep::State::Compiling;

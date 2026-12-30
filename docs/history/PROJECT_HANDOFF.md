@@ -1,7 +1,7 @@
 # Project handoff — 2026-10-31 (updated 2026-12-15)
 
-> History. Current state: [README.md](../README.md), [KNOWN_ISSUES.md](../KNOWN_ISSUES.md) and
-> [CLAUDE.md](../CLAUDE.md).
+> History. Current state: [README.md](../../README.md), [KNOWN_ISSUES.md](../../KNOWN_ISSUES.md) and
+> [CLAUDE.md](../../CLAUDE.md).
 
 ## 2026-12-15 (evening): non-volatile register locals, from ReXGlue's analysis (branch `register-locals`)
 
@@ -92,7 +92,7 @@ cache compiled one vertex/pixel pair at a time while the worker pool idled.
   (Quick-only as a permanent tier stays rejected: 3.4x instructions.)
 - Waits left (~14 s): split evenly between vertex and pixel shaders, mostly
   compiles a worker had already started from the lookahead when the draw came.
-- Disc prefetch tried and archived ([experiments/disc-shader-prefetch.patch](experiments/disc-shader-prefetch.patch)):
+- Disc prefetch tried and archived ([experiments/disc-shader-prefetch.patch](../experiments/disc-shader-prefetch.patch)):
   each package's SeekFreeShaderCache holds XMemCompress (LZX) groups of shader
   containers; extraction is exact (211 of the route's 212 pixel shaders are in the
   opened packages), but only ~4% of a package's 1-2k pixel shaders are used, so
@@ -156,7 +156,7 @@ This does not prove correct audio synchronization, all engine clocks, or accepta
 first-run performance. Long compilation stalls remain even when time is excluded.
 
 The exact handwritten experiment is archived in
-[experiments/shader-stall-timing.patch](experiments/shader-stall-timing.patch).
+[experiments/shader-stall-timing.patch](../experiments/shader-stall-timing.patch).
 It is not applied, built, packaged or enabled by normal builds. The foreground
 activation experiment is included in the patch; Windows can reject that request,
 so it is not an established cure for background frame-rate caps.

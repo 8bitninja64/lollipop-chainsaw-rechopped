@@ -1,7 +1,7 @@
 # Stage 00 investigation and development status
 
 > History, written while Stage 00 was being repaired. Current state: [README.md](README.md) and
-> [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+> [KNOWN_ISSUES.md](../../KNOWN_ISSUES.md).
 
 ## 2026-10-30: black event flashes / black metallic pickups
 

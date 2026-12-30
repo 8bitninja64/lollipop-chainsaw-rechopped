@@ -1,55 +1,39 @@
-# Release readiness
+# Making a release
 
-Current: **v0.1.1-alpha** (Windows), v0.1.0-alpha plus the Discord and Buy me a coffee buttons in the
-F1 menu. v0.1.1-alpha also has the first
-Linux package (Ubuntu 22.04 container, tested in WSL only). Both are prereleases in the **private repository**, made at the owner's request and before a
-full play test. The repository is not public.
-Publishing a release, a tag or the repository itself is the owner's decision; nothing does it
-automatically (GitHub Actions only runs when started by hand and only makes artifacts).
+Releases are made by hand. GitHub Actions only runs when it is started by hand, and only makes artifacts. A tag, a release
+or a push happens only when the owner says so.
 
-## Done
+1. Choose the version and commit everything. Build from a clean clone, so nothing old gets in.
+2. Windows, in the clone:
 
-- **History audit (2026-12-29).** Every version of every file in all commits and pull requests (689
-  blobs, 115 commits), all commit messages and pull request texts: no game files or data, no
-  generated game code, no keys or tokens, no binary files.
-- **Commit addresses (2026-12-30).** Every commit uses a noreply address. The project moved to a fresh
-  repository for this; pull requests 1-15 mentioned in the history are not here.
-- **License review (2026-12-29).** Every component in the packages has its license text; the list is
-  [third_party_licenses/README.md](third_party_licenses/README.md). The missing notices (FidelityFX
-  CAS, XeGTAO, Xenia's export tables, SDL_GameControllerDB, and inside the Linux package dxbc-spirv,
-  libdisplay-info and tiny-AES-c) were added, and `tools/verify_package.py` refuses a Windows
-  package without them. The executable no longer carries a build path. This is an engineering
-  review, not legal advice.
-- **Packages from a clean folder (2026-12-22).** Windows and Linux (WSL) packages unpacked into an empty
-  folder, built the game code from the disc and started; the second start skipped the build.
-- **Launcher (2026-12-29).** Setup, code build, settings and Play on Windows. On Linux (WSL, 2026-12-30)
-  it opens at the setup screen; its later steps have not been run there.
+   ```powershell
+   $env:LOLLIPOP_VERSION = 'v0.0.0'
+   powershell -ExecutionPolicy Bypass -File tools/build.ps1 -SkipRecomp -Target LollipopChainsaw
+   powershell -ExecutionPolicy Bypass -File tools/package.ps1 -RecompHub (python -I tools/fetch_recomp_hub.py windows) -Zip
+   powershell -ExecutionPolicy Bypass -File tools/test_standalone_windows.ps1 -Package dist/LollipopChainsaw
+   ```
 
-## Left before the repository goes public or a full release
+3. Linux, in an Ubuntu 22.04 container, or it will not start on older systems:
 
-1. **Final package** (done for v0.1.0-alpha and v0.1.1-alpha on Windows) from a clean checkout of the chosen commit: the official Recomp Hub release, a real
-   version number (F1 > About must show it), `verify_package.py` passing, SHA-256 noted.
-2. **Owner play test of that package**: new game, the opening cinematic, save, load, a real
-   controller with one button remapped, pause, settings; then a full playthrough or testers for it.
-3. **A PC that never had the build tools**: the messages for missing Python / Visual Studio parts.
-4. **Linux**: a real PC or Steam Deck. The package must come from the Ubuntu 22.04 container
-   (`tools/build_linux_release.sh`; GitHub Actions or Docker), or it will not start on older systems.
-5. **Owner approval** for each release, made by hand. The in-game updater only sees full
-   releases, not prereleases.
+   ```bash
+   podman run --rm -e LOLLIPOP_VERSION=v0.0.0 -v "$PWD:/src" -v "$PWD/build/linux-release:/build" \
+     ubuntu:22.04 sh /src/tools/build_linux_release.sh /src /build
+   RECOMP_HUB_DIR=$(python3 -I tools/fetch_recomp_hub.py linux) LOLLIPOP_MAX_GLIBC=2.35 \
+     sh tools/package_linux.sh build/linux-release
+   ```
 
-## Candidate commands (after selecting a clean source revision)
+4. Unpack both packages into empty folders and test them with a new profile: setup in the launcher, play a level, save,
+   load, settings. F1 > About must show the version. Never test with a player's own saves.
+5. Run `python -m unittest discover -s tests -p "test_*.py"`.
+6. Publish the packages with their `.sha256` files, download them again and check them.
 
-```powershell
-$env:LOLLIPOP_VERSION = 'v0.1.1-alpha'
-# Use a new build directory so an older cached version cannot leak into the binary.
-powershell -ExecutionPolicy Bypass -File tools/build.ps1 -SkipRecomp -BuildDir build/windows-alpha -Target LollipopChainsaw
-python -m unittest discover -s tests -p test_release_package.py -v
-powershell -ExecutionPolicy Bypass -File tools/package.ps1 -BuildDir build/windows-alpha -RecompHub (python -I tools/fetch_recomp_hub.py windows) -Out dist/alpha-candidate -Zip
-python tools/verify_package.py dist/alpha-candidate
-```
+The in-game updater offers full releases only, not pre-releases.
 
-After extraction, run the verifier from the source checkout against the extracted
-folder. For a private fresh-profile smoke test, set `LOLLIPOP_USER_DIR` to a new
-absolute test directory before launching the extracted EXE. Unset `LOLLIPOP_MODULE`,
-`LOLLIPOP_CONTROL` and diagnostic environment overrides. Never replace the owner's
-normal save directory. Archive the exact ZIP/hash only after these gates pass.
+`tools/verify_package.py` and `tools/package_linux.sh` refuse packages with game data, generated game code or
+missing license texts. The licenses are listed in [third_party_licenses](third_party_licenses/README.md).
+
+## Never tested so far
+
+- A full playthrough from start to end.
+- A real Linux PC or Steam Deck.
+- Hardware other than one laptop (i7-10750H, RTX 3070 Laptop).

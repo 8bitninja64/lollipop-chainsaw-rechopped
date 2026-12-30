@@ -110,7 +110,7 @@ driver_sensitive = false
 
 [shaders.prepare]
 args = ["--compile-shaders", "--disc={input:game}"]
-label = "About 15 minutes and 450 MB, once"
+label = "About 15 to 20 minutes and up to 600 MB, once"
 progress = "lines"
 
 [diagnostics]

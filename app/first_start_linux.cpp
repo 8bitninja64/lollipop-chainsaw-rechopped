@@ -241,7 +241,7 @@ bool build(const std::string& script, const std::string& xexPath, const std::str
     }
     std::vector<std::string> lines = wrap(
         "Before the first game, Lollipop Chainsaw compiles the game code from your disc. This happens once and "
-        "takes several minutes (on a Steam Deck about fifteen).\n\n"
+        "takes several minutes, longer on a Steam Deck.\n\n"
         "Everything it needs comes with the game, apart from python3, which SteamOS and desktop Linux "
         "include.",
         kCols);

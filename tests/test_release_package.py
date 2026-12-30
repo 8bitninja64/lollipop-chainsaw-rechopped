@@ -44,6 +44,9 @@ class PackageTests(unittest.TestCase):
                 errors, _ = package.audit(self.root)
                 self.assertTrue(any("Forbidden file" in x for x in errors))
                 path.unlink()
+        nested = self.root / "tools/winrt/ppc_recomp.0.obj"
+        nested.write_bytes(b"fixture")
+        self.assertTrue(any("Forbidden file" in x for x in package.audit(self.root)[0]))
 
     def test_missing_dependency(self):
         (self.root / "SDL3.dll").unlink()

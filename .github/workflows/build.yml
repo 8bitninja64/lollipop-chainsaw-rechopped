@@ -9,13 +9,16 @@ on:
         description: Also build the Linux artifact
         type: boolean
         default: false
+      version:
+        description: Version shown in F1 > About (a release tag such as v1.2.3, or dev)
+        type: string
+        default: dev
 
 permissions:
   contents: read
 
-# CI artifacts remain development builds until a candidate revision is approved.
 env:
-  LOLLIPOP_VERSION: dev
+  LOLLIPOP_VERSION: ${{ inputs.version }}
 
 jobs:
   windows:

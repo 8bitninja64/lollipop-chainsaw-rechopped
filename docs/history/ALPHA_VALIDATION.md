@@ -1,7 +1,7 @@
 # Windows alpha candidate validation (history)
 
-> A record of one withdrawn candidate from October 2026. Current state: [KNOWN_ISSUES.md](KNOWN_ISSUES.md)
-> and [RELEASE_READINESS.md](RELEASE_READINESS.md).
+> A record of one withdrawn candidate from October 2026. Current state: [KNOWN_ISSUES.md](../../KNOWN_ISSUES.md)
+> and [RELEASE_READINESS.md](../../RELEASE_READINESS.md).
 
 Publication status: **WITHDRAWN — failed owner testing**. The v0.1.0-alpha
 candidate has a reported black first-person bicycle sequence and severe frame-time

@@ -1,8 +1,7 @@
 # Lollipop Chainsaw Rechopped: working notes
 
-Current status and continuation instructions: [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md)
-(2026-10-31). GitHub master now includes the later working renderer fixes. The old
-local alpha ZIP is withdrawn. Archived timing experiments are not active fixes.
+Current state: [README.md](README.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md); releases:
+[RELEASE_READINESS.md](RELEASE_READINESS.md); older work logs: [docs/history](docs/history/README.md).
 
 Xbox 360 static recomp (XenonRecomp) to a native Windows port, following The
 Darkness Recomp (reference clone: `../_Tools/DarknessRecomp_ref`, GPLv3, so this
@@ -121,9 +120,14 @@ builds when build/generated has sources). Run `<build>/LollipopChainsaw.exe game
 `LollipopChainsaw.exe <iso>`. Env: `LOLLIPOP_TRACE=thread,file,io,xam,mem,mmio,dbg,swap` (or `all`),
 `LOLLIPOP_EXIT_AFTER_FRAMES=N`, `LOLLIPOP_MODULE=<dll>`, `LOLLIPOP_DISC=<iso>`, `LOLLIPOP_AUTO_BUILD=1`
 (skip the first-start prompt). Release: tools/package.ps1 -Zip; the first start of a release
-runs tools/make_module.ps1 (recompile.py --strict + compile_module.py, about 110 s here).
+runs tools/make_module.ps1 (recompile.py --strict + compile_module.py) with the package's own Python and
+Zig (tools/bundle_windows_tools.py, from Tenchu Z): 468 s here under load against 965 s before -g0 (Zig emits
+debug information by default) and the prebuilt runtime libraries in tools/winrt (Zig otherwise builds libc++ and
+MinGW-w64 on the player's PC at link time, ~5 min; the link now runs zig lld-link directly). Compiling takes
+1.4x clang-cl's time; the game runs equally fast (92.5 against 89.6 fps, 2x2 runs, 2026-12-30). Tests that
+strip the environment must keep PATHEXT, or PowerShell silently runs no program.
 Patches are byte-exact (.gitattributes): Git for Windows' autocrlf broke them in clones.
-GitHub: github.com/8bitninja64/lollipop-chainsaw-rechopped (private, branch master). The build
+GitHub: github.com/8bitninja64/lollipop-chainsaw-rechopped (branch master). The build
 workflow (inherited from Tenchu Z) runs on pushes to `main` and on `v*` tags, so it does not run for
 master pushes. FFmpeg for builds is Tenchu Z's `deps-ffmpeg-n8.1.2-1` pre-release asset (public
 TenchuZ-PC repo), pinned by SHA-256 in tools/fetch_ffmpeg.py.
@@ -369,7 +373,7 @@ textures to build/resolved; `LOLLIPOP_PROF=start,seconds` with trace `prof`;
   A 120 cap still averages ~109 (the CP limiter's sleep costs headroom); pacing in VdSwap on the
   game thread instead was worse (97). Runs vary +-10% here: alternate A/B builds. Remaining CP
   cost: PM4 execute, D3D11 call overhead, texture lookups/watchPages.
-  Register locals gave +14%, PGO +2-3% (not adopted): docs/PROJECT_HANDOFF.md.
+  Register locals gave +14%, PGO +2-3% (not adopted): docs/history/PROJECT_HANDOFF.md.
 - Resolved textures keep up to 4 earlier layouts per address (ResolvedTexture::variants): the title
   resolves several textures to one address every frame (0BB20000: 352x182 FP16 bloom, 128x128 R32F,
   1280x720 RGBA8; 0B3F0000: 10:10:10:2 and FP16), and recreating them cost 3-30 ms per resolve at

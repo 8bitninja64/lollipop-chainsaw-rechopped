@@ -13,7 +13,7 @@ cr_as_local = true
 non_argument_as_local = false
 # Non-volatile registers (r14-r31, f14-f31, v14-v31, v64-v127) are C++ locals the host
 # compiler keeps in registers: about 14% more FPS on the game thread. Safe only with the
-# function sizes and share_registers below (docs/PROJECT_HANDOFF.md, 2026-12-15).
+# function sizes and share_registers below (docs/history/PROJECT_HANDOFF.md, 2026-12-15).
 non_volatile_as_local = true
 # Compiler register save/restore helpers (tools/find_abi_helpers.py).
 savegprlr_14_address = 0x82BD5A80

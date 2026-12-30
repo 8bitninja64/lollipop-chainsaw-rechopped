@@ -1,4 +1,4 @@
-name: Windows alpha bug report
+name: Bug report
 description: Report a reproducible runtime, rendering or installation problem
 body:
   - type: markdown
@@ -7,13 +7,13 @@ body:
   - type: input
     id: build
     attributes:
-      label: Build version and commit
+      label: Version (F1 > About)
     validations:
       required: true
   - type: textarea
     id: hardware
     attributes:
-      label: Windows, CPU, GPU and driver version
+      label: Windows or Linux version, CPU, GPU and driver version
     validations:
       required: true
   - type: textarea

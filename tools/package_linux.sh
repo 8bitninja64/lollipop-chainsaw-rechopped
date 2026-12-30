@@ -44,6 +44,7 @@ fi
 put assets/gamecontrollerdb.txt gamecontrollerdb.txt
 put README.md README.md
 put KNOWN_ISSUES.md KNOWN_ISSUES.md
+put INSTALL.md INSTALL.md
 put COPYING COPYING
 put recomp-hub.toml recomp-hub.toml   # the launcher's description of this game (docs/LAUNCHER.md)
 # RECOMP_HUB_DIR: an unpacked Recomp Hub release (tools/fetch_recomp_hub.py linux prints its folder),
@@ -144,4 +145,5 @@ bad=$(find "$out" \( -name 'lollipop_game.*' -o -name 'ppc_recomp.*.cpp' -o -nam
 [ -z "$bad" ] || { echo "refusing to package game-derived files: $bad" >&2; exit 1; }
 echo "packaged $out ($(du -sh "$out" | cut -f1))"
 tar -C "$(dirname "$out")" -cJf "$out-linux-x64.tar.xz" "$(basename "$out")"
+(cd "$(dirname "$out")" && sha256sum "$(basename "$out")-linux-x64.tar.xz" > "$(basename "$out")-linux-x64.tar.xz.sha256")
 echo "archived $out-linux-x64.tar.xz ($(du -h "$out-linux-x64.tar.xz" | cut -f1))"

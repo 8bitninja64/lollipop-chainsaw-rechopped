@@ -51,9 +51,9 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1 -RecompHub (python -I
 
 produces `dist/LollipopChainsaw-windows-x64.zip`: the runtime, its DLLs and the kit the first start
 uses to compile the game module. It never contains game code or data. On a player's first start the
-runtime asks for the disc, verifies the executable hash and runs `tools/make_module.ps1` (needs Python
-and the Visual Studio Clang tools on that PC). Verified on 2026-10-30 from a clean unzip in a path with
-spaces, brackets and non-ASCII characters (about 7 minutes on the test laptop).
+runtime asks for the disc, verifies the executable hash and runs `tools/make_module.ps1` with the Python and
+Zig compiler in the package (`tools/bundle_windows_tools.py`: official releases, pinned by SHA-256), so players
+install nothing. `tools/test_standalone_windows.ps1` checks that. Releases: [RELEASE_READINESS.md](RELEASE_READINESS.md).
 
 ### Generator patches
 

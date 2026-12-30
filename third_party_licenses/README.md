@@ -21,5 +21,7 @@ subfolders there hold the texts of the bundled libraries.
 | dxbc-spirv, libdisplay-info (Linux) | inside DXVK | MIT | `dxbc-spirv.txt`, `libdisplay-info.txt` |
 | vkd3d-shader (Linux, patched) | library | LGPL-2.1-or-later | `vkd3d/` in packages |
 | Zig with libc++, glibc and Linux headers (Linux) | `tools/zig.tar.xz` | MIT, Apache-2.0 with LLVM exception, LGPL-2.1-or-later, GPL-2.0 with syscall note | `zig.txt`, `glibc-LICENSES.txt`, `LGPL-2.1.txt`, `GPL-2.0.txt`, `Linux-syscall-note.txt` |
+| Zig with libc++, libc++abi, libunwind and MinGW-w64 (Windows) | `tools/zig.zip`, and `tools/winrt` built from it | MIT, Apache-2.0 with LLVM exception, MinGW-w64's terms | `zig.txt`; every other text is inside the archive |
+| Python (Windows) | `tools/python` | PSF-2.0 and the licenses of what it includes | `tools/python/LICENSE.txt` |
 | Microsoft Visual C++ runtime (Windows) | `msvcp140.dll`, `vcruntime140*.dll` | Microsoft's redistributable terms, unmodified | |
 | Recomp Hub (the launcher) | `launcher` | GPL-3.0-or-later | `LICENSE-launcher.txt`, `THIRD_PARTY_NOTICES.txt` beside it |

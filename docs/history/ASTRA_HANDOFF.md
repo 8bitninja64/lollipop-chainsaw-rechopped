@@ -1,9 +1,9 @@
 # Astra handoff: Lollipop Chainsaw Rechopped
 
-**History.** Current state: [README.md](README.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and [CLAUDE.md](CLAUDE.md).
+**History.** Current state: [README.md](README.md), [KNOWN_ISSUES.md](../../KNOWN_ISSUES.md) and [CLAUDE.md](../../CLAUDE.md).
 
 **Handoff of 2026-10-31:** start from GitHub `master`, updated through PR #2.
-Read [docs/PROJECT_HANDOFF.md](docs/PROJECT_HANDOFF.md) for the working build,
+Read [docs/PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) for the working build,
 alpha withdrawal, recovery findings and deferred experiments. The branch and next
 steps in the earlier investigation below are historical, not the current task.
 
@@ -33,8 +33,8 @@ force streaming or skip events. See DEVELOPMENT_STATUS.md for exact evidence and
 the provisional attribution of the later text corruption. The local Tenchu Z
 reference contains the same unsafe cache shortcut; do not copy it back.
 
-Prepared 2026-10-30 for independent technical review. Read with [ARCHITECTURE.md](ARCHITECTURE.md),
-[DEBUGGING.md](DEBUGGING.md) and the detailed working notes in [CLAUDE.md](CLAUDE.md).
+Prepared 2026-10-30 for independent technical review. Read with [ARCHITECTURE.md](../../ARCHITECTURE.md),
+[DEBUGGING.md](../../DEBUGGING.md) and the detailed working notes in [CLAUDE.md](../../CLAUDE.md).
 
 ## 1. What this is
 

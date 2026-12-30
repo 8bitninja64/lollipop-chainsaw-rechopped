@@ -2,7 +2,7 @@
 
 - **First-time hitches:** the first time an effect appears, the graphics driver compiles its
   shader and the picture can hitch. Preparing the shaders first (offered by the launcher, or
-  F1 > Graphics) removes most of it; that takes about 20 minutes and 600 MB. Starting a level
+  F1 > Graphics) removes most of it; that takes 15 to 20 minutes and up to 600 MB. Starting a level
   also has one slow frame (about 0.07 s).
 - **Performance:** measured on one PC only (i7-10750H, RTX 3070 Laptop). With shaders prepared,
   all seven stages hold 60 FPS at 1080p; 120 FPS is limited by the processor and drops at times.
@@ -14,10 +14,10 @@
   this port in one go. Keep more than one save.
 - **Cheats:** grants/unlocks can affect saves permanently; scripted restrictions
   still apply. Cheat-assisted progress is not evidence of normal progression.
-- **Installation:** first launch needs Python and a C++/Clang toolchain. It was
-  tested from a clean folder, but not on a PC that never had these tools.
+- **Installation:** the Windows package brings its own compiler and Python. The setup was tested with the
+  installed developer tools hidden, but not on a PC that never had them.
 - **Controllers:** remapping was tested without a physical controller.
-- **Updates:** the updater does not see releases marked as pre-release on GitHub.
+- **Updates:** test versions marked "pre-release" on GitHub are not offered by the updater.
 - **Linux:** tested only under WSL with a software renderer (title, menus, gameplay, settings and
   the first-start code build). Not yet tried on a real Linux PC or Steam Deck. Linux packages
   bring their own compiler, so Python is the only extra tool they need.
